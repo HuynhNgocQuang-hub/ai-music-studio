@@ -24,6 +24,7 @@ data/
 backend/data/
 storage/
 temp/
+exports/
 *.wav
 *.mp3
 *.flac
@@ -31,6 +32,7 @@ temp/
 *.ogg
 *.m4a
 *.sf2
+*.aimusic
 
 # OS
 .DS_Store

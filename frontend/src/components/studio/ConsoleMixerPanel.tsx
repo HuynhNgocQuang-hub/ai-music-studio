@@ -62,7 +62,7 @@ export default function ConsoleMixerPanel({
   const delaySendSummary = formatSendSummary('delay_send');
 
   return (
-    <div className="flex gap-2.5 overflow-x-auto pb-1">
+    <div className="flex gap-1.5 overflow-x-auto pb-1">
       {trackKeys.map((trackId) => {
         const track = project.tracks[trackId];
         if (!track) return null;

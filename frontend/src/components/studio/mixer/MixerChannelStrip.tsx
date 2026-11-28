@@ -52,7 +52,7 @@ export default function MixerChannelStrip({
   const hasSendChange = revPct > 0 || dlyPct > 0;
 
   return (
-    <div className="flex min-w-[144px] flex-1 flex-col justify-between overflow-hidden rounded-lg border border-white/10 bg-[#1b1e25] p-2">
+    <div className="flex min-w-[122px] flex-1 flex-col justify-between overflow-hidden rounded-lg border border-white/10 bg-[#1b1e25] p-1.5">
       <div className="min-w-0 space-y-1">
         <div className="flex items-center justify-between gap-1">
           <div className="flex min-w-0 items-center gap-1.5">

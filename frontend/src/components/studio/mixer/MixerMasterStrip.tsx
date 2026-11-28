@@ -20,7 +20,7 @@ export default function MixerMasterStrip({
   onAutoMix,
 }: MixerMasterStripProps) {
   return (
-    <div className="flex min-w-[144px] flex-1 flex-col justify-between rounded-lg border border-emerald-500/35 bg-gradient-to-b from-emerald-500/15 to-[#16191f] p-2">
+    <div className="flex min-w-[138px] shrink-0 flex-1 flex-col justify-between rounded-lg border border-emerald-500/35 bg-gradient-to-b from-emerald-500/15 to-[#16191f] p-2 sm:sticky sm:right-0 sm:z-10 sm:shadow-[-8px_0_16px_rgba(11,13,17,0.85)]">
       <div className="space-y-0.5">
         <div className="flex items-center justify-between text-xs font-bold text-emerald-300">
           <span className="flex items-center gap-1.5">

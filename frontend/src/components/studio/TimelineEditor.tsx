@@ -273,7 +273,7 @@ export default function TimelineEditor({
 
   const [pxPerBar, setPxPerBar] = useState<number>(92);
   const [compactLanes, setCompactLanes] = useState<boolean>(false);
-  const [showEnvelopeLane, setShowEnvelopeLane] = useState<boolean>(true);
+  const [showEnvelopeLane, setShowEnvelopeLane] = useState<boolean>(false);
   const [selectedClipRef, setSelectedClipRef] = useState<{
     trackId: 'vocal' | 'texture';
     clipId: string;
@@ -1010,6 +1010,8 @@ export default function TimelineEditor({
         <div className="flex flex-wrap items-center gap-2 border-b border-white/10 bg-[#21252e] px-3 py-1.5 text-xs">
           <span className="font-semibold text-amber-300">Section:</span>
           <select
+            id="section-name-preset"
+            name="sectionNamePreset"
             aria-label="Chọn mẫu tên Section"
             value={SECTION_PRESETS.includes(sectionDraft.name) ? sectionDraft.name : 'Custom'}
             onChange={(e) => {
@@ -1027,6 +1029,8 @@ export default function TimelineEditor({
             {!SECTION_PRESETS.includes(sectionDraft.name) && <option value="Custom">Custom</option>}
           </select>
           <input
+            id="section-name-input"
+            name="sectionName"
             aria-label="Tên Section"
             type="text"
             value={sectionDraft.name}
@@ -1410,6 +1414,8 @@ export default function TimelineEditor({
                     {isEditing ? (
                       <div className="flex h-full items-center gap-0.5">
                         <input
+                          id={`timeline-chord-bar-${barNum}`}
+                          name={`chordBar_${barNum}`}
                           autoFocus
                           aria-label={`Hợp âm ô nhịp ${barNum}`}
                           value={chordInput}

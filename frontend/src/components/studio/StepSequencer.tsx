@@ -152,38 +152,33 @@ export default function StepSequencer({
 
   return (
     <div className="space-y-1.5">
-      {/* Channel Rack Top Toolbar (Single-row adaptive without wrapping) */}
-      <div className="flex items-center justify-between gap-2 overflow-x-auto pb-0.5">
-        <div className="flex shrink-0 items-center gap-1">
-          <span className="mr-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-            Bar:
+      {/* Row 1: Groove Presets & Drum Actions (always visible) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-0.5">
+        <div className="flex items-center gap-1.5 text-[10px]">
+          <button
+            type="button"
+            disabled={activeBar <= 1}
+            onClick={() => setActiveBar((b) => Math.max(1, b - 1))}
+            aria-label="Bar trước"
+            className="rounded border border-white/10 bg-[#121419] px-1.5 py-0.5 text-slate-300 hover:bg-white/10 disabled:opacity-35"
+          >
+            ◀
+          </button>
+          <span className="font-mono font-bold text-amber-300 tabular-nums">
+            Bar {activeBar}/{totalBars}
           </span>
-          {Array.from({ length: totalBars }, (_, idx) => {
-            const barNum = idx + 1;
-            const isPlayingBar =
-              transport.isPlaying &&
-              currentBeat >= idx * beatsPerBar &&
-              currentBeat < (idx + 1) * beatsPerBar;
-            return (
-              <button
-                key={barNum}
-                type="button"
-                onClick={() => setActiveBar(barNum)}
-                className={`relative rounded px-1.5 py-0.5 font-mono text-[10px] font-bold transition ${
-                  activeBar === barNum
-                    ? 'bg-amber-500 text-slate-950'
-                    : isPlayingBar
-                    ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/50'
-                    : 'bg-[#121419] text-slate-400 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                B{barNum}
-              </button>
-            );
-          })}
+          <button
+            type="button"
+            disabled={activeBar >= totalBars}
+            onClick={() => setActiveBar((b) => Math.min(totalBars, b + 1))}
+            aria-label="Bar sau"
+            className="rounded border border-white/10 bg-[#121419] px-1.5 py-0.5 text-slate-300 hover:bg-white/10 disabled:opacity-35"
+          >
+            ▶
+          </button>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <span className="flex items-center gap-1 text-[10px] text-slate-400">
             <Sparkles className="h-3 w-3 text-amber-400" /> Groove:
           </span>
@@ -229,6 +224,36 @@ export default function StepSequencer({
             Xóa hết
           </button>
         </div>
+      </div>
+
+      {/* Row 2: Scrollable Bar Selector (handles 60+ bars cleanly) */}
+      <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+        <span className="mr-0.5 shrink-0 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+          Chọn Bar:
+        </span>
+        {Array.from({ length: totalBars }, (_, idx) => {
+          const barNum = idx + 1;
+          const isPlayingBar =
+            transport.isPlaying &&
+            currentBeat >= idx * beatsPerBar &&
+            currentBeat < (idx + 1) * beatsPerBar;
+          return (
+            <button
+              key={barNum}
+              type="button"
+              onClick={() => setActiveBar(barNum)}
+              className={`relative shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold transition ${
+                activeBar === barNum
+                  ? 'bg-amber-500 text-slate-950'
+                  : isPlayingBar
+                  ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/50'
+                  : 'bg-[#121419] text-slate-400 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              B{barNum}
+            </button>
+          );
+        })}
       </div>
 
       {/* Classic 16-Step Hardware Drum Rack */}

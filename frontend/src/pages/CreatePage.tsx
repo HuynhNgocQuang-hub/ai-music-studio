@@ -47,6 +47,7 @@ import {
 } from '@/lib/audio/player';
 import { saveAudioBlob } from '@/lib/storage/indexeddb';
 import { GENRES, MOODS } from '@/lib/music/presets';
+import { useAuth } from '@/components/providers/AuthProvider';
 import { useProjectSession } from '@/components/providers/ProjectProvider';
 import { TrackArtwork, getGenreTheme } from '@/components/shared/TrackArtwork';
 import WaveformClipCanvas from '@/components/studio/WaveformClipCanvas';
@@ -87,6 +88,7 @@ const STEPS = [
 
 export default function CreateWizardPage() {
   const navigate = useNavigate();
+  const { refreshAuth } = useAuth();
   const { project, updateProject, loadProjectIntoSession, resetProject, saveNow } = useProjectSession();
   const engine = useMemo(() => getAudioEngine(), []);
   const latestProjectRef = useRef(project);
@@ -744,8 +746,10 @@ export default function CreateWizardPage() {
             setIsGenerating(false);
             const resolvedState = evt.project_state ?? latestProjectRef.current;
             if (evt.project_state) {
-              loadProjectIntoSession(evt.project_state, { dirty: true });
+              loadProjectIntoSession(evt.project_state, { dirty: false });
             }
+            void saveNow(true, resolvedState);
+            void refreshAuth();
             const nextLayer =
               resolvedState.config.melody_mode === 'enhance' ? 'enhance' : 'preserve';
             setPreviewLayer(nextLayer);
@@ -832,6 +836,7 @@ export default function CreateWizardPage() {
       const blob = await exportAudio(project.project_id, format, true, exportMode, '320k');
       const safeName = (project.title || project.project_id).replace(/[^a-zA-Z0-9_-]/g, '_');
       triggerBlobDownload(blob, `${safeName}.${format}`);
+      void refreshAuth();
     } catch (err) {
       setStepError(err instanceof ApiError ? err.detail : `Lỗi xuất file ${format.toUpperCase()}.`);
     } finally {

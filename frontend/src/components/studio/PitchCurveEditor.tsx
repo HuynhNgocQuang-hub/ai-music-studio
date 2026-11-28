@@ -72,7 +72,7 @@ export default function PitchCurveEditor({
   if (!notes || notes.length === 0) {
     return (
       <div className="rounded-xl border border-white/[0.07] bg-[#0d1016] px-3 py-3 text-[11px] text-slate-400">
-        Chưa có nốt cao độ `raw_melody_midi` được trích xuất để vẽ Visual Pitch Curve. Hãy chạy Analyze hoặc tạo từ audio trước.
+        Chưa có nốt cao độ được trích xuất từ giọng hát để vẽ Visual Pitch Curve. Hãy chạy Analyze hoặc thu âm trước.
       </div>
     );
   }

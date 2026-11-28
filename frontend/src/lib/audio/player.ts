@@ -1,5 +1,6 @@
 import type { AudioClip, MidiNote, ProjectState } from '@/types/project';
 import { resolveAudioUrl } from '@/lib/api/client';
+import { getAuthToken } from '@/lib/api/http';
 import { getBeatsPerBar } from '@/lib/music/presets';
 
 export type VocalABMode = 'raw' | 'dry' | 'autotune' | 'preserve' | 'enhance' | 'ai_mix';
@@ -445,7 +446,9 @@ export class MultiTrackAudioEngine {
   ): Promise<AudioBuffer | null> {
     try {
       const ctx = this.ensureContext();
-      const res = await fetch(url, { cache: 'no-store' });
+      const token = getAuthToken();
+      const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
+      const res = await fetch(url, { cache: 'no-store', headers });
       if (!res.ok) return null;
       const arrayBuf = await res.arrayBuffer();
       const audioBuf = await ctx.decodeAudioData(arrayBuf);

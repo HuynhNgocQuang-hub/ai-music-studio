@@ -14,7 +14,7 @@ export default function MixerFxBusPanel({
   onFxBusChange,
 }: MixerFxBusPanelProps) {
   return (
-    <div className="flex min-w-[152px] flex-1 flex-col justify-between overflow-hidden rounded-lg border border-sky-500/30 bg-gradient-to-b from-sky-500/10 to-[#16191f] p-2">
+    <div className="flex min-w-[136px] flex-1 flex-col justify-between overflow-hidden rounded-lg border border-sky-500/30 bg-gradient-to-b from-sky-500/10 to-[#16191f] p-1.5">
       <div className="min-w-0 space-y-1.5">
         <div className="flex items-center justify-between text-xs font-bold text-sky-300">
           <span>FX BUS</span>

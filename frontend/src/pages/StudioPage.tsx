@@ -731,11 +731,14 @@ export default function StudioPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleUndo, handleRedo, engine, saveNow, shortcutsOpen]);
 
-  // Keep loop end bar clamped to project total_bars when structure changes
+  // Keep loop end bar clamped to project total_bars (and restore full-song span on Undo)
+  const prevMaxEndRef = useRef(Math.max(2, (project.song_structure.total_bars || 8) + 1));
   useEffect(() => {
     const maxEnd = Math.max(2, (project.song_structure.total_bars || 8) + 1);
+    const prevMaxEnd = prevMaxEndRef.current;
+    prevMaxEndRef.current = maxEnd;
     setLoopEndBar((curr) => {
-      if (curr > maxEnd || curr <= loopStartBar) return maxEnd;
+      if (curr > maxEnd || curr <= loopStartBar || curr === prevMaxEnd) return maxEnd;
       return curr;
     });
   }, [project.song_structure.total_bars, loopStartBar]);
@@ -3032,6 +3035,8 @@ export default function StudioPage() {
                       </p>
                       <div className="grid grid-cols-2 gap-1.5">
                         <select
+                          id="studio-remix-genre"
+                          name="remixGenre"
                           aria-label="Chọn Genre phối lại"
                           value={project.config.genre}
                           onChange={(e) =>
@@ -3049,6 +3054,8 @@ export default function StudioPage() {
                           ))}
                         </select>
                         <select
+                          id="studio-remix-mood"
+                          name="remixMood"
                           aria-label="Chọn Mood phối lại"
                           value={project.config.mood}
                           onChange={(e) =>
@@ -3479,11 +3486,27 @@ export default function StudioPage() {
                         </label>
                         <button
                           type="button"
+                          disabled={
+                            !project.audio_assets.dry_denoised_ref &&
+                            !project.audio_assets.raw_input_ref
+                          }
+                          title={
+                            project.audio_assets.dry_denoised_ref ||
+                            project.audio_assets.raw_input_ref
+                              ? 'Áp dụng cài đặt Auto-Tune lên Vocal'
+                              : 'Cần thu hoặc tải giọng hát để chạy Auto-Tune DSP'
+                          }
                           onClick={() => void handleApplyAutotunePro()}
-                          className="rounded-md bg-amber-500 px-3.5 py-1.5 text-xs font-bold text-black hover:bg-amber-400"
+                          className="rounded-md bg-amber-500 px-3.5 py-1.5 text-xs font-bold text-black hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
                         >
                           Áp dụng Auto-Tune
                         </button>
+                        {!project.audio_assets.dry_denoised_ref &&
+                          !project.audio_assets.raw_input_ref && (
+                            <span className="text-[10px] text-slate-400">
+                              Chưa có vocal audio (hãy thu Rec Mic hoặc tải giọng hát trước).
+                            </span>
+                          )}
                       </div>
                       <div className="sm:col-span-2 lg:col-span-3">
                         <PitchCurveEditor
