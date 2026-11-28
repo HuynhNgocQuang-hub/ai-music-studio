@@ -11,6 +11,7 @@ import {
   FileAudio,
   Loader2,
   Mic,
+  Music,
   Pause,
   Play,
   Sliders,
@@ -86,13 +87,17 @@ const STEPS = [
 
 export default function CreateWizardPage() {
   const navigate = useNavigate();
-  const { project, updateProject, loadProjectIntoSession, saveNow } = useProjectSession();
+  const { project, updateProject, loadProjectIntoSession, resetProject, saveNow } = useProjectSession();
   const engine = useMemo(() => getAudioEngine(), []);
   const latestProjectRef = useRef(project);
   latestProjectRef.current = project;
 
+  const isBeatPrompt = project.config.generation_mode === 'beat_prompt';
   const [step, setStep] = useState<number>(1);
   const [transport, setTransport] = useState<TransportSnapshot>(() => engine.getSnapshot());
+  const [bpmDraft, setBpmDraft] = useState<string>(() =>
+    String(Math.max(40, Math.min(220, Math.round(project.analysis.bpm || 100))))
+  );
 
   // Step 1: Mic / Upload + Denoise
   const [inputMode, setInputMode] = useState<'mic' | 'upload'>('mic');
@@ -188,6 +193,24 @@ export default function CreateWizardPage() {
       engine.setPreferPreRenderedMix(false);
     };
   }, [engine]);
+
+  useEffect(() => {
+    setBpmDraft(String(Math.max(40, Math.min(220, Math.round(project.analysis.bpm || 100)))));
+  }, [project.analysis.bpm]);
+
+  useEffect(() => {
+    const initial = latestProjectRef.current;
+    const hasExistingArr =
+      (initial.tracks.drums?.notes?.length ?? 0) > 0 ||
+      (initial.tracks.harmony?.notes?.length ?? 0) > 0;
+    const hasAudio = Boolean(initial.audio_assets.raw_input_ref || initial.audio_assets.dry_denoised_ref);
+    if (!hasAudio && initial.config.generation_mode !== 'beat_prompt' && (hasExistingArr || initial.source === 'saved')) {
+      engine.stop();
+      resetProject();
+    }
+    // Only reset stale Studio session state when first opening /create
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Cleanup mic & SSE on unmount
   useEffect(() => {
@@ -511,11 +534,52 @@ export default function CreateWizardPage() {
     }
   };
 
+  const handleSelectCreationMode = (mode: 'vocal_hum' | 'beat_prompt') => {
+    setStepError(null);
+    updateProject((prev) => {
+      const nextVocal = prev.tracks.vocal
+        ? {
+          ...prev.tracks.vocal,
+          mute: mode === 'beat_prompt' && !prev.audio_assets.raw_input_ref,
+        }
+        : prev.tracks.vocal;
+      return {
+        ...prev,
+        title:
+          mode === 'beat_prompt' && (!prev.title || prev.title === 'Untitled Session')
+            ? 'AI Beat Session'
+            : prev.title,
+        config: {
+          ...prev.config,
+          generation_mode: mode,
+          ...(mode === 'beat_prompt'
+            ? {
+              melody_mode: 'enhance',
+              output_mode: 'full_song',
+              structure_preset: 'extended',
+              enable_lead_karaoke: false,
+              include_lead: true,
+            }
+            : { include_lead: undefined }),
+        },
+        tracks: {
+          ...prev.tracks,
+          ...(nextVocal ? { vocal: nextVocal } : {}),
+        },
+      };
+    });
+  };
+
   // Step 2: Analyze + Auto-Tune
   const goToStep2AndAnalyze = async () => {
     setStep(2);
     const current = latestProjectRef.current;
-    if (!current.audio_assets.dry_denoised_ref && !current.audio_assets.raw_input_ref) return;
+    if (
+      current.config.generation_mode === 'beat_prompt' ||
+      (!current.audio_assets.dry_denoised_ref && !current.audio_assets.raw_input_ref)
+    ) {
+      return;
+    }
     setAnalyzing(true);
     setStepError(null);
     try {
@@ -532,8 +596,9 @@ export default function CreateWizardPage() {
           }
           : {}),
       });
+      const cleanDetectedBpm = Math.max(40, Math.min(220, Math.round(res.bpm || 100)));
       updateProject((prev) => {
-        const resolvedBpm = prev.analysis.bpm_locked ? prev.analysis.bpm : res.bpm;
+        const resolvedBpm = prev.analysis.bpm_locked ? prev.analysis.bpm : cleanDetectedBpm;
         const resolvedKey = prev.analysis.key_locked ? prev.analysis.detected_key : res.key;
         const resolvedScale = prev.analysis.key_locked ? prev.analysis.detected_scale : res.scale;
         return {
@@ -553,7 +618,7 @@ export default function CreateWizardPage() {
             : prev.autotune_settings,
         };
       });
-      engine.setBpm(current.analysis.bpm_locked ? current.analysis.bpm : res.bpm);
+      engine.setBpm(current.analysis.bpm_locked ? current.analysis.bpm : cleanDetectedBpm);
     } catch (err) {
       setStepError(err instanceof ApiError ? err.detail : 'Không thể phân tích audio.');
     } finally {
@@ -649,10 +714,12 @@ export default function CreateWizardPage() {
     setIsGenerating(true);
 
     try {
-      await saveNow(true);
+      const current = latestProjectRef.current;
+      await saveNow(true, current);
       const { job_id } = await startGenerateJob({
-        project_id: project.project_id,
-        config: project.config,
+        project_id: current.project_id,
+        config: current.config,
+        project_state: current,
       });
       setJobId(job_id);
 
@@ -797,7 +864,11 @@ export default function CreateWizardPage() {
         {STEPS.map((s) => {
           const isCurrent = step === s.num;
           const isDone = step > s.num;
-          const clickable = s.num <= step || (s.num === 2 && hasAudioInput) || (hasGeneratedTracks && s.num <= 4);
+          const clickable =
+            s.num <= step ||
+            (s.num === 2 && (hasAudioInput || isBeatPrompt)) ||
+            (isBeatPrompt && s.num <= 3) ||
+            (hasGeneratedTracks && (hasAudioInput || isBeatPrompt) && s.num <= 4);
           return (
             <button
               key={s.num}
@@ -837,69 +908,137 @@ export default function CreateWizardPage() {
         </div>
       )}
 
-      {/* STEP 1: Recording Booth & Dry Check */}
+      {/* STEP 1: Recording Booth & Prompt-to-Beat Entry */}
       {step === 1 && (
         <section className="space-y-6 rounded-3xl border border-white/[0.08] bg-[#16191f] p-6 shadow-xl shadow-black/30">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 className="font-display text-xl font-bold text-white">
-                Bước 1: Nhập giai điệu &amp; Kiểm tra Giọng mộc
+                {isBeatPrompt
+                  ? 'Bước 1: Chế độ Tạo Beat Nguyên Bài (Prompt-to-Beat)'
+                  : 'Bước 1: Nhập giai điệu & Kiểm tra Giọng mộc'}
               </h1>
               <p className="text-xs text-slate-400">
-                Hỗ trợ WAV, MP3, M4A, OGG, FLAC (tối thiểu 3 giây, tối đa 50 MB).
+                {isBeatPrompt
+                  ? 'Tạo trọn vẹn Beat Instrumental 60 ô nhịp từ Thể loại, BPM, Tone & Prompt — không cần thu âm.'
+                  : 'Hỗ trợ WAV, MP3, M4A, OGG, FLAC (tối thiểu 3 giây, tối đa 50 MB).'}
               </p>
             </div>
+
             <div className="flex flex-wrap items-center gap-2">
               <div className="inline-flex rounded-full border border-white/10 bg-[#0b0d11] p-1">
                 <button
                   type="button"
-                  onClick={() => setAudioUploadMode('hum')}
-                  className={`rounded-full px-3 py-1 text-xs font-semibold transition ${audioUploadMode === 'hum'
-                    ? 'bg-emerald-500 text-slate-950'
-                    : 'text-slate-400 hover:text-white'
-                    }`}
-                >
-                  Hum (&le; 60s)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAudioUploadMode('vocal')}
-                  className={`rounded-full px-3 py-1 text-xs font-semibold transition ${audioUploadMode === 'vocal'
-                    ? 'bg-emerald-500 text-slate-950'
-                    : 'text-slate-400 hover:text-white'
-                    }`}
-                >
-                  Vocal (&le; 5 phút)
-                </button>
-              </div>
-              <div className="inline-flex rounded-full border border-white/10 bg-[#0b0d11] p-1">
-                <button
-                  type="button"
-                  onClick={() => setInputMode('mic')}
-                  className={`flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold transition ${inputMode === 'mic'
+                  onClick={() => handleSelectCreationMode('vocal_hum')}
+                  className={`flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold transition ${!isBeatPrompt
                     ? 'bg-violet-600 text-white'
-                    : 'text-slate-400 hover:text-white'
+                    : 'text-slate-300 hover:text-white'
                     }`}
                 >
                   <Mic className="h-3.5 w-3.5" />
-                  Ghi âm Mic
+                  Thu / Tải Giọng Hát
                 </button>
                 <button
                   type="button"
-                  onClick={() => setInputMode('upload')}
-                  className={`flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold transition ${inputMode === 'upload'
-                    ? 'bg-violet-600 text-white'
-                    : 'text-slate-400 hover:text-white'
+                  onClick={() => handleSelectCreationMode('beat_prompt')}
+                  className={`flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold transition ${isBeatPrompt
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
                     }`}
                 >
-                  <Upload className="h-3.5 w-3.5" />
-                  Upload File
+                  <Music className="h-3.5 w-3.5" />
+                  Tạo Beat Nguyên Bài
                 </button>
               </div>
+              {!isBeatPrompt && (
+                <>
+                  <div className="inline-flex rounded-full border border-white/10 bg-[#0b0d11] p-1">
+                    <button
+                      type="button"
+                      onClick={() => setAudioUploadMode('hum')}
+                      className={`rounded-full px-3 py-1 text-xs font-semibold transition ${audioUploadMode === 'hum'
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'text-slate-400 hover:text-white'
+                        }`}
+                    >
+                      Hum (&le; 60s)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAudioUploadMode('vocal')}
+                      className={`rounded-full px-3 py-1 text-xs font-semibold transition ${audioUploadMode === 'vocal'
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'text-slate-400 hover:text-white'
+                        }`}
+                    >
+                      Vocal (&le; 5 phút)
+                    </button>
+                  </div>
+                  <div className="inline-flex rounded-full border border-white/10 bg-[#0b0d11] p-1">
+                    <button
+                      type="button"
+                      onClick={() => setInputMode('mic')}
+                      className={`flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold transition ${inputMode === 'mic'
+                        ? 'bg-violet-600 text-white'
+                        : 'text-slate-400 hover:text-white'
+                        }`}
+                    >
+                      <Mic className="h-3.5 w-3.5" />
+                      Ghi âm Mic
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInputMode('upload')}
+                      className={`flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold transition ${inputMode === 'upload'
+                        ? 'bg-violet-600 text-white'
+                        : 'text-slate-400 hover:text-white'
+                        }`}
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      Upload File
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           </div>
 
-          {inputMode === 'mic' ? (
+          {isBeatPrompt ? (
+            <div className="space-y-5 rounded-2xl border border-amber-500/30 bg-gradient-to-br from-amber-500/10 via-[#1b1e25] to-violet-500/10 p-6">
+              <div className="space-y-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 px-3 py-1 text-[11px] font-bold text-amber-300">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Prompt-to-Beat • Không cần thu âm
+                </span>
+                <h2 className="text-lg font-bold text-white">
+                  Sẵn sàng phối Beat Instrumental nguyên bài (Drums, Bass, Harmony &amp; Lead)
+                </h2>
+                <p className="max-w-2xl text-xs leading-relaxed text-slate-300">
+                  AI Composer &amp; Arranger sẽ tự chọn đúng bộ trống &amp; nhạc cụ theo thể loại (VD: Lo-fi Kit &amp; Rhodes EP cho Lo-fi, 808 Kit &amp; Pluck cho Trap/Hip-hop), tự tạo đủ cấu trúc 60 ô nhịp (Intro, Verse, Pre-Chorus, Chorus, Bridge, Outro) và Mute sẵn kênh Vocal để xuất file Beat sạch.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setStep(2)}
+                  className="flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-5 py-2.5 text-sm font-semibold text-white hover:bg-white/10"
+                >
+                  <span>Bước 2: Chọn Tempo BPM &amp; Tone</span>
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStep(3)}
+                  className="flex items-center gap-2 rounded-full bg-gradient-to-r from-amber-500 to-orange-500 px-6 py-2.5 text-sm font-bold text-slate-950 shadow-lg shadow-amber-500/25 hover:brightness-110"
+                >
+                  <Wand2 className="h-4 w-4" />
+                  <span>Sang Bước 3: Chọn Thể loại &amp; Tạo Beat ngay</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {inputMode === 'mic' ? (
             <div className="rounded-2xl border border-white/[0.08] bg-[#1b1e25] p-5 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="flex flex-wrap items-center gap-3">
@@ -1180,6 +1319,8 @@ export default function CreateWizardPage() {
               <ArrowRight className="h-4 w-4" />
             </button>
           </div>
+            </>
+          )}
         </section>
       )}
 
@@ -1189,10 +1330,14 @@ export default function CreateWizardPage() {
           <div className="flex items-center justify-between">
             <div>
               <h1 className="font-display text-xl font-bold text-white">
-                Bước 2: Phân tích Giai điệu &amp; Auto-Tune nhanh
+                {isBeatPrompt
+                  ? 'Bước 2: Chọn Nhịp BPM, Tông (Key/Scale) & Loại nhịp Beat'
+                  : 'Bước 2: Phân tích Giai điệu & Auto-Tune nhanh'}
               </h1>
               <p className="text-xs text-slate-400">
-                Kiểm tra nhịp BPM, Tông bài hát và chỉnh phô với 4 mức Auto-Tune.
+                {isBeatPrompt
+                  ? 'Thiết lập tempo BPM, Tông nhạc và kiểm tra Metronome trước khi phối Beat.'
+                  : 'Kiểm tra nhịp BPM, Tông bài hát và chỉnh phô với 4 mức Auto-Tune.'}
               </p>
             </div>
             {analyzing && (
@@ -1223,14 +1368,35 @@ export default function CreateWizardPage() {
                   type="number"
                   min={40}
                   max={220}
-                  value={project.analysis.bpm}
+                  step={1}
+                  value={bpmDraft}
                   onChange={(e) => {
-                    const val = Math.max(40, Math.min(220, Number(e.target.value) || 100));
+                    const raw = e.target.value;
+                    if (!/^\d{0,3}$/.test(raw)) return;
+                    setBpmDraft(raw);
+                    const parsed = Number(raw);
+                    if (raw.length >= 2 && Number.isFinite(parsed) && parsed >= 40 && parsed <= 220) {
+                      const nextBpm = Math.round(parsed);
+                      updateProject((prev) => ({
+                        ...prev,
+                        analysis: { ...prev.analysis, bpm: nextBpm, bpm_locked: true },
+                      }));
+                      engine.setBpm(nextBpm);
+                    }
+                  }}
+                  onBlur={() => {
+                    const clamped = Math.max(40, Math.min(220, Math.round(Number(bpmDraft) || 100)));
+                    setBpmDraft(String(clamped));
                     updateProject((prev) => ({
                       ...prev,
-                      analysis: { ...prev.analysis, bpm: val, bpm_locked: true },
+                      analysis: { ...prev.analysis, bpm: clamped, bpm_locked: true },
                     }));
-                    engine.setBpm(val);
+                    engine.setBpm(clamped);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      (e.target as HTMLInputElement).blur();
+                    }
                   }}
                   className="w-20 rounded-xl border border-white/10 bg-[#0b0d11] px-3 py-1.5 font-mono text-base font-bold tabular-nums text-white"
                 />
@@ -1357,58 +1523,80 @@ export default function CreateWizardPage() {
             </div>
           </div>
 
-          {/* Auto-Tune Quick Bar */}
-          <div className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#1b1e25] p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+          {/* Auto-Tune Quick Bar (Vocal mode only) */}
+          {isBeatPrompt || !hasAudioInput ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/25 bg-amber-500/10 p-4 text-xs text-amber-100">
               <div>
-                <h2 className="text-sm font-bold text-white">Chỉnh phô Auto-Tune nhanh</h2>
-                <p className="text-xs text-slate-400">
-                  Chọn mức độ xử lý cao độ và nghe so sánh A/B trực tiếp.
+                <p className="font-bold text-white">Chế độ Beat Instrumental — Không cần Auto-Tune Vocal</p>
+                <p className="mt-0.5 text-slate-300">
+                  Mọi track Drums, Bass, Harmony và Lead sẽ được khóa chính xác theo giọng{' '}
+                  <strong className="text-amber-300">
+                    {project.analysis.detected_key} {project.analysis.detected_scale}
+                  </strong>{' '}
+                  ở Bước 3.
                 </p>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => (transport.isPlaying ? engine.pause() : engine.play())}
-                  className="flex items-center gap-1.5 rounded-full bg-violet-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-violet-500"
-                >
-                  {transport.isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                  <span>{transport.isPlaying ? 'Dừng' : 'Nghe A/B'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => engine.setABMode(transport.abMode === 'autotune' ? 'dry' : 'autotune')}
-                  className="rounded-full border border-white/15 px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10"
-                >
-                  Đang phát: {transport.abMode === 'autotune' ? 'Auto-Tune (Wet)' : 'Giọng mộc (Dry)'}
-                </button>
+              <button
+                type="button"
+                onClick={() => handleSelectCreationMode('vocal_hum')}
+                className="rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-white/10"
+              >
+                Chuyển sang Thu / Upload Vocal
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#1b1e25] p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-bold text-white">Chỉnh phô Auto-Tune nhanh</h2>
+                  <p className="text-xs text-slate-400">
+                    Chọn mức độ xử lý cao độ và nghe so sánh A/B trực tiếp.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => (transport.isPlaying ? engine.pause() : engine.play())}
+                    className="flex items-center gap-1.5 rounded-full bg-violet-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-violet-500"
+                  >
+                    {transport.isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                    <span>{transport.isPlaying ? 'Dừng' : 'Nghe A/B'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => engine.setABMode(transport.abMode === 'autotune' ? 'dry' : 'autotune')}
+                    className="rounded-full border border-white/15 px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10"
+                  >
+                    Đang phát: {transport.abMode === 'autotune' ? 'Auto-Tune (Wet)' : 'Giọng mộc (Dry)'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                {AUTOTUNE_PRESETS.map((p) => {
+                  const active = project.autotune_settings.preset === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      disabled={tuning}
+                      onClick={() => void handleSelectAutotunePreset(p)}
+                      className={`rounded-2xl border p-3.5 text-left transition ${active
+                        ? 'border-violet-500 bg-violet-600/20 text-white shadow-md shadow-violet-950/30'
+                        : 'border-white/10 bg-[#16191f] text-slate-300 hover:border-white/25'
+                        }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-bold">{p.label}</span>
+                        {tuning && active && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-400">{p.desc}</p>
+                    </button>
+                  );
+                })}
               </div>
             </div>
-
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-              {AUTOTUNE_PRESETS.map((p) => {
-                const active = project.autotune_settings.preset === p.id;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    disabled={tuning}
-                    onClick={() => void handleSelectAutotunePreset(p)}
-                    className={`rounded-2xl border p-3.5 text-left transition ${active
-                      ? 'border-violet-500 bg-violet-600/20 text-white shadow-md shadow-violet-950/30'
-                      : 'border-white/10 bg-[#16191f] text-slate-300 hover:border-white/25'
-                      }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-bold">{p.label}</span>
-                      {tuning && active && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    </div>
-                    <p className="mt-1 text-[11px] text-slate-400">{p.desc}</p>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          )}
 
           <div className="flex justify-between">
             <button
@@ -1487,7 +1675,11 @@ export default function CreateWizardPage() {
                     onClick={() =>
                       updateProject((prev) => ({
                         ...prev,
-                        config: { ...prev.config, melody_mode: opt.id },
+                        config: {
+                          ...prev.config,
+                          melody_mode: opt.id,
+                          include_lead: opt.id === 'enhance' || prev.config.generation_mode === 'beat_prompt',
+                        },
                       }))
                     }
                     className={`rounded-2xl border p-3.5 text-left transition ${project.config.melody_mode === opt.id
@@ -1614,7 +1806,7 @@ export default function CreateWizardPage() {
                 <span className="text-xs font-medium text-slate-300">
                   Cấu trúc bài hát (Structure Preset):
                 </span>
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                   {(
                     [
                       {
@@ -1626,6 +1818,11 @@ export default function CreateWizardPage() {
                         id: 'standard',
                         title: 'Chuẩn: có Bridge',
                         desc: 'Intro → Verse 1 → Chorus → Verse 2 → Bridge → Chorus → Outro',
+                      },
+                      {
+                        id: 'extended',
+                        title: 'Full Beat (60b · Thương mại)',
+                        desc: 'Có Pre-Chorus ×2 & Bridge • ~2–3 phút chuẩn nguyên bài',
                       },
                     ] as Array<{ id: StructurePreset; title: string; desc: string }>
                   ).map((preset) => {
@@ -1868,20 +2065,26 @@ export default function CreateWizardPage() {
                 { id: 'preserve', label: 'Bản Preserve', desc: 'Giữ nguyên giai điệu gốc (Lead tắt)' },
                 { id: 'enhance', label: 'Bản Enhance', desc: 'Phát triển Lead + hòa âm dày hơn' },
               ] as const
-            ).map((layer) => (
-              <button
-                key={layer.id}
-                type="button"
-                onClick={() => handleSwitchPreviewLayer(layer.id)}
-                className={`rounded-2xl border p-3.5 text-left transition ${previewLayer === layer.id
-                  ? 'border-violet-500 bg-violet-600/20 text-white shadow-md shadow-violet-950/30'
-                  : 'border-white/10 bg-[#1b1e25] text-slate-300 hover:border-white/25'
-                  }`}
-              >
-                <p className="text-sm font-bold">{layer.label}</p>
-                <p className="mt-0.5 text-[11px] text-slate-400">{layer.desc}</p>
-              </button>
-            ))}
+            ).map((layer) => {
+              const vocalMissing = !hasAudioInput && (layer.id === 'dry' || layer.id === 'autotune');
+              return (
+                <button
+                  key={layer.id}
+                  type="button"
+                  disabled={vocalMissing}
+                  onClick={() => handleSwitchPreviewLayer(layer.id)}
+                  className={`rounded-2xl border p-3.5 text-left transition ${previewLayer === layer.id
+                    ? 'border-violet-500 bg-violet-600/20 text-white shadow-md shadow-violet-950/30'
+                    : 'border-white/10 bg-[#1b1e25] text-slate-300 hover:border-white/25'
+                    } disabled:cursor-not-allowed disabled:opacity-40`}
+                >
+                  <p className="text-sm font-bold">{layer.label}</p>
+                  <p className="mt-0.5 text-[11px] text-slate-400">
+                    {vocalMissing ? 'Cần có file thu Vocal ở Bước 1' : layer.desc}
+                  </p>
+                </button>
+              );
+            })}
           </div>
 
           {(previewLayer === 'preserve' || previewLayer === 'enhance') &&
@@ -1993,7 +2196,10 @@ export default function CreateWizardPage() {
 
             <button
               type="button"
-              onClick={() => navigate(`/studio/${encodeURIComponent(project.project_id)}`)}
+              onClick={() => {
+                engine.stop();
+                navigate(`/studio/${encodeURIComponent(project.project_id)}`);
+              }}
               className="flex items-center gap-2 rounded-full bg-gradient-to-r from-violet-600 via-indigo-600 to-cyan-500 px-6 py-2.5 text-sm font-semibold text-white shadow-lg shadow-violet-600/30 transition hover:brightness-110"
             >
               <Sliders className="h-4 w-4" />

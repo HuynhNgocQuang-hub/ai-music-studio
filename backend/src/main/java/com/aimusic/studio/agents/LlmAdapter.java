@@ -234,7 +234,7 @@ public class LlmAdapter {
     ) {
         Provider selected = resolveProvider(role, explicitProvider);
         LlmProviderClient client = clients.get(selected);
-        if (selected == Provider.MOCK || client == null) {
+        if (selected == Provider.MOCK || client == null || LlmContextHolder.shouldSkipExternalLlm()) {
             return generateMock(prompt, role, asJson);
         }
         try {
@@ -246,8 +246,10 @@ public class LlmAdapter {
             return new LlmResponse(resp.provider(), resp.model(), resp.text(), parsed, false);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
+            LlmContextHolder.markExternalLlmFailure();
             log.warn("LLM {} call via {} interrupted; falling back to mock.", asJson ? "JSON" : "text", selected.value());
         } catch (Exception ex) {
+            LlmContextHolder.markExternalLlmFailure();
             log.warn("LLM {} call via {} failed ({}); falling back to mock.", asJson ? "JSON" : "text", selected.value(), ex.getMessage());
         }
         return generateMock(prompt, role, asJson);

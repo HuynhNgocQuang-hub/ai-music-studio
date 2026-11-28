@@ -82,13 +82,19 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
   const latestProjectRef = useRef(project);
   latestProjectRef.current = project;
 
-  // Check IndexedDB on mount for an unsaved draft to prompt restore
+  // Check IndexedDB on mount for an unsaved draft to prompt restore (skip empty untitled stubs)
   useEffect(() => {
     let active = true;
     void (async () => {
       try {
         const draft = await getLatestRestorableDraft();
-        if (active && draft && draft.dirty) {
+        const isTrivialUntitled =
+          draft &&
+          (draft.state.title === 'Untitled Session' || draft.state.title === 'Untitled Project') &&
+          !draft.state.audio_assets?.raw_input_ref &&
+          (draft.state.tracks?.drums?.notes?.length ?? 0) === 0 &&
+          (draft.state.tracks?.harmony?.notes?.length ?? 0) === 0;
+        if (active && draft && draft.dirty && !isTrivialUntitled) {
           setRestorableDraft(draft);
         }
       } catch {
@@ -113,6 +119,11 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
           await syncProject(state.project_id, state);
           if (seq !== saveSeqRef.current) return;
           await markDraftSaved(state.project_id);
+          setRestorableDraft((curr) =>
+            curr && (curr.project_id === state.project_id || curr.state.title === 'Untitled Session')
+              ? null
+              : curr
+          );
           setSyncError(null);
         } catch (err) {
           if (seq !== saveSeqRef.current) return;
@@ -188,6 +199,13 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
       isDirtyRef.current = options.dirty ?? false;
       latestProjectRef.current = normalized;
       setProjectState(normalized);
+      if (!options.dirty) {
+        setRestorableDraft((curr) =>
+          curr && (curr.project_id === normalized.project_id || curr.state.title === 'Untitled Session')
+            ? null
+            : curr
+        );
+      }
       void saveDraft(normalized, { dirty: options.dirty ?? false }).then((d) => {
         if (d) setLastSavedAt(d.updated_at);
         setSyncError(null);
@@ -219,7 +237,12 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
   );
 
   const dismissRestorePrompt = useCallback(() => {
-    setRestorableDraft(null);
+    setRestorableDraft((curr) => {
+      if (curr) {
+        void markDraftSaved(curr.project_id).catch(() => {});
+      }
+      return null;
+    });
   }, []);
 
   const acceptRestoreDraft = useCallback((draft: StoredDraft) => {

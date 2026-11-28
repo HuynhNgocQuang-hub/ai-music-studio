@@ -788,6 +788,68 @@ class AgentPipelineTests {
         assertTrue(phase10Resp.getSuggestedActions().stream().anyMatch(a -> "open_publish_modal".equals(a.getAction())));
     }
 
+    @Test
+    void beatPromptFullSongGenreInstrumentsAndInstrumentalAudit() {
+        LlmAdapter adapter = new LlmAdapter("", "", "mock", objectMapper);
+        ProjectStateStore store = new ProjectStateStore(objectMapper, 3600, 3600, true);
+        CoachLyricistAgent coach = new CoachLyricistAgent(adapter);
+        AgentOrchestrator orch = new AgentOrchestrator(
+                new ComposerAgent(adapter),
+                new ArrangerAgent(adapter),
+                coach,
+                new QaReviewerAgent(adapter),
+                store,
+                objectMapper,
+                60.0,
+                2
+        );
+
+        ProjectState input = ProjectState.createDefault("proj_beat_test", "Lofi Saigon Beat");
+        input.getAnalysis().setBpm(92.0);
+        input.getAnalysis().setDetectedKey("A");
+        input.getAnalysis().setDetectedScale("minor");
+        input.getAnalysis().setRawMelodyMidi(List.of());
+        input.getConfig().setGenre("Lo-fi");
+        input.getConfig().setMood("Chill");
+        input.getConfig().setOutputMode("full_song");
+        input.getConfig().setStructurePreset("extended");
+        input.getConfig().setMelodyMode("enhance");
+        input.getConfig().setGenerationMode("beat_prompt");
+        input.getConfig().setEnableLeadKaraoke(false);
+        input.getConfig().setIncludeLead(true);
+
+        ProjectState result = orch.runGenerate(input, null, "job_beat_1", null, null, null, 60.0);
+
+        // Full song commercial structure includes Pre-Chorus & Bridge (~60 bars)
+        assertTrue(result.getSongStructure().getTotalBars() >= 56);
+        assertTrue(result.getSongStructure().getSections().stream()
+                .anyMatch(s -> "Pre-Chorus".equalsIgnoreCase(s.getName())));
+        assertTrue(result.getSongStructure().getSections().stream()
+                .anyMatch(s -> "Bridge".equalsIgnoreCase(s.getName())));
+
+        // Genre instruments applied (Lo-fi -> lofi_kit, rhodes_ep, warm_sub_bass, muted_guitar)
+        assertEquals("lofi_kit", result.getTracks().get("drums").getInstrument());
+        assertEquals("warm_sub_bass", result.getTracks().get("bass").getInstrument());
+        assertEquals("rhodes_ep", result.getTracks().get("harmony").getInstrument());
+        assertEquals("muted_guitar", result.getTracks().get("lead").getInstrument());
+
+        // Lead generated even when enable_lead_karaoke=false, and empty Vocal track stays muted
+        assertFalse(result.getTracks().get("lead").getNotes().isEmpty());
+        assertTrue(result.getTracks().get("vocal").isMute());
+        assertTrue(result.getQaStatus().isApproved());
+
+        // Instrumental audit skips Vocal Auto-Tune, omits Pre-Chorus false-positive, & avoids duplicate buttons
+        CoachChatResponse audit = coach.chatCoach(result, "Audit tong the beat nay giúp tôi", List.of(), "producer", "/studio/proj_beat_test", Map.of(), null, null);
+        assertTrue(audit.getReply().contains("Instrumental") || audit.getReply().contains("Lead"));
+        assertFalse(audit.getReply().contains("72%"), audit.getReply());
+        assertFalse(audit.getSuggestedActions().stream().anyMatch(a -> "audit_boost_chorus".equals(a.getId())));
+        assertFalse(audit.getSuggestedActions().stream().anyMatch(a -> "apply_autotune".equals(a.getAction())));
+        long harmonyLowCount = audit.getSuggestedActions().stream()
+                .filter(a -> "set_track_mix".equals(a.getAction()) && "harmony".equals(a.getPayload().get("track_id")) && a.getPayload().containsKey("low_db"))
+                .count();
+        assertTrue(harmonyLowCount <= 1);
+    }
+
     private static byte[] synthMonoWav(double durationSec, int sampleRate, double amplitude) {
         int numSamples = (int) Math.round(durationSec * sampleRate);
         int dataSize = numSamples * 2;

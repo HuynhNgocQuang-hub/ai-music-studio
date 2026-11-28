@@ -1,7 +1,7 @@
 export type MelodyMode = 'preserve' | 'enhance';
 export type OutputMode = 'accompaniment' | 'full_song';
 export type MotifPosition = 'chorus' | 'verse' | 'auto';
-export type StructurePreset = 'short' | 'standard';
+export type StructurePreset = 'short' | 'standard' | 'extended';
 export type AutoTunePreset = 'off' | 'natural' | 'balanced' | 'modern';
 export type LLMProvider = 'gemini' | 'openai' | 'mock';
 
@@ -15,6 +15,7 @@ export interface MidiNote {
 
 export interface ProjectConfig {
   title?: string;
+  generation_mode?: 'vocal_hum' | 'beat_prompt';
   melody_mode: MelodyMode;
   output_mode: OutputMode;
   motif_position: MotifPosition;
@@ -23,6 +24,7 @@ export interface ProjectConfig {
   mood: string;
   user_prompt: string;
   enable_lead_karaoke?: boolean;
+  include_lead?: boolean;
   add_count_in_tail?: boolean;
 }
 
@@ -263,6 +265,7 @@ export interface AutotuneResponse {
 export interface JobGenerateRequest {
   project_id: string;
   config: ProjectConfig;
+  project_state?: ProjectState;
 }
 
 export interface JobRegenerateTrackRequest {

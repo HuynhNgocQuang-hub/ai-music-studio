@@ -183,6 +183,10 @@ export default function MixerChannelStrip({
                 id={`mixer-send-reverb-${trackId}`}
                 name={`mixerReverbSend_${trackId}`}
                 aria-label={`Reverb Send ${trackId}`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={revPct}
+                aria-valuetext={`${revPct}%`}
                 type="range"
                 min={0}
                 max={100}

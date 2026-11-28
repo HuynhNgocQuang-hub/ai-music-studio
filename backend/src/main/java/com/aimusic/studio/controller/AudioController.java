@@ -411,6 +411,8 @@ public class AudioController {
 
         if (explicitBpm == null && bpmLocked) {
             bpm = project.getAnalysis().getBpm();
+        } else if (explicitBpm == null) {
+            bpm = Math.max(40.0, Math.min(220.0, (double) Math.round(bpm)));
         }
         if (explicitKey == null && keyLocked) {
             detKey = project.getAnalysis().getDetectedKey();

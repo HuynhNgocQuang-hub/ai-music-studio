@@ -392,6 +392,8 @@ public class CoachLyricistAgent {
         Map<String, TrackState> tracks = projectState.getTracks();
         TrackState vocal = tracks != null ? tracks.get("vocal") : null;
         TrackState harmony = tracks != null ? tracks.get("harmony") : null;
+        TrackState lead = tracks != null ? tracks.get("lead") : null;
+        boolean instrumental = CoachMusicAdvisor.isInstrumentalProject(projectState, cfg);
         List<LyricLine> lyrics = projectState.getLyrics() != null && projectState.getLyrics().getLines() != null
                 ? projectState.getLyrics().getLines() : List.of();
         List<SongSection> sections = projectState.getSongStructure() != null && projectState.getSongStructure().getSections() != null
@@ -401,41 +403,67 @@ public class CoachLyricistAgent {
         if (route.equals("/") || route.startsWith("/library")) {
             actions.add(new CoachSuggestedAction("audit_tpl_lofi", "Tạo & mở Studio (Lo-fi)", "create_template", Map.of("genre", "Lo-fi")));
             actions.add(new CoachSuggestedAction("audit_tpl_pop", "Tạo & mở Studio (Pop)", "create_template", Map.of("genre", "Pop")));
-            actions.add(new CoachSuggestedAction("audit_go_create", "Vào trang Thu Mic / Upload (/create)", "navigate_route", Map.of("route", "/create")));
+            actions.add(new CoachSuggestedAction("audit_go_create", "Vào trang Tạo Beat / Thu Mic (/create)", "navigate_route", Map.of("route", "/create")));
             actions.add(new CoachSuggestedAction("audit_go_settings", "Mở Cài đặt API Key (/settings)", "navigate_route", Map.of("route", "/settings")));
         }
 
-        if (vocal == null || vocal.getReverbSend() <= 0.05) {
-            actions.add(new CoachSuggestedAction(
-                    "audit_vocal_space",
-                    "Thêm Reverb & Delay cho Vocal",
-                    "set_track_mix",
-                    Map.of("track_id", "vocal", "reverb_send", 0.28, "delay_send", 0.14)
-            ));
-        }
-        if (harmony != null && harmony.getLowDb() >= 0.0) {
-            actions.add(new CoachSuggestedAction(
-                    "audit_carve_harmony",
-                    "Cắt Low Harmony (-2.5 dB) làm thoáng Vocal",
-                    "set_track_mix",
-                    Map.of("track_id", "harmony", "low_db", -2.5)
-            ));
-        }
-        if (tune == null || !tune.isEnabled() || "off".equalsIgnoreCase(tune.getPreset())) {
-            actions.add(new CoachSuggestedAction(
-                    "audit_autotune",
-                    "Bật Auto-Tune mức Vừa (" + analysis.getDetectedKey() + " " + analysis.getDetectedScale() + ")",
-                    "apply_autotune",
-                    Map.of("preset", "balanced")
-            ));
-        }
-        if (lyrics.isEmpty()) {
-            actions.add(new CoachSuggestedAction(
-                    "audit_lyrics",
-                    "AI Sáng tác lời theo cấu trúc bài",
-                    "suggest_lyrics",
-                    Map.of("language", "vi", "section", "Chorus", "topic", cfg.getMood() != null ? cfg.getMood() : "Cảm xúc")
-            ));
+        if (instrumental) {
+            if (lead == null || lead.getNotes() == null || lead.getNotes().isEmpty()) {
+                actions.add(new CoachSuggestedAction(
+                        "audit_gen_lead",
+                        "AI Tạo giai điệu Lead cho Beat",
+                        "regenerate_track",
+                        Map.of("target_track", "lead")
+                ));
+            } else if (lead.getReverbSend() <= 0.05) {
+                actions.add(new CoachSuggestedAction(
+                        "audit_lead_space",
+                        "Thêm Reverb & Delay cho Lead",
+                        "set_track_mix",
+                        Map.of("track_id", "lead", "reverb_send", 0.24, "delay_send", 0.12)
+                ));
+            }
+            if (harmony != null && harmony.getLowDb() >= 0.0) {
+                actions.add(new CoachSuggestedAction(
+                        "audit_carve_harmony",
+                        "Cắt Low Harmony (-2.5 dB) làm sạch Kick & Bass",
+                        "set_track_mix",
+                        Map.of("track_id", "harmony", "low_db", -2.5)
+                ));
+            }
+        } else {
+            if (vocal == null || vocal.getReverbSend() <= 0.05) {
+                actions.add(new CoachSuggestedAction(
+                        "audit_vocal_space",
+                        "Thêm Reverb & Delay cho Vocal",
+                        "set_track_mix",
+                        Map.of("track_id", "vocal", "reverb_send", 0.28, "delay_send", 0.14)
+                ));
+            }
+            if (harmony != null && harmony.getLowDb() >= 0.0) {
+                actions.add(new CoachSuggestedAction(
+                        "audit_carve_harmony",
+                        "Cắt Low Harmony (-2.5 dB) làm thoáng Vocal",
+                        "set_track_mix",
+                        Map.of("track_id", "harmony", "low_db", -2.5)
+                ));
+            }
+            if (tune == null || !tune.isEnabled() || "off".equalsIgnoreCase(tune.getPreset())) {
+                actions.add(new CoachSuggestedAction(
+                        "audit_autotune",
+                        "Bật Auto-Tune mức Vừa (" + analysis.getDetectedKey() + " " + analysis.getDetectedScale() + ")",
+                        "apply_autotune",
+                        Map.of("preset", "balanced")
+                ));
+            }
+            if (lyrics.isEmpty()) {
+                actions.add(new CoachSuggestedAction(
+                        "audit_lyrics",
+                        "AI Sáng tác lời theo cấu trúc bài",
+                        "suggest_lyrics",
+                        Map.of("language", "vi", "section", "Chorus", "topic", cfg.getMood() != null ? cfg.getMood() : "Cảm xúc")
+                ));
+            }
         }
         boolean hasBridge = sections.stream().anyMatch(s -> s.getName() != null && s.getName().toLowerCase(Locale.ROOT).contains("bridge"));
         if (!hasBridge) {
@@ -446,7 +474,10 @@ public class CoachLyricistAgent {
                     Map.of("add_section_name", "Bridge", "section_bars", 4, "section_energy", 0.85)
             ));
         }
-        boolean lowChorus = sections.stream().anyMatch(s -> s.getName() != null && s.getName().toLowerCase(Locale.ROOT).contains("chorus") && s.getEnergy() < 0.90);
+        boolean lowChorus = sections.stream().anyMatch(s -> {
+            String n = s.getName() != null ? s.getName().toLowerCase(Locale.ROOT) : "";
+            return n.contains("chorus") && !n.contains("pre-chorus") && !n.contains("pre chorus") && s.getEnergy() < 0.90;
+        });
         if (lowChorus) {
             actions.add(new CoachSuggestedAction(
                     "audit_boost_chorus",
@@ -455,11 +486,16 @@ public class CoachLyricistAgent {
                     Map.of("target_section", "Chorus", "section_energy", 0.95)
             ));
         }
-        if (extraContext != null && extraContext.get("fit_check") != null) {
+        if (!instrumental && extraContext != null && extraContext.get("fit_check") != null) {
             actions.add(new CoachSuggestedAction("audit_auto_trim", "Chạy AI Auto-Trim Vocal", "auto_trim_vocal", Map.of()));
         }
         actions.add(new CoachSuggestedAction("audit_auto_mix", "Chạy AI Auto-Mix (-1.0 dBFS)", "auto_mix", Map.of()));
-        actions.add(new CoachSuggestedAction("audit_export_mp3", "Xuất MP3 320kbps", "export_project", Map.of("format", "mp3", "bitrate", "320k")));
+        actions.add(new CoachSuggestedAction(
+                instrumental ? "audit_export_wav" : "audit_export_mp3",
+                instrumental ? "Xuất WAV Master (44.1kHz)" : "Xuất MP3 320kbps",
+                "export_project",
+                Map.of("format", instrumental ? "wav" : "mp3", "bitrate", "320k")
+        ));
     }
 
     private static void buildHeuristicActions(
@@ -475,6 +511,8 @@ public class CoachLyricistAgent {
             CoachAudioInspector.AudioTelemetry audioTelemetry
     ) {
         String normMsg = CoachMusicAdvisor.normText(lowerMsg);
+        boolean instrumental = CoachMusicAdvisor.isInstrumentalProject(projectState, cfg);
+        boolean mentionsVocalExplicitly = normMsg.contains("vocal") || normMsg.contains("giong") || normMsg.contains("hat");
         boolean onHomeOrLibrary = route.equals("/") || route.startsWith("/library");
         boolean broadAudit = CoachMusicAdvisor.isBroadAuditPrompt(normMsg);
 
@@ -591,22 +629,25 @@ public class CoachLyricistAgent {
             ));
         }
         if (normMsg.contains("kho") || normMsg.contains("reverb") || normMsg.contains("vang") || normMsg.contains("rong") || normMsg.contains("delay")) {
+            String targetReverbTrack = (instrumental && !mentionsVocalExplicitly) ? "lead" : "vocal";
             actions.add(new CoachSuggestedAction(
-                    "add_vocal_space",
-                    "Thêm Hall Reverb & Delay nhẹ cho Vocal",
+                    "add_" + targetReverbTrack + "_space",
+                    instrumental && !mentionsVocalExplicitly
+                            ? "Thêm Reverb & Delay cho Lead"
+                            : "Thêm Hall Reverb & Delay nhẹ cho Vocal",
                     "set_track_mix",
-                    Map.of("track_id", "vocal", "reverb_send", 0.28, "delay_send", 0.14)
+                    Map.of("track_id", targetReverbTrack, "reverb_send", 0.28, "delay_send", 0.14)
             ));
         }
         if (normMsg.contains("bung") || normMsg.contains("u ") || normMsg.contains("duc") || normMsg.contains("muddy")) {
             actions.add(new CoachSuggestedAction(
                     "cut_harmony_low",
-                    "Cắt Low Harmony (-2.5 dB) cho đỡ đục",
+                    instrumental ? "Cắt Low Harmony (-2.5 dB) làm sạch Kick & Bass" : "Cắt Low Harmony (-2.5 dB) làm thoáng Vocal",
                     "set_track_mix",
                     Map.of("track_id", "harmony", "low_db", -2.5)
             ));
         }
-        if (normMsg.contains("trim") || normMsg.contains("khoang lang") || normMsg.contains("cat dau")) {
+        if (!instrumental && (normMsg.contains("trim") || normMsg.contains("khoang lang") || normMsg.contains("cat dau"))) {
             actions.add(new CoachSuggestedAction("run_auto_trim", "Chạy AI Auto-Trim Vocal", "auto_trim_vocal", Map.of()));
         }
         if ((normMsg.contains("master") || normMsg.contains("limiter") || normMsg.contains("lon tieng")) && !normMsg.contains("lufs")) {
@@ -689,7 +730,7 @@ public class CoachLyricistAgent {
                     Map.of("chords", anthemProg)
             ));
         }
-        if ("mix".equals(mode) || normMsg.contains("auto-tune") || normMsg.contains("autotune") || normMsg.contains("pho") || normMsg.contains("cao do") || normMsg.contains("tune")) {
+        if ((!instrumental || mentionsVocalExplicitly) && ("mix".equals(mode) || normMsg.contains("auto-tune") || normMsg.contains("autotune") || normMsg.contains("pho") || normMsg.contains("cao do") || normMsg.contains("tune"))) {
             String tunePreset = normMsg.contains("hien dai") || normMsg.contains("robot") ? "modern"
                     : normMsg.contains("tu nhien") || normMsg.contains("nhe") ? "natural" : "balanced";
             actions.add(new CoachSuggestedAction(
@@ -755,11 +796,40 @@ public class CoachLyricistAgent {
         int cap = broadAudit ? 8 : 6;
         Map<String, CoachSuggestedAction> unique = new LinkedHashMap<>();
         for (CoachSuggestedAction a : actions) {
-            unique.putIfAbsent(a.getId(), a);
+            unique.putIfAbsent(semanticActionKey(a), a);
             if (unique.size() >= cap) break;
         }
         actions.clear();
         actions.addAll(unique.values());
+    }
+
+    private static String semanticActionKey(CoachSuggestedAction a) {
+        if (a == null) return "";
+        String act = a.getAction() != null ? a.getAction() : "";
+        Map<String, Object> p = a.getPayload();
+        if ("set_track_mix".equals(act) && p != null) {
+            String tid = String.valueOf(p.getOrDefault("track_id", ""));
+            if (p.containsKey("reverb_send")) return "set_track_mix:" + tid + ":reverb";
+            if (p.containsKey("low_db")) return "set_track_mix:" + tid + ":low_db";
+            if (p.containsKey("mid_db")) return "set_track_mix:" + tid + ":mid_db";
+            if (p.containsKey("high_db")) return "set_track_mix:" + tid + ":high_db";
+            if (p.containsKey("volume")) return "set_track_mix:" + tid + ":volume";
+            if (p.containsKey("mute")) return "set_track_mix:" + tid + ":mute";
+            if (p.containsKey("solo")) return "set_track_mix:" + tid + ":solo";
+        }
+        if ("auto_mix".equals(act) || "auto_trim_vocal".equals(act) || "apply_autotune".equals(act) || "separate_stems".equals(act)) {
+            return act;
+        }
+        if ("regenerate_track".equals(act) && p != null) {
+            return "regenerate_track:" + p.getOrDefault("target_track", "");
+        }
+        if ("apply_drum_groove".equals(act) && p != null) {
+            return "apply_drum_groove:" + p.getOrDefault("style", "");
+        }
+        if ("export_project".equals(act) && p != null) {
+            return "export_project:" + p.getOrDefault("format", "");
+        }
+        return a.getId() != null ? a.getId() : act;
     }
 
     private static final List<Map<String, Object>> TOOL_DECLARATIONS = List.of(
@@ -788,10 +858,10 @@ public class CoachLyricistAgent {
             toolDecl("apply_drum_groove", "Load a drum pattern preset matching current time signature and bars",
                     Map.of("style", Map.of("type", "STRING", "description", "pop|trap|lofi|edm|clear")),
                     List.of("style")),
-            toolDecl("edit_structure_and_dynamics", "Adjust time signature (4/4, 3/4, 6/8), total_bars (4-32), section energy (0.1-1.0), add or delete a section",
+            toolDecl("edit_structure_and_dynamics", "Adjust time signature (4/4, 3/4, 6/8), total_bars (4-64), section energy (0.1-1.0), add or delete a section",
                     Map.of(
                             "time_signature", Map.of("type", "STRING", "description", "4/4|3/4|6/8"),
-                            "total_bars", Map.of("type", "INTEGER", "description", "4 to 32"),
+                            "total_bars", Map.of("type", "INTEGER", "description", "4 to 64"),
                             "target_section", Map.of("type", "STRING", "description", "Existing section name e.g. Chorus"),
                             "section_energy", Map.of("type", "NUMBER", "description", "0.1 to 1.0"),
                             "add_section_name", Map.of("type", "STRING", "description", "New section name e.g. Bridge"),

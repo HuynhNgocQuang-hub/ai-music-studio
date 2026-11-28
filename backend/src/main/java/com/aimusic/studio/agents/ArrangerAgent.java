@@ -178,10 +178,14 @@ public class ArrangerAgent {
 
             TrackState existingMeta = resultTracks.get(trackName);
             boolean isTarget = targetTrack != null && targetTrack.equalsIgnoreCase(trackName);
+            boolean existingIsUnmodifiedDefault = existingMeta == null
+                    || existingMeta.getInstrument() == null
+                    || existingMeta.getNotes() == null
+                    || existingMeta.getNotes().isEmpty()
+                    || isDefaultTrackInstrument(trackName, existingMeta.getInstrument());
             String instName = (isTarget && instrumentOverride != null && !instrumentOverride.isBlank())
                     ? instrumentOverride
-                    : (existingMeta != null && existingMeta.getInstrument() != null
-                    ? existingMeta.getInstrument() : instruments.get(trackName));
+                    : (existingIsUnmodifiedDefault ? instruments.get(trackName) : existingMeta.getInstrument());
 
             List<MidiNote> notes;
             double defaultVol;
@@ -225,13 +229,28 @@ public class ArrangerAgent {
     }
 
     private boolean shouldIncludeLead(ProjectConfig cfg, String outputMode) {
-        if (Boolean.TRUE.equals(cfg.getIncludeLead()) || Boolean.TRUE.equals(cfg.getEnableLeadKaraoke())) {
+        if (cfg.getIncludeLead() != null) {
+            return cfg.getIncludeLead();
+        }
+        if ("beat_prompt".equalsIgnoreCase(cfg.getGenerationMode())
+                || Boolean.TRUE.equals(cfg.getEnableLeadKaraoke())) {
             return true;
         }
-        if (Boolean.FALSE.equals(cfg.getEnableLeadKaraoke()) || Boolean.FALSE.equals(cfg.getIncludeLead())) {
+        if (Boolean.FALSE.equals(cfg.getEnableLeadKaraoke())) {
             return false;
         }
         return "full_song".equals(outputMode);
+    }
+
+    private static boolean isDefaultTrackInstrument(String trackName, String inst) {
+        if (inst == null || inst.isBlank()) return true;
+        return switch (trackName) {
+            case "drums" -> "acoustic_kit".equals(inst);
+            case "bass" -> "finger_bass".equals(inst);
+            case "harmony" -> "grand_piano".equals(inst);
+            case "lead" -> "electric_piano".equals(inst);
+            default -> false;
+        };
     }
 
     private TrackState copyTrack(TrackState src) {
@@ -347,7 +366,8 @@ public class ArrangerAgent {
         List<MidiNote> notes = new ArrayList<>();
         String lowered = genre.toLowerCase(Locale.ROOT);
         boolean isBallad = lowered.contains("ballad") || lowered.contains("acoustic");
-        boolean isHiphop = lowered.contains("hip-hop") || lowered.contains("r&b");
+        boolean isLofi = lowered.contains("lofi") || lowered.contains("lo-fi");
+        boolean isHiphop = lowered.contains("hip-hop") || lowered.contains("r&b") || isLofi;
         boolean isDriving = "driving".equals(drumGroove);
         boolean isSparse = "sparse".equals(drumGroove);
         boolean isHalftime = "halftime".equals(drumGroove);
@@ -425,21 +445,24 @@ public class ArrangerAgent {
                 double t = barStart + beat;
                 if (beat == 0) {
                     notes.add(new MidiNote(36, t, 0.25, Math.min(120, (int) (105 * velScale)), 1.0));
+                } else if (isLofi && beat == 1) {
+                    notes.add(new MidiNote(36, t + 0.75, 0.25, Math.min(110, (int) (84 * velScale)), 1.0));
                 } else if (beat == 2 && !isHiphop && !isSparse) {
                     notes.add(new MidiNote(36, t, 0.25, Math.min(118, (int) (95 * velScale)), 1.0));
                 } else if (beat == 2 && isHiphop) {
-                    notes.add(new MidiNote(36, t + 0.5, 0.25, Math.min(118, (int) (98 * velScale)), 1.0));
+                    notes.add(new MidiNote(36, t + 0.5, 0.25, Math.min(118, (int) ((isLofi ? 92 : 98) * velScale)), 1.0));
                 }
 
                 if (beat == 1 || beat == 3 || (beatsPerBar == 3 && beat == 2)) {
-                    int snareVel = Math.min(118, (int) ((isBallad ? 78 : 96) * velScale));
+                    int snareVel = Math.min(118, (int) ((isBallad ? 78 : isLofi ? 90 : 96) * velScale));
                     notes.add(new MidiNote(38, t, 0.25, snareVel, 1.0));
                 }
 
                 if (energy >= (isDriving ? 0.35 : 0.45)) {
-                    notes.add(new MidiNote(42, t, 0.2, Math.min(110, (int) (72 * velScale)), 1.0));
+                    notes.add(new MidiNote(42, t, 0.2, Math.min(110, (int) ((isLofi ? 66 : 72) * velScale)), 1.0));
                     if ((!isBallad && !isSparse) || isDriving) {
-                        notes.add(new MidiNote(42, t + 0.5, 0.2, Math.min(105, (int) (62 * velScale)), 1.0));
+                        double hatOffset = isLofi ? 0.55 : 0.5;
+                        notes.add(new MidiNote(42, t + hatOffset, 0.2, Math.min(105, (int) ((isLofi ? 58 : 62) * velScale)), 1.0));
                     }
                 }
             }
@@ -589,7 +612,7 @@ public class ArrangerAgent {
         double totalBeats = (double) totalBars * beatsPerBar;
         List<SongSection> motifSections = sections.stream().filter(SongSection::isHasUserMotif).toList();
 
-        if (!motifSections.isEmpty() && melodyNotes != null && !melodyNotes.isEmpty()) {
+        if (!motifSections.isEmpty() && melodyNotes != null && melodyNotes.size() > 4) {
             for (SongSection motifSec : motifSections) {
                 double motifStartBeat = (motifSec.getStartBar() - 1) * (double) beatsPerBar;
                 double motifLenBeats = Math.max(1.0, motifSec.getBars() * (double) beatsPerBar);
@@ -625,17 +648,36 @@ public class ArrangerAgent {
                 }
             }
         } else {
+            // Musical full-song Lead motif across Chorus hooks, Pre-Chorus rises, and Bridge counter-melodies
             for (int barIdx = 0; barIdx < totalBars; barIdx++) {
                 int barNum = barIdx + 1;
                 SongSection sec = sectionForBar(sections, barNum);
+                String secName = sec != null && sec.getName() != null ? sec.getName().toLowerCase(Locale.ROOT) : "";
+                if (secName.contains("intro") || secName.contains("outro") || secName.contains("count-in") || secName.equals("tail")) {
+                    continue;
+                }
                 double energy = sec != null ? sec.getEnergy() : 0.7;
                 if (energy < 0.45) continue;
+                boolean isHook = sec != null && (sec.isHasUserMotif() || secName.contains("chorus") || secName.contains("bridge"));
+                if (!isHook && barIdx % 2 == 1) continue;
+
                 String symbol = chordByBar.getOrDefault(barNum, "C");
                 MusicTheory.ParsedChord parsed = MusicTheory.parseChordSymbol(symbol);
-                int leadPc = parsed.pitchClasses().size() > 1
-                        ? parsed.pitchClasses().get(1)
-                        : (!scalePcs.isEmpty() ? scalePcs.get(0) : 0);
-                notes.add(new MidiNote(72 + leadPc, (double) barIdx * beatsPerBar, 2.0, 78, 1.0));
+                List<Integer> chordPcs = parsed.pitchClasses();
+                int p1 = chordPcs.isEmpty() ? 0 : chordPcs.get(0);
+                int p2 = chordPcs.size() > 1 ? chordPcs.get(1) : p1;
+                int p3 = chordPcs.size() > 2 ? chordPcs.get(2) : p1;
+                int leadAnchor = Math.min(84, 72 + p1);
+                int vel = (int) Math.max(66, Math.min(98, 66 + energy * 30));
+                double barStart = (double) barIdx * beatsPerBar;
+
+                if (beatsPerBar >= 4 && isHook) {
+                    notes.add(new MidiNote(MusicTheory.snapPitchToScale(72 + p2, scalePcs), barStart, 1.25, vel, 1.0));
+                    notes.add(new MidiNote(MusicTheory.snapPitchToScale(72 + p3, scalePcs), barStart + 1.5, 0.75, Math.max(60, vel - 6), 1.0));
+                    notes.add(new MidiNote(MusicTheory.snapPitchToScale(leadAnchor + 12, scalePcs), barStart + 2.5, 1.0, Math.min(104, vel + 4), 1.0));
+                } else {
+                    notes.add(new MidiNote(MusicTheory.snapPitchToScale(72 + p2, scalePcs), barStart, Math.min(2.0, beatsPerBar), vel - 4, 1.0));
+                }
             }
         }
         return notes;

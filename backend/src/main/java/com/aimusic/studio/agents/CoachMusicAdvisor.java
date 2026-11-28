@@ -83,6 +83,15 @@ final class CoachMusicAdvisor {
                 || normMsg.contains("can lam gi");
     }
 
+    static boolean isInstrumentalProject(ProjectState projectState, ProjectConfig cfg) {
+        if (cfg != null && "beat_prompt".equalsIgnoreCase(cfg.getGenerationMode())) {
+            return true;
+        }
+        Map<String, TrackState> tracks = projectState != null ? projectState.getTracks() : null;
+        TrackState vocal = tracks != null ? tracks.get("vocal") : null;
+        return vocal != null && vocal.isMute();
+    }
+
     /**
      * Produces structured diagnostic bullet points used both in LLM prompts and offline reasoning.
      */
@@ -99,34 +108,51 @@ final class CoachMusicAdvisor {
         TrackState harmony = tracks != null ? tracks.get("harmony") : null;
         TrackState bass = tracks != null ? tracks.get("bass") : null;
         TrackState drums = tracks != null ? tracks.get("drums") : null;
+        TrackState lead = tracks != null ? tracks.get("lead") : null;
+        boolean instrumental = isInstrumentalProject(projectState, cfg);
 
         if (tracks != null && !tracks.isEmpty()) {
             List<String> muted = tracks.entrySet().stream()
-                    .filter(e -> e.getValue() != null && e.getValue().isMute())
+                    .filter(e -> e.getValue() != null && e.getValue().isMute()
+                            && !(instrumental && "vocal".equalsIgnoreCase(e.getKey())))
                     .map(Map.Entry::getKey)
                     .toList();
             if (!muted.isEmpty()) {
                 findings.add("Track đang bị Mute: " + String.join(", ", muted));
             }
         }
-        if (vocal != null) {
-            if (vocal.getReverbSend() <= 0.05) {
-                findings.add("Vocal chưa có Reverb Send (dễ nghe khô so với nhạc đệm)");
+        if (instrumental) {
+            if (lead == null || lead.getNotes() == null || lead.getNotes().isEmpty()) {
+                findings.add("Track Lead đang trống — có thể sinh giai điệu Lead cho đoạn Chorus/Bridge");
+            } else if (lead.getReverbSend() <= 0.05) {
+                findings.add("Lead chưa có Reverb Send (nên thêm ~20–28% để giai điệu nổi và có không gian hơn)");
             }
-            if (vocal.getHighDb() > 2.5) {
-                findings.add(String.format(Locale.ROOT, "Vocal High EQ đang khá cao (+%.1fdB, dễ bị chói/gắt)", vocal.getHighDb()));
+            if (harmony != null && harmony.getLowDb() >= 0.0) {
+                findings.add("Harmony chưa cắt Low (< 200Hz), dễ lấn dải trầm với Kick & Bass");
             }
-        }
-        if (harmony != null && harmony.getLowDb() >= 0.0 && vocal != null) {
-            findings.add("Harmony chưa cắt Low (< 200Hz), dễ lấn dải trung-trầm với Vocal & Bass");
-        }
-        if (bass != null && bass.getVolume() > 1.05 && drums != null && drums.getVolume() < 0.75) {
-            findings.add("Bass đang lớn hơn nhiều so với Drums, dễ đè tiếng Kick trống");
-        }
+            if (bass != null && bass.getVolume() > 1.05 && drums != null && drums.getVolume() < 0.75) {
+                findings.add("Bass đang lớn hơn nhiều so với Drums, dễ đè tiếng Kick trống");
+            }
+        } else {
+            if (vocal != null) {
+                if (vocal.getReverbSend() <= 0.05) {
+                    findings.add("Vocal chưa có Reverb Send (dễ nghe khô so với nhạc đệm)");
+                }
+                if (vocal.getHighDb() > 2.5) {
+                    findings.add(String.format(Locale.ROOT, "Vocal High EQ đang khá cao (+%.1fdB, dễ bị chói/gắt)", vocal.getHighDb()));
+                }
+            }
+            if (harmony != null && harmony.getLowDb() >= 0.0 && vocal != null) {
+                findings.add("Harmony chưa cắt Low (< 200Hz), dễ lấn dải trung-trầm với Vocal & Bass");
+            }
+            if (bass != null && bass.getVolume() > 1.05 && drums != null && drums.getVolume() < 0.75) {
+                findings.add("Bass đang lớn hơn nhiều so với Drums, dễ đè tiếng Kick trống");
+            }
 
-        AutotuneSettings tune = projectState.getAutotuneSettings();
-        if (tune == null || !tune.isEnabled() || "off".equalsIgnoreCase(tune.getPreset())) {
-            findings.add("Auto-Tune Pro đang tắt (có thể bật Balanced/Natural theo " + analysis.getDetectedKey() + " " + analysis.getDetectedScale() + ")");
+            AutotuneSettings tune = projectState.getAutotuneSettings();
+            if (tune == null || !tune.isEnabled() || "off".equalsIgnoreCase(tune.getPreset())) {
+                findings.add("Auto-Tune Pro đang tắt (có thể bật Balanced/Natural theo " + analysis.getDetectedKey() + " " + analysis.getDetectedScale() + ")");
+            }
         }
 
         List<SongSection> sections = projectState.getSongStructure() != null && projectState.getSongStructure().getSections() != null
@@ -136,13 +162,16 @@ final class CoachMusicAdvisor {
             findings.add("Cấu trúc chưa có đoạn Bridge tạo điểm cao trào/tương phản");
         }
         sections.stream()
-                .filter(s -> s.getName() != null && s.getName().toLowerCase(Locale.ROOT).contains("chorus") && s.getEnergy() < 0.85)
+                .filter(s -> {
+                    String n = s.getName() != null ? s.getName().toLowerCase(Locale.ROOT) : "";
+                    return n.contains("chorus") && !n.contains("pre-chorus") && !n.contains("pre chorus") && s.getEnergy() < 0.85;
+                })
                 .findFirst()
                 .ifPresent(s -> findings.add(String.format(Locale.ROOT, "Chorus Energy đang %.0f%% (<85%%), có thể đẩy Dynamics lên", s.getEnergy() * 100)));
 
         int lyricCount = projectState.getLyrics() != null && projectState.getLyrics().getLines() != null
                 ? projectState.getLyrics().getLines().size() : 0;
-        if (lyricCount == 0) {
+        if (!instrumental && lyricCount == 0) {
             findings.add("Chưa có câu lời nào trong tab Lyrics & Karaoke");
         }
 
@@ -548,18 +577,40 @@ final class CoachMusicAdvisor {
         }
 
         if (isBroadAuditPrompt(normMsg)) {
+            boolean instrumental = isInstrumentalProject(projectState, cfg);
             TrackState vocal = tracks != null ? tracks.get("vocal") : null;
+            TrackState lead = tracks != null ? tracks.get("lead") : null;
+            TrackState harmony = tracks != null ? tracks.get("harmony") : null;
             AutotuneSettings tune = projectState.getAutotuneSettings();
             String tuneLabel = (tune != null && tune.isEnabled() && !"off".equalsIgnoreCase(tune.getPreset()))
                     ? tune.getPreset() : "chưa bật";
             int sectionCount = projectState.getSongStructure() != null && projectState.getSongStructure().getSections() != null
                     ? projectState.getSongStructure().getSections().size() : 0;
             String diatonicHint = String.join(" - ", buildDiatonicProgression(analysis.getDetectedKey(), analysis.getDetectedScale(), cfg.getMood()));
+            boolean hasChordBtn = generatedActions != null
+                    && generatedActions.stream().anyMatch(a -> "rearrange_chords".equals(a.getAction()));
+            String chordActionNote = hasChordBtn
+                    ? "*(có nút **Nghe thử A/B**)*"
+                    : "*(gõ `Đổi vòng " + diatonicHint + "` để bật nút **Nghe thử A/B**)*";
+            if (instrumental) {
+                return String.format(Locale.ROOT,
+                        "### Đánh giá Toàn diện Beat Instrumental (`%s` • `%s` • `%.0f BPM`)\n"
+                                + "- **Thông số hiện tại:** `%d` section (`%s`), vòng hợp âm `%s`, Harmony Low EQ `%.0f dB`, Lead Reverb `%.0f%%`.\n"
+                                + "- **Điểm cần tối ưu ngay:** %s\n"
+                                + "- **Gợi ý vòng hợp âm hợp giọng `%s`:** `%s` %s.\n\n"
+                                + "Chọn **Áp dụng tất cả** hoặc nhấn từng nút bên dưới (mọi thay đổi đều hỗ trợ **Hoàn tác 1 chạm**).",
+                        cfg.getGenre(), keyScale, analysis.getBpm(),
+                        sectionCount, analysis.getTimeSignature() != null ? analysis.getTimeSignature() : "4/4",
+                        chordsStr,
+                        harmony != null ? harmony.getLowDb() : 0.0,
+                        lead != null ? lead.getReverbSend() * 100 : 0.0,
+                        diagnostics, keyScale, diatonicHint, chordActionNote);
+            }
             return String.format(Locale.ROOT,
                     "### Đánh giá Toàn diện Dự án (`%s` • `%s` • `%.0f BPM`)\n"
                             + "- **Thông số hiện tại:** `%d` section (`%s`), vòng hợp âm `%s`, `%d` câu lời, Auto-Tune `%s`, Vocal EQ `%.0f/%.0f/%.0f dB` (Reverb `%.0f%%`).\n"
                             + "- **Điểm cần tối ưu ngay:** %s\n"
-                            + "- **Gợi ý vòng hợp âm hợp giọng `%s`:** `%s` *(có nút **Nghe thử A/B**)*.\n\n"
+                            + "- **Gợi ý vòng hợp âm hợp giọng `%s`:** `%s` %s.\n\n"
                             + "Chọn **Áp dụng tất cả** hoặc nhấn từng nút bên dưới (mọi thay đổi đều hỗ trợ **Hoàn tác 1 chạm**).",
                     cfg.getGenre(), keyScale, analysis.getBpm(),
                     sectionCount, analysis.getTimeSignature() != null ? analysis.getTimeSignature() : "4/4",
@@ -568,7 +619,7 @@ final class CoachMusicAdvisor {
                     vocal != null ? vocal.getMidDb() : 0.0,
                     vocal != null ? vocal.getHighDb() : 0.0,
                     vocal != null ? vocal.getReverbSend() * 100 : 0.0,
-                    diagnostics, keyScale, diatonicHint);
+                    diagnostics, keyScale, diatonicHint, chordActionNote);
         }
 
         // Custom lyrics draft formatted right inside Markdown response

@@ -377,6 +377,24 @@ public class AgentOrchestrator {
                 state.setTitle(configOverride.getTitle());
             }
         }
+        if ("beat_prompt".equalsIgnoreCase(state.getConfig().getGenerationMode())) {
+            if ("preserve".equalsIgnoreCase(state.getConfig().getMelodyMode())) {
+                state.getConfig().setMelodyMode("enhance");
+            }
+            if (state.getConfig().getEnableLeadKaraoke() == null) {
+                state.getConfig().setEnableLeadKaraoke(false);
+            }
+            if (state.getConfig().getIncludeLead() == null) {
+                state.getConfig().setIncludeLead(true);
+            }
+            if (state.getTracks() != null && state.getTracks().get("vocal") != null) {
+                TrackState vocalTrack = state.getTracks().get("vocal");
+                String rawRef = state.getAudioAssets() != null ? state.getAudioAssets().getRawInputRef() : null;
+                if ((rawRef == null || rawRef.isBlank()) && (vocalTrack.getClips() == null || vocalTrack.getClips().isEmpty())) {
+                    vocalTrack.setMute(true);
+                }
+            }
+        }
 
         return executeWithTimeout(jid, timeoutSeconds, timeoutFlag, cancelToken, callback, () -> {
             long startedNanos = System.nanoTime();
@@ -773,6 +791,7 @@ public class AgentOrchestrator {
             effectiveTimeout.set(true);
             workerThread.interrupt();
         }, timeoutMs, TimeUnit.MILLISECONDS);
+        LlmContextHolder.startJobBudget(timeoutSeconds);
 
         try {
             ProjectState result = work.get();
@@ -830,6 +849,7 @@ public class AgentOrchestrator {
             throw ex;
         } finally {
             watchdog.cancel(false);
+            LlmContextHolder.clearJobBudget();
             Thread.interrupted(); // clear interrupt status if set
         }
     }
@@ -881,6 +901,7 @@ public class AgentOrchestrator {
         if (src.getIncludeLyrics() != null) target.setIncludeLyrics(src.getIncludeLyrics());
         if (src.getLanguage() != null) target.setLanguage(src.getLanguage());
         if (src.getAddCountInTail() != null) target.setAddCountInTail(src.getAddCountInTail());
+        if (src.getGenerationMode() != null) target.setGenerationMode(src.getGenerationMode());
     }
 
     private ProjectState deepCopy(ProjectState state) {

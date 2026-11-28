@@ -136,7 +136,7 @@ export default function HomePage() {
             className="inline-flex items-center gap-2 rounded-lg border border-sky-400/40 bg-sky-500/15 px-4 py-2.5 text-xs font-bold text-sky-200 transition hover:bg-sky-500/25"
           >
             <Mic className="h-4 w-4" />
-            <span>AI Hum-to-Music</span>
+            <span>AI Tạo Nhạc &amp; Beat</span>
           </Link>
           <Link
             to={`/studio/${encodeURIComponent(project.project_id)}`}

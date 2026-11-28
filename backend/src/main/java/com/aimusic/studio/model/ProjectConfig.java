@@ -43,6 +43,9 @@ public class ProjectConfig {
     @JsonProperty("add_count_in_tail")
     private Boolean addCountInTail;
 
+    @JsonProperty("generation_mode")
+    private String generationMode = "vocal_hum";
+
     public ProjectConfig() {}
 
     public String getTitle() { return title; }
@@ -59,7 +62,12 @@ public class ProjectConfig {
         if (structurePreset == null || structurePreset.isBlank()) {
             this.structurePreset = "standard";
         } else {
-            this.structurePreset = "short".equalsIgnoreCase(structurePreset.trim()) ? "short" : "standard";
+            String trimmed = structurePreset.trim().toLowerCase(java.util.Locale.ROOT);
+            if ("short".equals(trimmed) || "extended".equals(trimmed)) {
+                this.structurePreset = trimmed;
+            } else {
+                this.structurePreset = "standard";
+            }
         }
     }
 
@@ -89,4 +97,13 @@ public class ProjectConfig {
 
     public Boolean getAddCountInTail() { return addCountInTail; }
     public void setAddCountInTail(Boolean addCountInTail) { this.addCountInTail = addCountInTail; }
+
+    public String getGenerationMode() { return generationMode; }
+    public void setGenerationMode(String generationMode) {
+        if (generationMode == null || generationMode.isBlank()) {
+            this.generationMode = "vocal_hum";
+        } else {
+            this.generationMode = "beat_prompt".equalsIgnoreCase(generationMode.trim()) ? "beat_prompt" : "vocal_hum";
+        }
+    }
 }

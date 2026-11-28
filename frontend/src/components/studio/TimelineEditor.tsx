@@ -1461,10 +1461,10 @@ export default function TimelineEditor({
           {/* Track Rows + Vertical Playhead */}
           <div className="relative divide-y divide-white/[0.08]">
             <div
-              className="pointer-events-none absolute top-0 bottom-0 z-20 w-[2px] bg-emerald-400 shadow-[0_0_8px_rgba(74,222,128,0.85)]"
+              className="pointer-events-none absolute top-0 bottom-0 z-10 w-[2px] bg-emerald-400 shadow-[0_0_8px_rgba(74,222,128,0.85)]"
               style={{ left: `${TRACK_COL_WIDTH + playheadLeftPx}px` }}
             >
-              <span className="absolute -top-1 -left-[5px] h-0 w-0 border-x-[6px] border-t-[7px] border-x-transparent border-t-emerald-400" />
+              <span className="absolute top-0 -left-[5px] h-0 w-0 border-x-[6px] border-t-[7px] border-x-transparent border-t-emerald-400" />
             </div>
 
             {showEnvelopeLane && project.song_structure.sections.length > 0 && (
@@ -1530,8 +1530,8 @@ export default function TimelineEditor({
                   {/* DAW Track Control Strip */}
                   <div
                     onClick={() => onSelectTrackHeader?.(trackId)}
-                    className={`sticky left-0 z-10 relative flex shrink-0 cursor-pointer flex-col justify-between border-r border-white/10 pl-3.5 pr-2 transition ${
-                      compactLanes ? 'py-1' : 'py-2'
+                    className={`sticky left-0 z-20 relative flex shrink-0 cursor-pointer flex-col justify-between border-r border-white/10 pl-3.5 pr-2 transition ${
+                      compactLanes ? 'min-h-[64px] py-1.5' : 'min-h-[84px] py-2'
                     } ${isSelectedRow ? 'bg-[#232732]' : 'bg-[#191c23] hover:bg-[#1f232c]'}`}
                     style={{ width: `${TRACK_COL_WIDTH}px` }}
                   >

@@ -164,7 +164,7 @@ public class OpenAiProviderClient implements LlmProviderClient {
     private HttpResponse<String> sendRequest(String apiKey, Map<String, Object> body) throws Exception {
         HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(ENDPOINT))
-                .timeout(Duration.ofSeconds(25))
+                .timeout(Duration.ofSeconds(LlmContextHolder.getEffectiveTimeoutSeconds(25)))
                 .header("Content-Type", "application/json")
                 .header("Authorization", "Bearer " + apiKey)
                 .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))

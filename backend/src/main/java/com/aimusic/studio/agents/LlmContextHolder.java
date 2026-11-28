@@ -10,6 +10,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class LlmContextHolder {
 
@@ -27,7 +28,17 @@ public final class LlmContextHolder {
         }
     }
 
+    private static final class JobBudget {
+        final long deadlineNanos;
+        final AtomicBoolean externalLlmFailed = new AtomicBoolean(false);
+
+        JobBudget(long deadlineNanos) {
+            this.deadlineNanos = deadlineNanos;
+        }
+    }
+
     private static final ThreadLocal<LlmOverrides> CONTEXT = new ThreadLocal<>();
+    private static final ThreadLocal<JobBudget> JOB_BUDGET = new ThreadLocal<>();
 
     private LlmContextHolder() {}
 
@@ -45,6 +56,38 @@ public final class LlmContextHolder {
 
     public static void clear() {
         CONTEXT.remove();
+    }
+
+    public static void startJobBudget(double timeoutSeconds) {
+        long ms = Math.max(1000L, (long) (timeoutSeconds * 1000.0));
+        JOB_BUDGET.set(new JobBudget(System.nanoTime() + ms * 1_000_000L));
+    }
+
+    public static void clearJobBudget() {
+        JOB_BUDGET.remove();
+    }
+
+    public static void markExternalLlmFailure() {
+        JobBudget budget = JOB_BUDGET.get();
+        if (budget != null) {
+            budget.externalLlmFailed.set(true);
+        }
+    }
+
+    public static boolean shouldSkipExternalLlm() {
+        JobBudget budget = JOB_BUDGET.get();
+        if (budget == null) return false;
+        if (budget.externalLlmFailed.get()) return true;
+        return System.nanoTime() >= (budget.deadlineNanos - 4_000_000_000L);
+    }
+
+    public static int getEffectiveTimeoutSeconds(int defaultSeconds) {
+        JobBudget budget = JOB_BUDGET.get();
+        if (budget == null) {
+            return defaultSeconds;
+        }
+        long remainingSec = Math.max(1L, (budget.deadlineNanos - System.nanoTime()) / 1_000_000_000L);
+        return (int) Math.max(3L, Math.min(8L, remainingSec / 2L));
     }
 
     public static LlmOverrides extractFromRequest(HttpServletRequest request) {

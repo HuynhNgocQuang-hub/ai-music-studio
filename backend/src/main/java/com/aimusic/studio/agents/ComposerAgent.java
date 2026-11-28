@@ -93,10 +93,13 @@ public class ComposerAgent {
             String structurePreset = cfg.getStructurePreset() != null
                     ? cfg.getStructurePreset().trim().toLowerCase(Locale.ROOT)
                     : "standard";
-            int unit = Math.max(4, Math.min(8, inputBars));
+            int unit = "short".equals(structurePreset)
+                    ? Math.max(4, Math.min(8, inputBars))
+                    : Math.max(4, Math.min(8, Math.max(inputBars, "extended".equals(structurePreset) ? 8 : inputBars)));
             int introBars = 4;
-            int verseBars = unit;
-            int chorusBars = unit;
+            int verseBars = "extended".equals(structurePreset) ? 8 : unit;
+            int preChorusBars = 4;
+            int chorusBars = "extended".equals(structurePreset) ? 8 : unit;
             int outroBars = 4;
             int cursor = 1;
 
@@ -106,14 +109,34 @@ public class ComposerAgent {
             sections.add(new SongSection("Verse 1", cursor, verseBars, 0.55, "verse".equals(resolvedMotifPos)));
             cursor += verseBars;
 
+            if ("extended".equals(structurePreset)) {
+                sections.add(new SongSection("Pre-Chorus", cursor, preChorusBars, 0.72, false));
+                cursor += preChorusBars;
+            }
+
             sections.add(new SongSection("Chorus", cursor, chorusBars, 0.9, "chorus".equals(resolvedMotifPos)));
             cursor += chorusBars;
 
-            if (!"short".equals(structurePreset)) {
-                int verse2Bars = unit;
+            if ("extended".equals(structurePreset)) {
                 int bridgeBars = 4;
-                sections.add(new SongSection("Verse 2", cursor, verse2Bars, 0.62, "verse".equals(resolvedMotifPos)));
-                cursor += verse2Bars;
+                sections.add(new SongSection("Verse 2", cursor, verseBars, 0.62, "verse".equals(resolvedMotifPos)));
+                cursor += verseBars;
+
+                sections.add(new SongSection("Pre-Chorus", cursor, preChorusBars, 0.76, false));
+                cursor += preChorusBars;
+
+                sections.add(new SongSection("Chorus", cursor, chorusBars, 0.92, "chorus".equals(resolvedMotifPos)));
+                cursor += chorusBars;
+
+                sections.add(new SongSection("Bridge", cursor, bridgeBars, 0.72, false));
+                cursor += bridgeBars;
+
+                sections.add(new SongSection("Chorus", cursor, chorusBars, 0.95, "chorus".equals(resolvedMotifPos)));
+                cursor += chorusBars;
+            } else if (!"short".equals(structurePreset)) {
+                int bridgeBars = 4;
+                sections.add(new SongSection("Verse 2", cursor, verseBars, 0.62, "verse".equals(resolvedMotifPos)));
+                cursor += verseBars;
 
                 sections.add(new SongSection("Bridge", cursor, bridgeBars, 0.72, false));
                 cursor += bridgeBars;

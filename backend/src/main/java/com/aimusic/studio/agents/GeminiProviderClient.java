@@ -20,7 +20,9 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Google Gemini REST strategy implementation of {@link LlmProviderClient}.
@@ -30,6 +32,7 @@ public class GeminiProviderClient implements LlmProviderClient {
 
     private static final Logger log = LoggerFactory.getLogger(GeminiProviderClient.class);
     private static final String DEFAULT_MODEL = "gemini-3.8-flash";
+    private static final ConcurrentHashMap<String, String> MODEL_404_REDIRECTS = new ConcurrentHashMap<>();
 
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
@@ -191,16 +194,18 @@ public class GeminiProviderClient implements LlmProviderClient {
     private record ModelResponse(String model, String body) {}
 
     private static String resolveModel(AppProperties properties) {
-        return properties.getGeminiModel() != null && !properties.getGeminiModel().isBlank()
+        String raw = properties.getGeminiModel() != null && !properties.getGeminiModel().isBlank()
                 ? properties.getGeminiModel().trim() : DEFAULT_MODEL;
+        return MODEL_404_REDIRECTS.getOrDefault(raw.toLowerCase(Locale.ROOT), raw);
     }
 
     private ModelResponse executeWithFallbackModel(String model, String apiKey, Map<String, Object> body) throws Exception {
         String jsonBody = objectMapper.writeValueAsString(body);
         HttpResponse<String> resp = sendGeminiRequest(model, apiKey, jsonBody);
         String resolvedModel = model;
-        if (resp.statusCode() == 404 && !"gemini-3.8-flash".equalsIgnoreCase(model)) {
-            log.warn("Gemini model '{}' returned HTTP 404; retrying with '{}'.", model, DEFAULT_MODEL);
+        if (resp.statusCode() == 404 && !DEFAULT_MODEL.equalsIgnoreCase(model)) {
+            log.warn("Gemini model '{}' returned HTTP 404; caching redirect to '{}'.", model, DEFAULT_MODEL);
+            MODEL_404_REDIRECTS.put(model.toLowerCase(Locale.ROOT), DEFAULT_MODEL);
             resolvedModel = DEFAULT_MODEL;
             resp = sendGeminiRequest(DEFAULT_MODEL, apiKey, jsonBody);
         }
@@ -217,7 +222,7 @@ public class GeminiProviderClient implements LlmProviderClient {
                 + ":generateContent";
         HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(url))
-                .timeout(Duration.ofSeconds(25))
+                .timeout(Duration.ofSeconds(LlmContextHolder.getEffectiveTimeoutSeconds(25)))
                 .header("Content-Type", "application/json")
                 .header("x-goog-api-key", apiKey)
                 .POST(HttpRequest.BodyPublishers.ofString(jsonBody))

@@ -112,10 +112,47 @@ import type {
 const KEYS = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
 const SCALES = ['major', 'minor', 'pentatonic_major', 'pentatonic_minor', 'chromatic'];
 const INSTRUMENTS: Record<string, string[]> = {
-  drums: ['acoustic_kit', 'electronic_808', 'lofi_kit'],
-  bass: ['finger_bass', 'synth_bass', 'upright_bass'],
-  harmony: ['grand_piano', 'acoustic_guitar', 'warm_pad'],
-  lead: ['electric_piano', 'synth_lead', 'flute'],
+  drums: [
+    'acoustic_kit',
+    'lofi_kit',
+    'electronic_808',
+    '808_kit',
+    'rnb_kit',
+    'electronic_kit',
+    'brush_kit',
+    'cajon_kit',
+    'rock_kit',
+  ],
+  bass: [
+    'finger_bass',
+    'warm_sub_bass',
+    'synth_bass',
+    '808_bass',
+    'upright_bass',
+    'fretless_bass',
+    'saw_bass',
+    'pick_bass',
+  ],
+  harmony: [
+    'grand_piano',
+    'rhodes_ep',
+    'electric_piano',
+    'warm_pad',
+    'dark_pad',
+    'supersaw_pad',
+    'acoustic_guitar',
+    'overdrive_guitar',
+  ],
+  lead: [
+    'electric_piano',
+    'muted_guitar',
+    'synth_lead',
+    'pluck_synth',
+    'bright_lead',
+    'string_ensemble',
+    'flute',
+    'lead_guitar',
+  ],
 };
 
 function formatTimeMMSS(sec: number): string {
@@ -1939,8 +1976,8 @@ export default function StudioPage() {
         kind === 'mp3'
           ? `Đã xuất file MP3 (${bitrate === '192k' ? '192kbps' : '320kbps'}) kèm ID3 tags.`
           : kind === 'flac'
-          ? 'Đã xuất file Master Lossless FLAC (-14 LUFS).'
-          : `Đã xuất file ${kind.toUpperCase()} thành công.`
+            ? 'Đã xuất file Master Lossless FLAC (-14 LUFS).'
+            : `Đã xuất file ${kind.toUpperCase()} thành công.`
       );
     } catch (err) {
       setStudioNotice(err instanceof ApiError ? err.detail : `Lỗi xuất ${kind.toUpperCase()}.`);
@@ -2588,11 +2625,10 @@ export default function StudioPage() {
               setPublishModalOpen(true);
             }}
             title="Xuất bản & Chia sẻ link Demo công khai"
-            className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold transition ${
-              project.visibility === 'public' && project.share_slug
+            className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold transition ${project.visibility === 'public' && project.share_slug
                 ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
                 : 'border-white/15 bg-[#232730] text-slate-200 hover:border-amber-400/50 hover:text-amber-200'
-            }`}
+              }`}
           >
             {project.visibility === 'public' && project.share_slug ? (
               <Radio className="h-3.5 w-3.5 text-emerald-400" />
@@ -2616,11 +2652,10 @@ export default function StudioPage() {
             }}
             title="Lưu & Khôi phục Lịch sử Phiên bản (Checkpoints)"
             data-testid="studio-versions-btn"
-            className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold transition ${
-              collabOpen && collabDrawerTab === 'versions'
+            className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold transition ${collabOpen && collabDrawerTab === 'versions'
                 ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
                 : 'border-white/15 bg-[#232730] text-slate-300 hover:bg-white/10'
-            }`}
+              }`}
           >
             <History className="h-3.5 w-3.5 text-emerald-400" />
             <span className="hidden xl:inline">
@@ -2640,11 +2675,10 @@ export default function StudioPage() {
             }}
             title="Phòng cộng tác Realtime & Ghi chú Bar"
             data-testid="studio-collab-btn"
-            className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold transition ${
-              collabOpen || collab.wsConnected
+            className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold transition ${collabOpen || collab.wsConnected
                 ? 'border-sky-400/50 bg-sky-500/20 text-sky-200'
                 : 'border-white/15 bg-[#232730] text-slate-300 hover:bg-white/10'
-            }`}
+              }`}
           >
             <Users className="h-3.5 w-3.5" />
             <span className="hidden xl:inline">
@@ -3654,7 +3688,7 @@ export default function StudioPage() {
                           );
                         })}
                         {project.lyrics.lines.length === 0 && (
-                          <p className="text-xs text-slate-300">
+                          <p className="text-xs text-slate-500">
                             Chưa có lời. Nhập chủ đề rồi bấm &quot;AI Gợi ý lời&quot; hoặc bấm &quot;+ Thêm dòng&quot; để tự viết lời theo từng Bar.
                           </p>
                         )}
