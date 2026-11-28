@@ -1,8 +1,8 @@
 # Tài liệu Thiết kế Kiến trúc & Giao diện Hệ thống (`DESIGN_SPEC`)
 ## Dự án: AI Music Studio (Hybrid Multi-Agent DAW)
 
-- **Phiên bản:** 2.4 (Phase 1–9 Complete: Hybrid Multi-User Cloud Workspace, S3/MinIO, PostgreSQL/H2, Caddy HTTPS, Publishing Showcase & Realtime WebSocket Collab)
-- **Cập nhật lần cuối:** 2026-11-27
+- **Phiên bản:** 2.6 (Phase 1–10A/10B + SOLID + Copilot v2 + Prompt-to-Beat 60-Bar + GlobalMiniPlayer, ErrorBoundary/404 & Full Web Polish Complete)
+- **Cập nhật lần cuối:** 2026-11-28
 - **Liên kết tài liệu:** [REQUIREMENTS.md](./REQUIREMENTS.md) | [SRS.md](./SRS.md) | [API_AND_UI_SPEC.md](./API_AND_UI_SPEC.md) | [MULTI_AGENT_ARCHITECTURE.md](./MULTI_AGENT_ARCHITECTURE.md) | [PHASES_OVERVIEW.md](./PHASES_OVERVIEW.md)
 
 ---

@@ -1,25 +1,21 @@
 interface MixerFxBusPanelProps {
   fxBusUi: { reverbReturn: number; delayReturn: number; bypassed: boolean };
   syncDelayMs: number;
-  vocalRev: number;
-  leadRev: number;
-  vocalDly: number;
-  leadDly: number;
+  reverbSendSummary: string;
+  delaySendSummary: string;
   onFxBusChange: (patch: Partial<{ reverbReturn: number; delayReturn: number; bypassed: boolean }>) => void;
 }
 
 export default function MixerFxBusPanel({
   fxBusUi,
   syncDelayMs,
-  vocalRev,
-  leadRev,
-  vocalDly,
-  leadDly,
+  reverbSendSummary,
+  delaySendSummary,
   onFxBusChange,
 }: MixerFxBusPanelProps) {
   return (
-    <div className="flex min-w-[152px] flex-1 flex-col justify-between rounded-lg border border-sky-500/30 bg-gradient-to-b from-sky-500/10 to-[#16191f] p-2">
-      <div className="space-y-1.5">
+    <div className="flex min-w-[152px] flex-1 flex-col justify-between overflow-hidden rounded-lg border border-sky-500/30 bg-gradient-to-b from-sky-500/10 to-[#16191f] p-2">
+      <div className="min-w-0 space-y-1.5">
         <div className="flex items-center justify-between text-xs font-bold text-sky-300">
           <span>FX BUS</span>
           <button
@@ -51,10 +47,10 @@ export default function MixerFxBusPanel({
             max={120}
             value={Math.round(fxBusUi.reverbReturn * 100)}
             onChange={(e) => onFxBusChange({ reverbReturn: Number(e.target.value) / 100 })}
-            className="min-h-[24px] w-full cursor-pointer accent-sky-400"
+            className="min-h-[24px] w-full min-w-0 cursor-pointer accent-sky-400"
           />
-          <p className="font-mono text-[8px] text-slate-300">
-            Hall 1.45s · V:{vocalRev}% L:{leadRev}%
+          <p className="truncate font-mono text-[8px] text-slate-300" title={reverbSendSummary}>
+            Hall 1.45s · {reverbSendSummary}
           </p>
         </div>
 
@@ -74,17 +70,17 @@ export default function MixerFxBusPanel({
             max={120}
             value={Math.round(fxBusUi.delayReturn * 100)}
             onChange={(e) => onFxBusChange({ delayReturn: Number(e.target.value) / 100 })}
-            className="min-h-[24px] w-full cursor-pointer accent-violet-400"
+            className="min-h-[24px] w-full min-w-0 cursor-pointer accent-violet-400"
           />
-          <p className="font-mono text-[8px] text-slate-300">
-            1/8D {syncDelayMs}ms · V:{vocalDly}% L:{leadDly}%
+          <p className="truncate font-mono text-[8px] text-slate-300" title={delaySendSummary}>
+            1/8D {syncDelayMs}ms · {delaySendSummary}
           </p>
         </div>
       </div>
 
       <div className="space-y-1 pt-1">
         <p className="text-[9px] text-slate-300">
-          Chỉnh Send trên Vocal / Lead; Export WAV kèm FX.
+          Chỉnh Send trên từng kênh; Export WAV/MP3/FLAC kèm FX.
         </p>
         <button
           type="button"

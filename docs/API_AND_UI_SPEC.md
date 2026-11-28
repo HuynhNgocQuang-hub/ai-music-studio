@@ -1,7 +1,7 @@
 # Tài liệu Thiết kế Giao diện, Điều hướng & API Contract
 ## Dự án: AI Music Studio (Hybrid Multi-Agent)
 
-- **Phiên bản:** 2.2 (Pro DAW + Phase 6B–7 Pro DSP + Phase 8 Hybrid Cloud SaaS, Quota, FLAC/ID3 & Public Share)
+- **Phiên bản:** 2.5 (Phase 1–10A/10B + Copilot v2 + Full-Song Beat + Persistent GlobalMiniPlayer, Full-Track Console FX Send & Containerized Frontend)
 - **Liên kết:** [REQUIREMENTS.md](./REQUIREMENTS.md) | [DESIGN_SPEC.md](./DESIGN_SPEC.md) | [SRS.md](./SRS.md) | [MULTI_AGENT_ARCHITECTURE.md](./MULTI_AGENT_ARCHITECTURE.md) | [TASK_BOARD.md](./TASK_BOARD.md) | [PHASES_OVERVIEW.md](./PHASES_OVERVIEW.md)
 - **Mục tiêu:** Đặc tả kiến trúc điều hướng (Menu, Chuyển trang, Phân trang), bố cục tối ưu cho từng màn hình, hợp đồng API giữa Frontend (`React + Vite`) – Core Backend (`Java 21 + Spring Boot 3.x`) – Audio DSP Microservice (`audio-worker`) – Redis/PostgreSQL/MinIO/Caddy, và cấu trúc file dự án `.aimusic`.
 
@@ -22,7 +22,7 @@ Dựa trên cấu hình thực tế (**Node.js v24**, **Java 21 + Maven 3.9+**, 
 ## 2. Kiến trúc Điều hướng, Menu & Bố cục Màn hình (UI/UX Navigation)
 
 ### 2.1. Thanh Activity Rail & Khung Ứng dụng (App Shell)
-Giao diện dùng `react-router-dom` (`BrowserRouter`, `Routes`, `Route`) với **Pro DAW Activity Rail** gọn bên trái (ẩn bớt header phụ khi vào `/studio/:id` để nhường trọn 100% chiều cao cho Timeline + Production Dock), nút tài khoản **Cloud Quota** (`AuthModal.tsx`), nút **Đăng nhập / Đăng xuất** 1 chạm trên thanh Activity Rail, Header chính và Studio Top Transport, nút tạo nhanh **Blank DAW** (`+`) và banner khôi phục bản nháp `IndexedDB`:
+Giao diện dùng `react-router-dom` (`BrowserRouter`, `Routes`, `Route`) bọc bởi `ErrorBoundary` và `PlaybackProvider`: trên màn hình `sm+` dùng **Pro DAW Activity Rail** gọn bên trái (ẩn bớt header phụ khi vào `/studio/:id`), trên di động dùng thanh **Điều hướng di động** dưới đáy kèm **`GlobalMiniPlayer.tsx`** phát nền xuyên trang (Showcase `/share`, Producer `/creators`, `/library`, `/`, `/settings`, tự tạm dừng khi DAW transport phát), nút tài khoản **Cloud Quota** (`AuthModal.tsx`), nút **Đăng nhập / Đăng xuất** 1 chạm, nút **Blank DAW** (`+`), banner khôi phục bản nháp `IndexedDB`, trang `404` (`NotFoundPage.tsx`), và cập nhật `document.title` tự động theo route/tên bài hát:
 
 | Menu Item | Route | Chức năng chính |
 | :--- | :--- | :--- |

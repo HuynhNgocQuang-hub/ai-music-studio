@@ -51,8 +51,13 @@ Script tự động nạp `.env`, khởi động đúng 1 nhóm Docker Compose *
 
 ### 3. Hoặc Chạy Toàn bộ bằng Docker Compose (`music`)
 ```bash
+# Chạy 6 services cốt lõi (redis, postgres, minio, audio-worker, backend, caddy)
 docker compose -p music up --build -d
+
+# Hoặc chạy toàn bộ 7 containers bao gồm Frontend Nginx Production (cổng :3001 & Caddy :8443)
+docker compose -p music --profile full up --build -d
 ```
+- `frontend` (Nginx Production, `--profile full`): `http://localhost:3001`
 - `backend` (Spring Boot): `http://localhost:8000`
 - `audio-worker` (Python FastAPI DSP): `http://localhost:8001`
 - `redis`: `127.0.0.1:${REDIS_HOST_PORT:-6379}` (mặc định `.env` là `16379`)
@@ -74,7 +79,8 @@ npm run dev
 Mở trình duyệt tại `http://localhost:3000` (mọi request `/api/*` được `vite.config.ts` proxy sang `http://localhost:8000`).
 
 ## Tính năng Nổi bật (Pro DAW & Hybrid Cloud Multi-Agent — Phase 1–10)
-- **Pro DAW Workstation & Khung Clip FL Studio 12 (`/studio/:id`):** Top Transport cố định (`Play/Pause/Stop/Rec`, `Loop`, `Metronome`, `BPM`, `Key/Scale/Time Signature 4/4|3/4|6/8`, **Undo/Redo 50 bước**, **Named Checkpoints `Versions`**, `Select/Split/Snap`, **`Quick | Pro DAW`**, **`Collab` WebSocket**, **`Publish` Demo**), Playlist chuẩn FL Studio (**Audio Waveform** polygon đối xứng, **Multi-Param Automation Envelope `DYN | VOL | PAN | FILT | REVERB`** phát qua Web Audio `linearRampToValueAtTime`, **MIDI Pattern** chia theo Section + biến thể `#2`), và Bottom Dock (`Step Sequencer`, `Piano Roll + Hardware WebMIDI`, `Console Mixer` hỗ trợ **Target LUFS `-9 | -14 | -16`**, `Auto-Tune DSP + Visual Pitch Curve Editor`, `Lyrics & Karaoke`).
+- **Pro DAW Workstation & Khung Clip FL Studio 12 (`/studio/:id`):** Top Transport cố định (`Play/Pause/Stop/Rec`, `Loop`, `Metronome`, `BPM`, `Key/Scale/Time Signature 4/4|3/4|6/8`, **Undo/Redo 50 bước**, **Named Checkpoints `Versions`**, **Bảng phím tắt `?`**, `Select/Split/Snap`, **`Quick | Pro DAW`**, **`Collab` WebSocket**, **`Publish` Demo**), Playlist chuẩn FL Studio (**Audio Waveform** polygon đối xứng, **Multi-Param Automation Envelope `DYN | VOL | PAN | FILT | REVERB`** phát qua Web Audio `linearRampToValueAtTime`, **MIDI Pattern** chia theo Section + biến thể `#2`, hỗ trợ tới `256` bars / Prompt-to-Beat `60` bars), và Bottom Dock (`Step Sequencer`, `Piano Roll + Hardware WebMIDI`, `Console Mixer` hỗ trợ **3-Band EQ & FX Send trên mọi track** + **Target LUFS `-9 | -14 | -16`**, `Auto-Tune DSP + Visual Pitch Curve Editor`, `Lyrics & Karaoke`).
+- **Global Mini-Player, Mobile Nav, ErrorBoundary & 404 (`GlobalMiniPlayer.tsx`):** Nghe thử tức thì trên từng thẻ bài Showcase (`/share`) & hồ sơ Producer (`/creators/:id`) và phát nhạc nền liên tục xuyên trang kèm điều khiển `Prev / Play-Pause / Next / Seek / Volume` (tự tạm dừng khi DAW transport phát), thanh điều hướng di động `< 640px`, cập nhật `document.title` theo trang/bài hát, **`ErrorBoundary`** phục hồi lỗi & trang **`404 Not Found`** (`NotFoundPage.tsx`).
 - **Realtime Studio Collaboration, Track Lock, Room Chat & Checkpoints (`Phase 9 & 10A`):** WebSocket `/ws/collab` (`2 MB` buffer, Vite `/ws` proxy, Caddy `/ws/*`) xác thực JWT + link mời `?collab=col_...`, đồng bộ live `ProjectState` (`state_sync`), **`Cue Bar`**, **Ghi chú theo Ô nhịp** (`Pinned Bar Notes`), **Khóa mềm từng track (`track_lock`, tự mở khóa khi rớt WS)**, **Live Room Chat** (`chat_history`), và **Checkpoints CloudDB** (`Save / Restore / Delete`).
 - **AI Music Copilot Toàn cục & Toàn năng (`AiCoachChatDrawer.tsx`):** Hoạt động xuyên suốt các trang với **4 chế độ (`Producer` | `Hòa âm` | `Viết lời` | `Mix / Tune`)**, **Mini-RAG `DawPlaybook`**, **SSE Token Streaming** (`/api/coach/chat/stream`), **Multimodal Audio/Voice** (`/api/coach/chat/audio` `<= 10 MB`, `Gửi kèm Vocal`, Mic WAV/Web Speech), **A/B Nghe thử hợp âm**, **24 Native Tool Actions**, **Kiểm tra & Đề xuất tổng thể**, **Áp dụng tất cả**, **Hoàn tác 1 chạm**, và lưu lịch sử qua `IndexedDB chat_threads`.
 - **Stem Separation, DSP Mixer, Custom `.sf2`, FLAC & ID3 Master Export:** Tách stem **Vocal + Beat** (`POST /api/studio/separate-stems`), nạp **Custom `.sf2` SoundFont** tùy chọn (`<= 50 MB`, kiểm tra `RIFF/sfbk`), Auto-Tune **Formant Cepstral + Visual Pitch Curve Editor**, **3-Band EQ (`low_db`, `mid_db`, `high_db`)**, **Vocal Carve 2.2 kHz**, và **Send FX Bus** — xuất `WAV`, `MP3 (320k / 192k + ID3 tags)`, **`FLAC Lossless`**, `Stems`, `.mid` và `.aimusic` với Master Limiter (`<= -1.0 dBFS`) và tùy chọn **Target LUFS (`-9 | -14 | -16`)**.
@@ -85,18 +91,18 @@ Mở trình duyệt tại `http://localhost:3000` (mọi request `/api/*` đư�
 ## Kiểm tra & Build (Verification)
 
 ```bash
-# Kiểm tra cấu hình Docker Compose nhóm music (redis, postgres, minio, audio-worker, backend, caddy)
-docker compose -p music config -q
+# Kiểm tra cấu hình Docker Compose nhóm music (gồm cả profile full với frontend Nginx)
+docker compose -p music --profile full config -q
 
-# Chạy unit, MockMvc, security, Phase 8–10 Auth, WebSocket Collab/Locks & Checkpoints tests cho Backend (45/45 pass)
+# Chạy unit, MockMvc, security, Phase 8–10 Auth, WebSocket Collab/Locks & Checkpoints tests cho Backend (47/47 pass)
 cd backend && mvn -B package
 
-# Chạy unit & DSP/DoS/Stems/SoundFont tests cho Python Audio DSP Worker trong Docker (17/17 pass)
-docker compose -p music exec -T audio-worker pytest -v tests/test_worker.py
+# Chạy unit & DSP/DoS/Stems/SoundFont tests cho Python Audio DSP Worker trong Docker (18/18 pass)
+docker run --rm -v "${PWD}/audio-worker:/app" music-audio-worker pytest -q
 
-# Kiểm tra TypeScript & build production cho React Vite Frontend (2174 modules)
+# Kiểm tra TypeScript & build production cho React Vite Frontend (2191 modules)
 cd frontend && npx tsc --noEmit && npm run build
 
-# Chạy Live Full-Stack E2E (Redis :16379 + audio-worker :8001 + Backend :8000 -> 21/21 pass trong 69.86s)
+# Chạy kiểm tra đối chiếu contract FE <-> BE + Live Full-Stack E2E (Redis :16379 + audio-worker :8001 + Backend :8000)
 docker run --rm --add-host=host.docker.internal:host-gateway -v "${PWD}:/workspace" -w /workspace -e "E2E_BASE_URL=http://host.docker.internal:8000" music-audio-worker pytest -v tests/e2e/test_phase1_e2e.py tests/e2e/test_phase2_3_e2e.py
 ```

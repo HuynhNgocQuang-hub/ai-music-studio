@@ -9,11 +9,14 @@ import {
   Heart,
   Loader2,
   MessageSquare,
+  Pause,
+  Play,
   Save,
   UserPlus,
   Users,
 } from 'lucide-react';
 import { useAuth } from '@/components/providers/AuthProvider';
+import { usePlayback } from '@/components/providers/PlaybackProvider';
 import { TrackArtwork } from '@/components/shared/TrackArtwork';
 import {
   ApiError,
@@ -27,6 +30,7 @@ import type { CreatorProfile } from '@/types/project';
 export default function CreatorProfilePage() {
   const { creatorId } = useParams<{ creatorId?: string }>();
   const { authenticated, user, refreshAuth } = useAuth();
+  const playback = usePlayback();
 
   const [creators, setCreators] = useState<CreatorProfile[]>([]);
   const [profile, setProfile] = useState<CreatorProfile | null>(null);
@@ -397,14 +401,30 @@ export default function CreatorProfilePage() {
           </div>
         ) : (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {releases.map((item) => (
-              <Link
+            {releases.map((item) => {
+              const isCardActive = playback.activeRelease?.share_slug === item.share_slug;
+              const isCardPlaying = isCardActive && playback.isPlaying;
+              return (
+              <article
                 key={item.share_slug}
-                to={`/share/${encodeURIComponent(item.share_slug)}`}
-                className="group flex flex-col justify-between rounded-2xl border border-white/10 bg-[#16191f] p-4 transition hover:border-amber-400/50"
+                className={`group flex flex-col justify-between rounded-2xl border bg-[#16191f] p-4 transition ${
+                  isCardPlaying ? 'border-amber-400/75' : 'border-white/10 hover:border-amber-400/50'
+                }`}
               >
                 <div className="flex items-start gap-3">
-                  <TrackArtwork title={item.title} genre={item.genre} seed={item.share_slug} size="md" />
+                  <Link
+                    to={`/share/${encodeURIComponent(item.share_slug)}`}
+                    aria-label={`Nghe ${item.title}`}
+                    className="shrink-0"
+                  >
+                    <TrackArtwork
+                      title={item.title}
+                      genre={item.genre}
+                      seed={item.share_slug}
+                      size="md"
+                      isPlaying={isCardPlaying}
+                    />
+                  </Link>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2 text-[10px]">
                       <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-bold uppercase text-amber-300">
@@ -414,8 +434,13 @@ export default function CreatorProfilePage() {
                         <Headphones className="h-3 w-3" /> {item.plays_count}
                       </span>
                     </div>
-                    <h3 className="mt-1 truncate text-sm font-bold text-white group-hover:text-amber-300">
-                      {item.title}
+                    <h3 className="mt-1 truncate text-sm font-bold text-white">
+                      <Link
+                        to={`/share/${encodeURIComponent(item.share_slug)}`}
+                        className="inline-flex min-h-[24px] max-w-full items-center truncate hover:text-amber-300"
+                      >
+                        {item.title}
+                      </Link>
                     </h3>
                     <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
                       <span>{item.genre} • {Math.round(item.bpm)} BPM</span>
@@ -430,12 +455,30 @@ export default function CreatorProfilePage() {
                     </div>
                   </div>
                 </div>
-                <div className="mt-3 flex items-center justify-between border-t border-white/[0.06] pt-2 text-xs text-sky-300">
-                  <span>Nghe Master</span>
-                  <ExternalLink className="h-3.5 w-3.5" />
+                <div className="mt-3 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => playback.playRelease(item, releases)}
+                    className={`inline-flex min-h-[26px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                      isCardPlaying
+                        ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                        : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                    }`}
+                  >
+                    {isCardPlaying ? <Pause className="h-3 w-3 fill-current" /> : <Play className="h-3 w-3 fill-current" />}
+                    <span>{isCardPlaying ? 'Tạm dừng' : 'Phát ngay'}</span>
+                  </button>
+                  <Link
+                    to={`/share/${encodeURIComponent(item.share_slug)}`}
+                    className="inline-flex min-h-[26px] items-center gap-1 text-sky-300 hover:text-sky-200"
+                  >
+                    <span>Chi tiết</span>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </Link>
                 </div>
-              </Link>
-            ))}
+              </article>
+              );
+            })}
           </div>
         )}
       </section>

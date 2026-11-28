@@ -1,8 +1,10 @@
 import { Suspense, lazy } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { AppShell } from '@/components/layout/AppShell';
 import { AuthProvider } from '@/components/providers/AuthProvider';
+import { PlaybackProvider } from '@/components/providers/PlaybackProvider';
 import { ProjectProvider } from '@/components/providers/ProjectProvider';
+import { ErrorBoundary } from '@/components/shared/ErrorBoundary';
 
 const HomePage = lazy(() => import('@/pages/HomePage'));
 const CreatePage = lazy(() => import('@/pages/CreatePage'));
@@ -12,6 +14,7 @@ const SettingsPage = lazy(() => import('@/pages/SettingsPage'));
 const SharePage = lazy(() => import('@/pages/SharePage'));
 const CreatorProfilePage = lazy(() => import('@/pages/CreatorProfilePage'));
 const LoginPage = lazy(() => import('@/pages/LoginPage'));
+const NotFoundPage = lazy(() => import('@/pages/NotFoundPage'));
 
 function RouteLoadingFallback() {
   return (
@@ -23,30 +26,34 @@ function RouteLoadingFallback() {
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <AuthProvider>
-        <ProjectProvider>
-          <AppShell>
-            <Suspense fallback={<RouteLoadingFallback />}>
-              <Routes>
-                <Route path="/" element={<HomePage />} />
-                <Route path="/create" element={<CreatePage />} />
-                <Route path="/studio" element={<StudioPage />} />
-                <Route path="/studio/:id" element={<StudioPage />} />
-                <Route path="/library" element={<LibraryPage />} />
-                <Route path="/settings" element={<SettingsPage />} />
-                <Route path="/login" element={<LoginPage />} />
-                <Route path="/register" element={<LoginPage />} />
-                <Route path="/share" element={<SharePage />} />
-                <Route path="/share/:slug" element={<SharePage />} />
-                <Route path="/creators" element={<CreatorProfilePage />} />
-                <Route path="/creators/:creatorId" element={<CreatorProfilePage />} />
-                <Route path="*" element={<Navigate to="/" replace />} />
-              </Routes>
-            </Suspense>
-          </AppShell>
-        </ProjectProvider>
-      </AuthProvider>
-    </BrowserRouter>
+    <ErrorBoundary>
+      <BrowserRouter>
+        <AuthProvider>
+          <ProjectProvider>
+            <PlaybackProvider>
+              <AppShell>
+                <Suspense fallback={<RouteLoadingFallback />}>
+                  <Routes>
+                    <Route path="/" element={<HomePage />} />
+                    <Route path="/create" element={<CreatePage />} />
+                    <Route path="/studio" element={<StudioPage />} />
+                    <Route path="/studio/:id" element={<StudioPage />} />
+                    <Route path="/library" element={<LibraryPage />} />
+                    <Route path="/settings" element={<SettingsPage />} />
+                    <Route path="/login" element={<LoginPage />} />
+                    <Route path="/register" element={<LoginPage />} />
+                    <Route path="/share" element={<SharePage />} />
+                    <Route path="/share/:slug" element={<SharePage />} />
+                    <Route path="/creators" element={<CreatorProfilePage />} />
+                    <Route path="/creators/:creatorId" element={<CreatorProfilePage />} />
+                    <Route path="*" element={<NotFoundPage />} />
+                  </Routes>
+                </Suspense>
+              </AppShell>
+            </PlaybackProvider>
+          </ProjectProvider>
+        </AuthProvider>
+      </BrowserRouter>
+    </ErrorBoundary>
   );
 }

@@ -1,9 +1,9 @@
 # Tài liệu Kiến trúc Multi-Agent & Thiết kế Kỹ thuật
 ## Dự án: AI Music Studio (Hum-to-Music + Auto-Tune + DAW-lite)
 
-- **Phiên bản:** 2.3 (Phase 1–8 Complete: Pro DAW, 24-Tool Copilot, Stem Separation, Automation, Pitch Curve, WebMIDI, Custom `.sf2`, Hybrid Cloud SaaS)
+- **Phiên bản:** 2.6 (Phase 1–10A/10B + SOLID + Copilot v2 + Full-Song Beat + GlobalMiniPlayer & Full Web Polish Complete)
 - **Liên kết:** [REQUIREMENTS.md](./REQUIREMENTS.md) | [DESIGN_SPEC.md](./DESIGN_SPEC.md) | [SRS.md](./SRS.md) | [API_AND_UI_SPEC.md](./API_AND_UI_SPEC.md) | [TASK_BOARD.md](./TASK_BOARD.md)
-- **Phạm vi:** Ứng dụng **Single-User Local App** (cá nhân, không phân quyền), tối ưu lưu trữ nhẹ ổ đĩa bằng Redis + MIDI JSON.
+- **Phạm vi:** Ứng dụng **Hybrid Guest + Multi-User Cloud SaaS DAW** (kết hợp dùng ngay không cần đăng nhập hoặc đồng bộ JWT/PostgreSQL/MinIO S3), tối ưu lưu trữ nhẹ đĩa bằng Redis + MIDI JSON.
 - **Mục tiêu tài liệu:** Định nghĩa cách các AI Agent phối hợp với nhau, cấu trúc dữ liệu dùng chung (`Shared State`), cơ chế kết hợp **MIDI + Audio Clips**, kiến trúc tách lớp Java Spring Boot + Python DSP Worker, kiến trúc lưu trữ nhẹ đĩa, và lộ trình triển khai từ MVP đến bản hoàn chỉnh.
 
 ---

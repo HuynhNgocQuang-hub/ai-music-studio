@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   Check,
@@ -25,6 +25,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useAuth } from '@/components/providers/AuthProvider';
+import { usePlayback } from '@/components/providers/PlaybackProvider';
 import { TrackArtwork } from '@/components/shared/TrackArtwork';
 import { useProjectSession } from '@/components/providers/ProjectProvider';
 import {
@@ -56,6 +57,7 @@ export default function SharePage() {
   const navigate = useNavigate();
   const { authenticated, user } = useAuth();
   const { loadProjectIntoSession } = useProjectSession();
+  const playback = usePlayback();
 
   const [release, setRelease] = useState<PublishedRelease | null>(null);
   const [comments, setComments] = useState<ReleaseComment[]>([]);
@@ -70,9 +72,6 @@ export default function SharePage() {
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [currentTimeSec, setCurrentTimeSec] = useState(0);
-  const [durationSec, setDurationSec] = useState(0);
   const [commentText, setCommentText] = useState('');
   const [pinnedTimestampSec, setPinnedTimestampSec] = useState<number | null>(null);
   const [likeBusy, setLikeBusy] = useState(false);
@@ -81,7 +80,6 @@ export default function SharePage() {
   const [copied, setCopied] = useState(false);
   const [remixing, setRemixing] = useState(false);
   const [unpublishing, setUnpublishing] = useState(false);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const loadGallery = useCallback(async () => {
     setLoading(true);
@@ -104,9 +102,6 @@ export default function SharePage() {
 
   useEffect(() => {
     let active = true;
-    setIsPlaying(false);
-    setCurrentTimeSec(0);
-    setDurationSec(0);
     setPinnedTimestampSec(null);
 
     if (slug) {
@@ -140,23 +135,21 @@ export default function SharePage() {
     };
   }, [slug, loadGallery, authenticated, user.user_id]);
 
+  const isCurrentRelease = Boolean(
+    release && playback.activeRelease?.share_slug === release.share_slug
+  );
+  const isPlaying = isCurrentRelease && playback.isPlaying;
+  const currentTimeSec = isCurrentRelease ? playback.currentTimeSec : 0;
+  const durationSec = isCurrentRelease ? playback.durationSec : 0;
+
   const togglePlay = () => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    if (audio.paused) {
-      void audio.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
-    } else {
-      audio.pause();
-      setIsPlaying(false);
-    }
+    if (!release) return;
+    playback.playRelease(release, gallery.length > 0 ? gallery : [release]);
   };
 
   const seekAndPlayAt = (ts: number) => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    audio.currentTime = Math.max(0, ts);
-    setCurrentTimeSec(audio.currentTime);
-    void audio.play().then(() => setIsPlaying(true)).catch(() => {});
+    if (!release) return;
+    playback.seekReleaseAt(release, ts, gallery.length > 0 ? gallery : [release]);
   };
 
   const handleToggleLike = async () => {
@@ -493,10 +486,17 @@ export default function SharePage() {
         ) : (
           <>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {gallery.map((item) => (
+              {gallery.map((item) => {
+                const isCardActive = playback.activeRelease?.share_slug === item.share_slug;
+                const isCardPlaying = isCardActive && playback.isPlaying;
+                return (
                 <article
                   key={item.share_slug}
-                  className="group flex flex-col justify-between rounded-2xl border border-white/10 bg-[#16191f] p-4 transition hover:border-amber-400/50"
+                  className={`group flex flex-col justify-between rounded-2xl border bg-[#16191f] p-4 transition ${
+                    isCardPlaying
+                      ? 'border-amber-400/75 shadow-[0_0_20px_rgba(245,158,11,0.12)]'
+                      : 'border-white/10 hover:border-amber-400/50'
+                  }`}
                 >
                   <div className="flex items-start gap-3">
                     <Link
@@ -504,7 +504,13 @@ export default function SharePage() {
                       aria-label={`Nghe ${item.title}`}
                       className="shrink-0"
                     >
-                      <TrackArtwork title={item.title} genre={item.genre} seed={item.share_slug} size="md" />
+                      <TrackArtwork
+                        title={item.title}
+                        genre={item.genre}
+                        seed={item.share_slug}
+                        size="md"
+                        isPlaying={isCardPlaying}
+                      />
                     </Link>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
@@ -555,15 +561,40 @@ export default function SharePage() {
                       </div>
                     </div>
                   </div>
-                  <Link
-                    to={`/share/${encodeURIComponent(item.share_slug)}`}
-                    className="mt-3 flex items-center justify-between border-t border-white/[0.06] pt-2.5 text-xs text-sky-300 hover:text-sky-200"
-                  >
-                    <span>Nghe Master Demo</span>
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </Link>
+                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5">
+                    <button
+                      type="button"
+                      data-testid={`share-card-play-${item.share_slug}`}
+                      onClick={() => playback.playRelease(item, gallery)}
+                      className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-bold transition ${
+                        isCardPlaying
+                          ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                          : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                      }`}
+                    >
+                      {isCardPlaying ? (
+                        <>
+                          <Pause className="h-3.5 w-3.5 fill-current" />
+                          <span>Tạm dừng</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="h-3.5 w-3.5 fill-current" />
+                          <span>{isCardActive ? 'Phát tiếp' : 'Phát ngay'}</span>
+                        </>
+                      )}
+                    </button>
+                    <Link
+                      to={`/share/${encodeURIComponent(item.share_slug)}`}
+                      className="inline-flex min-h-[28px] items-center gap-1 text-xs font-medium text-sky-300 hover:text-sky-200"
+                    >
+                      <span>Chi tiết &amp; Remix</span>
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </Link>
+                  </div>
                 </article>
-              ))}
+                );
+              })}
             </div>
 
             {totalPages > 1 && (
@@ -693,28 +724,44 @@ export default function SharePage() {
           </div>
         </div>
 
-        {/* Native Audio Player + Timestamp Comment Markers */}
+        {/* Persistent Master Audio Player + Timestamp Comment Markers */}
         <div className="mt-5 space-y-2.5 rounded-xl border border-white/10 bg-[#0d1015] p-3.5">
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
               onClick={togglePlay}
+              data-testid="share-detail-play-btn"
               className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-amber-500 text-slate-950 transition hover:bg-amber-400"
               aria-label={isPlaying ? 'Tạm dừng' : 'Phát Master'}
             >
-              {isPlaying ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5 translate-x-0.5" />}
+              {isPlaying ? <Pause className="h-5 w-5 fill-current" /> : <Play className="h-5 w-5 translate-x-0.5 fill-current" />}
             </button>
-            <audio
-              ref={audioRef}
-              src={audioUrl}
-              controls
-              onLoadedMetadata={(e) => setDurationSec(e.currentTarget.duration || 0)}
-              onTimeUpdate={(e) => setCurrentTimeSec(e.currentTarget.currentTime || 0)}
-              onPlay={() => setIsPlaying(true)}
-              onPause={() => setIsPlaying(false)}
-              onEnded={() => setIsPlaying(false)}
-              className="h-9 min-w-0 flex-1"
-            />
+            <div className="flex min-w-[180px] flex-1 items-center gap-2 font-mono text-xs tabular-nums text-slate-300">
+              <span className="w-10 text-right">{formatMmSs(currentTimeSec)}</span>
+              <input
+                id="share-detail-seek"
+                name="shareDetailSeek"
+                type="range"
+                aria-label="Tua thời gian phát bài Master"
+                min={0}
+                max={Math.max(0.1, durationSec || 1)}
+                step={0.1}
+                value={Math.min(Math.max(0.1, durationSec || 1), currentTimeSec)}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  if (!isCurrentRelease && release) {
+                    playback.seekReleaseAt(release, next);
+                  } else {
+                    playback.seekTo(next);
+                  }
+                }}
+                className="min-h-[24px] flex-1 cursor-pointer accent-amber-400"
+              />
+              <span className="w-10">{durationSec > 0 ? formatMmSs(durationSec) : '--:--'}</span>
+            </div>
+            <span className="hidden text-[10px] text-slate-400 sm:inline">
+              {isCurrentRelease ? 'Đang nối trình phát toàn cục' : 'Bấm Phát để nghe nền xuyên trang'}
+            </span>
           </div>
 
           {comments.length > 0 && (

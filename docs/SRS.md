@@ -1,8 +1,8 @@
 # Tài liệu Đặc tả Yêu cầu Phần mềm (SRS)
 ## Dự án: AI Music Studio — Hệ thống Sáng tác & Phối khí Âm nhạc Multi-Agent
 
-- **Phiên bản:** 1.5 (Phase 1–8 Complete: Pro DAW, 24-Tool Copilot, Stem Separation, Pitch Curve, WebMIDI, Custom `.sf2`, Hybrid Cloud SaaS)
-- **Ngày cập nhật:** 2026-11-25
+- **Phiên bản:** 1.6 (Phase 1–10A/10B + Copilot v2 + Full-Song Beat + Global Mini-Player & Full Web Polish Complete)
+- **Ngày cập nhật:** 2026-11-28
 - **Tài liệu liên quan:** [REQUIREMENTS.md](./REQUIREMENTS.md) | [DESIGN_SPEC.md](./DESIGN_SPEC.md) | [MULTI_AGENT_ARCHITECTURE.md](./MULTI_AGENT_ARCHITECTURE.md) | [API_AND_UI_SPEC.md](./API_AND_UI_SPEC.md) | [PHASES_OVERVIEW.md](./PHASES_OVERVIEW.md)
 - **Phạm vi triển khai:** Ứng dụng **Hybrid Guest + Multi-User Cloud SaaS** — cho phép mở dùng ngay ở chế độ Guest hoặc đăng nhập JWT (`PostgreSQL/H2`, `MinIO S3`, Quota & Public Demo Share `/share/:slug`), vẫn tối ưu nhẹ ổ đĩa nhờ Redis TTL + `.aimusic` MIDI JSON.
 - **Phạm vi chức năng:** Đặc tả chi tiết các yêu cầu chức năng (FR), thành phần bắt buộc, ràng buộc kỹ thuật, luồng nghiệp vụ cho **Hum-to-Music**, **AI Denoise & Auto-Tune**, **Lyricist & AI Coach**, **Hybrid MIDI + Audio Clips** và **AI Music Studio (DAW-lite)**.

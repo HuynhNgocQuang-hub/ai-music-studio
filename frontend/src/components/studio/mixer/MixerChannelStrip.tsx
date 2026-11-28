@@ -47,14 +47,13 @@ export default function MixerChannelStrip({
     highDb: Math.round(track.high_db ?? 0),
   };
   const hasEqChange = eq.lowDb !== 0 || eq.midDb !== 0 || eq.highDb !== 0;
-  const supportsSendFx = trackId === 'vocal' || trackId === 'lead';
   const revPct = Math.round((track.reverb_send ?? 0) * 100);
   const dlyPct = Math.round((track.delay_send ?? 0) * 100);
   const hasSendChange = revPct > 0 || dlyPct > 0;
 
   return (
-    <div className="flex min-w-[138px] flex-1 flex-col justify-between rounded-lg border border-white/10 bg-[#1b1e25] p-2">
-      <div className="space-y-1">
+    <div className="flex min-w-[144px] flex-1 flex-col justify-between overflow-hidden rounded-lg border border-white/10 bg-[#1b1e25] p-2">
+      <div className="min-w-0 space-y-1">
         <div className="flex items-center justify-between gap-1">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className={`h-2 w-2 shrink-0 rounded-full ${stripAccent}`} />
@@ -140,8 +139,8 @@ export default function MixerChannelStrip({
             const bandLabel = band === 'lowDb' ? 'L' : band === 'midDb' ? 'M' : 'H';
             const bandVal = eq[band];
             return (
-              <div key={band} className="flex items-center gap-1 font-mono text-[8px]">
-                <span className="w-2.5 text-slate-300">{bandLabel}</span>
+              <div key={band} className="flex min-w-0 items-center gap-1 font-mono text-[8px]">
+                <span className="w-2.5 shrink-0 text-slate-300">{bandLabel}</span>
                 <input
                   id={`mixer-eq-${band}-${trackId}`}
                   name={`mixerEq_${band}_${trackId}`}
@@ -152,9 +151,9 @@ export default function MixerChannelStrip({
                   step={1}
                   value={bandVal}
                   onChange={(e) => onChannelEq(trackId, { [band]: Number(e.target.value) })}
-                  className="min-h-[24px] flex-1 cursor-pointer accent-amber-400"
+                  className="min-h-[24px] w-full min-w-0 flex-1 cursor-pointer accent-amber-400"
                 />
-                <span className="w-5 text-right tabular-nums text-slate-300">
+                <span className="w-5 shrink-0 text-right tabular-nums text-slate-300">
                   {bandVal > 0 ? `+${bandVal}` : bandVal}
                 </span>
               </div>
@@ -162,9 +161,8 @@ export default function MixerChannelStrip({
           })}
         </div>
 
-        {/* Dedicated Send FX Bus Controls (Reverb / Delay) for Vocal & Lead */}
-        {supportsSendFx && (
-          <div className="space-y-0.5 rounded border border-sky-500/20 bg-sky-950/20 px-1.5 py-1">
+        {/* Dedicated Send FX Bus Controls (Reverb / Delay) for All Channels */}
+        <div className="min-w-0 space-y-0.5 rounded border border-sky-500/20 bg-sky-950/20 px-1.5 py-1">
             <div className="flex min-h-[16px] items-center justify-between text-[8px] font-bold uppercase tracking-wider text-sky-300">
               <span>FX SEND</span>
               {hasSendChange && (
@@ -177,8 +175,8 @@ export default function MixerChannelStrip({
                 </button>
               )}
             </div>
-            <div className="flex items-center gap-1 font-mono text-[8px]">
-              <span className="w-5 text-sky-300">REV</span>
+            <div className="flex min-w-0 items-center gap-1 font-mono text-[8px]">
+              <span className="w-5 shrink-0 text-sky-300">REV</span>
               <input
                 id={`mixer-send-reverb-${trackId}`}
                 name={`mixerReverbSend_${trackId}`}
@@ -195,12 +193,12 @@ export default function MixerChannelStrip({
                 onChange={(e) =>
                   onChannelSend(trackId, { reverbSend: Number(e.target.value) / 100 })
                 }
-                className="min-h-[24px] flex-1 cursor-pointer accent-sky-400"
+                className="min-h-[24px] w-full min-w-0 flex-1 cursor-pointer accent-sky-400"
               />
-              <span className="w-6 text-right tabular-nums text-slate-300">{revPct}%</span>
+              <span className="w-6 shrink-0 text-right tabular-nums text-slate-300">{revPct}%</span>
             </div>
-            <div className="flex items-center gap-1 font-mono text-[8px]">
-              <span className="w-5 text-violet-300">DLY</span>
+            <div className="flex min-w-0 items-center gap-1 font-mono text-[8px]">
+              <span className="w-5 shrink-0 text-violet-300">DLY</span>
               <input
                 id={`mixer-send-delay-${trackId}`}
                 name={`mixerDelaySend_${trackId}`}
@@ -213,15 +211,14 @@ export default function MixerChannelStrip({
                 onChange={(e) =>
                   onChannelSend(trackId, { delaySend: Number(e.target.value) / 100 })
                 }
-                className="min-h-[24px] flex-1 cursor-pointer accent-violet-400"
+                className="min-h-[24px] w-full min-w-0 flex-1 cursor-pointer accent-violet-400"
               />
-              <span className="w-6 text-right tabular-nums text-slate-300">{dlyPct}%</span>
+              <span className="w-6 shrink-0 text-right tabular-nums text-slate-300">{dlyPct}%</span>
             </div>
           </div>
-        )}
 
         {/* Pan Control */}
-        <div className="space-y-0.5">
+        <div className="min-w-0 space-y-0.5">
           <div className="flex items-center justify-between font-mono text-[9px] text-slate-300">
             <span>PAN</span>
             <span className="text-slate-100">
@@ -237,7 +234,7 @@ export default function MixerChannelStrip({
             max={100}
             value={panVal}
             onChange={(e) => onTrackVolumePan(trackId, 'pan', Number(e.target.value) / 100)}
-            className="min-h-[24px] w-full cursor-pointer accent-cyan-400"
+            className="min-h-[24px] w-full min-w-0 cursor-pointer accent-cyan-400"
           />
         </div>
       </div>

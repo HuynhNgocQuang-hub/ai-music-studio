@@ -48,10 +48,18 @@ export default function ConsoleMixerPanel({
   const syncDelayMs = Math.round(
     Math.max(0.12, Math.min(0.75, 0.75 * (60 / Math.max(40, transport.bpm || 100)))) * 1000
   );
-  const vocalRev = Math.round((project.tracks.vocal?.reverb_send ?? 0) * 100);
-  const leadRev = Math.round((project.tracks.lead?.reverb_send ?? 0) * 100);
-  const vocalDly = Math.round((project.tracks.vocal?.delay_send ?? 0) * 100);
-  const leadDly = Math.round((project.tracks.lead?.delay_send ?? 0) * 100);
+  const formatSendSummary = (field: 'reverb_send' | 'delay_send') => {
+    const active = trackKeys
+      .map((id) => ({
+        tag: id[0].toUpperCase(),
+        pct: Math.round((project.tracks[id]?.[field] ?? 0) * 100),
+      }))
+      .filter((item) => item.pct > 0);
+    if (active.length === 0) return 'Dry (0%)';
+    return active.map((a) => `${a.tag}:${a.pct}%`).join(' ');
+  };
+  const reverbSendSummary = formatSendSummary('reverb_send');
+  const delaySendSummary = formatSendSummary('delay_send');
 
   return (
     <div className="flex gap-2.5 overflow-x-auto pb-1">
@@ -80,10 +88,8 @@ export default function ConsoleMixerPanel({
       <MixerFxBusPanel
         fxBusUi={fxBusUi}
         syncDelayMs={syncDelayMs}
-        vocalRev={vocalRev}
-        leadRev={leadRev}
-        vocalDly={vocalDly}
-        leadDly={leadDly}
+        reverbSendSummary={reverbSendSummary}
+        delaySendSummary={delaySendSummary}
         onFxBusChange={onFxBusChange}
       />
 

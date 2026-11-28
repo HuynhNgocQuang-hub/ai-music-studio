@@ -10,6 +10,7 @@ import {
   FolderTree,
   Grid3X3,
   History,
+  Keyboard,
   LogIn,
   LogOut,
   Maximize2,
@@ -87,6 +88,7 @@ import { useProjectSession } from '@/components/providers/ProjectProvider';
 import ConsoleMixerPanel from '@/components/studio/ConsoleMixerPanel';
 import StudioCollabPanel from '@/components/studio/StudioCollabPanel';
 import StudioPublishModal from '@/components/studio/StudioPublishModal';
+import StudioShortcutsModal from '@/components/studio/StudioShortcutsModal';
 import PianoRollEditor from '@/components/studio/PianoRollEditor';
 import PitchCurveEditor from '@/components/studio/PitchCurveEditor';
 import QuickStudioView from '@/components/studio/QuickStudioView';
@@ -244,6 +246,7 @@ export default function StudioPage() {
   const [clipUploadBusy, setClipUploadBusy] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [publishModalOpen, setPublishModalOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [collabOpen, setCollabOpen] = useState<boolean>(Boolean(collabCodeFromUrl));
   const [collabDrawerTab, setCollabDrawerTab] = useState<'collab' | 'chat_lock' | 'versions'>('collab');
   const [publishBusy, setPublishBusy] = useState(false);
@@ -701,6 +704,15 @@ export default function StudioPage() {
           setStudioNotice(next ? 'Đã bật Metronome CLICK.' : 'Đã tắt Metronome CLICK.');
           return;
         }
+        if (e.key === '?') {
+          e.preventDefault();
+          setShortcutsOpen((o) => !o);
+          return;
+        }
+        if (e.key === 'Escape' && shortcutsOpen) {
+          setShortcutsOpen(false);
+          return;
+        }
       }
       if (!(e.ctrlKey || e.metaKey)) return;
       if (key === 's') {
@@ -717,7 +729,7 @@ export default function StudioPage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo, engine, saveNow]);
+  }, [handleUndo, handleRedo, engine, saveNow, shortcutsOpen]);
 
   // Keep loop end bar clamped to project total_bars when structure changes
   useEffect(() => {
@@ -1558,7 +1570,7 @@ export default function StudioPage() {
         }
         let nextTotalBars =
           typeof payload.total_bars === 'number'
-            ? Math.max(4, Math.min(32, Math.round(payload.total_bars)))
+            ? Math.max(4, Math.min(256, Math.round(payload.total_bars)))
             : prev.song_structure.total_bars;
         if (typeof payload.add_section_name === 'string' && payload.add_section_name.trim()) {
           const bars = Math.max(1, Math.min(16, Number(payload.section_bars) || 4));
@@ -2143,7 +2155,7 @@ export default function StudioPage() {
   };
 
   const handleApplyTotalBars = (bars: number) => {
-    const nextBars = Math.max(4, Math.min(32, bars));
+    const nextBars = Math.max(4, Math.min(256, Math.round(bars)));
     mutateWithUndo((prev) => {
       const existingChords = prev.song_structure.chords;
       const expandedChords: ChordEvent[] = Array.from({ length: nextBars }, (_, i) => {
@@ -2699,6 +2711,16 @@ export default function StudioPage() {
             <span className="hidden xl:inline">AI Coach</span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => setShortcutsOpen(true)}
+            title="Phím tắt Phòng thu (?)"
+            aria-label="Phím tắt Phòng thu"
+            className="hidden items-center justify-center rounded border border-white/15 bg-[#232730] p-1 text-slate-300 transition hover:border-amber-400/50 hover:text-amber-200 sm:flex"
+          >
+            <Keyboard className="h-3.5 w-3.5" />
+          </button>
+
           {authenticated ? (
             <div className="flex items-center gap-1">
               <button
@@ -2812,10 +2834,10 @@ export default function StudioPage() {
                   <>
                     <div className="space-y-2">
                       <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Độ dài Arrangement
+                        Độ dài Arrangement ({project.song_structure.total_bars}b)
                       </p>
                       <div className="grid grid-cols-4 gap-1">
-                        {[4, 8, 12, 16].map((bars) => (
+                        {[8, 16, 32, 60].map((bars) => (
                           <button
                             key={bars}
                             type="button"
@@ -3774,6 +3796,8 @@ export default function StudioPage() {
         onUnpublish={handleUnpublishDemo}
         onOpenAuthModal={() => setAuthModalOpen(true)}
       />
+
+      <StudioShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   );
 }

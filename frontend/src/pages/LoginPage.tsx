@@ -98,9 +98,9 @@ export default function LoginPage() {
           </div>
           <Link
             to={redirectTarget}
-            className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-white/10"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-white/10 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-white/10"
           >
-            <ArrowLeft className="h-3 w-3" /> Quay lại
+            <ArrowLeft className="h-3 w-3 shrink-0" /> Quay lại
           </Link>
         </div>
 

@@ -137,6 +137,19 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  frontend:
+    profiles: ["full"]
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: ai-music-frontend
+    ports:
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-3001}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   pg_data:
   minio_data:
