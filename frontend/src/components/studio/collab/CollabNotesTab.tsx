@@ -18,6 +18,8 @@ interface CollabNotesTabProps {
   roomCode: string | null;
   inviteUrl: string;
   isRoomOwner: boolean;
+  canCreateInvite?: boolean;
+  canMutateExisting?: boolean;
   peers: CollabPeerPresence[];
   barComments: StudioBarComment[];
   onEnableInvite: () => Promise<void>;
@@ -37,6 +39,8 @@ export default function CollabNotesTab({
   roomCode,
   inviteUrl,
   isRoomOwner,
+  canCreateInvite,
+  canMutateExisting = true,
   peers,
   barComments,
   onEnableInvite,
@@ -157,7 +161,7 @@ export default function CollabNotesTab({
             )}
           </div>
         ) : (
-          isRoomOwner && (
+          (canCreateInvite ?? isRoomOwner) && (
             <button
               type="button"
               onClick={() => void onEnableInvite()}
@@ -290,28 +294,30 @@ export default function CollabNotesTab({
                     )}
                     <span className="text-[10px] font-semibold text-slate-300">{c.author_name}</span>
                   </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => void onToggleResolved(c.id, !c.resolved)}
-                      title={c.resolved ? 'Mở lại ghi chú' : 'Đánh dấu đã xử lý'}
-                      aria-label={c.resolved ? `Mở lại ghi chú Bar ${c.bar_number}` : `Xong ghi chú Bar ${c.bar_number}`}
-                      className={`inline-flex h-6 w-6 items-center justify-center rounded ${
-                        c.resolved ? 'text-emerald-400' : 'text-slate-400 hover:bg-white/5 hover:text-emerald-300'
-                      }`}
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void onDeleteComment(c.id)}
-                      title="Xóa ghi chú"
-                      aria-label={`Xóa ghi chú Bar ${c.bar_number}`}
-                      className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-400 hover:bg-white/5 hover:text-rose-400"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+                  {canMutateExisting && (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => void onToggleResolved(c.id, !c.resolved)}
+                        title={c.resolved ? 'Mở lại ghi chú' : 'Đánh dấu đã xử lý'}
+                        aria-label={c.resolved ? `Mở lại ghi chú Bar ${c.bar_number}` : `Xong ghi chú Bar ${c.bar_number}`}
+                        className={`inline-flex h-6 w-6 items-center justify-center rounded ${
+                          c.resolved ? 'text-emerald-400' : 'text-slate-400 hover:bg-white/5 hover:text-emerald-300'
+                        }`}
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void onDeleteComment(c.id)}
+                        title="Xóa ghi chú"
+                        aria-label={`Xóa ghi chú Bar ${c.bar_number}`}
+                        className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-400 hover:bg-white/5 hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
                 </div>
                 <p className={`mt-1 text-[11px] ${c.resolved ? 'line-through text-slate-400' : 'text-slate-200'}`}>
                   {c.text}

@@ -86,8 +86,8 @@ public final class LlmContextHolder {
         if (budget == null) {
             return defaultSeconds;
         }
-        long remainingSec = Math.max(1L, (budget.deadlineNanos - System.nanoTime()) / 1_000_000_000L);
-        return (int) Math.max(3L, Math.min(8L, remainingSec / 2L));
+        long remainingSec = Math.max(2L, (budget.deadlineNanos - System.nanoTime()) / 1_000_000_000L);
+        return (int) Math.max(3L, Math.min(Math.max(5, defaultSeconds), Math.max(3L, remainingSec - 2L)));
     }
 
     public static LlmOverrides extractFromRequest(HttpServletRequest request) {

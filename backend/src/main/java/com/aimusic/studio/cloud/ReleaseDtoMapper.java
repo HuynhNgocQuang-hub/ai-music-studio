@@ -1,5 +1,6 @@
 package com.aimusic.studio.cloud;
 
+import com.aimusic.studio.agents.MusicTheory;
 import com.aimusic.studio.model.ProjectState;
 import org.springframework.stereotype.Service;
 
@@ -37,6 +38,25 @@ public class ReleaseDtoMapper {
         Map<String, Object> map = buildBaseReleaseMap(r, actorKey, comments.size());
         map.put("creator_followed", r.ownerId() != null && !r.ownerId().isBlank() && cloudDb.isFollowingCreator(actorKey, r.ownerId()));
         if (state != null) {
+            String timeSig = (state.getAnalysis() != null
+                    && state.getAnalysis().getTimeSignature() != null
+                    && !state.getAnalysis().getTimeSignature().isBlank())
+                    ? state.getAnalysis().getTimeSignature()
+                    : "4/4";
+            int effectiveBars = Math.max(
+                    r.totalBars(),
+                    state.getAnalysis() != null ? state.getAnalysis().getBars() : 0
+            );
+            double effectiveBpm = (state.getAnalysis() != null && state.getAnalysis().getBpm() > 0)
+                    ? state.getAnalysis().getBpm()
+                    : r.bpm();
+            Double analysisDur = state.getAnalysis() != null ? state.getAnalysis().getDurationSec() : null;
+
+            map.put("time_signature", timeSig);
+            Double dur = computeMetadataDurationSec(effectiveBpm, effectiveBars, timeSig, analysisDur);
+            if (dur != null && dur > 0) {
+                map.put("duration_sec", dur);
+            }
             map.put("sections", state.getSongStructure() != null ? state.getSongStructure().getSections() : List.of());
             map.put("chords", state.getSongStructure() != null ? state.getSongStructure().getChords() : List.of());
             map.put("lyrics", state.getLyrics() != null ? state.getLyrics().getLines() : List.of());
@@ -77,6 +97,11 @@ public class ReleaseDtoMapper {
         map.put("key", r.detectedKey());
         map.put("scale", r.scale());
         map.put("total_bars", r.totalBars());
+        map.put("time_signature", "4/4");
+        Double dur = computeMetadataDurationSec(r.bpm(), r.totalBars(), "4/4", null);
+        if (dur != null && dur > 0) {
+            map.put("duration_sec", dur);
+        }
         map.put("master_format", r.masterFormat());
         map.put("lufs_target", r.lufsTarget());
         map.put("plays_count", r.playsCount());
@@ -88,5 +113,23 @@ public class ReleaseDtoMapper {
         map.put("stream_url", "/api/share/" + r.shareSlug() + "/audio");
         map.put("lyrics_summary", r.lyricsSummary());
         return map;
+    }
+
+    public static Double computeMetadataDurationSec(
+            double bpm,
+            int totalBars,
+            String timeSignature,
+            Double analysisDurationSec
+    ) {
+        if (Double.isFinite(bpm) && bpm > 0 && totalBars > 0) {
+            double clampedBpm = Math.max(40.0, Math.min(220.0, bpm));
+            int beatsPerBar = MusicTheory.beatsPerBarFromTs(timeSignature);
+            double dur = Math.min(360.0, totalBars * beatsPerBar * (60.0 / clampedBpm));
+            return Math.round(dur * 100.0) / 100.0;
+        }
+        if (analysisDurationSec != null && Double.isFinite(analysisDurationSec) && analysisDurationSec > 0) {
+            return Math.round(analysisDurationSec * 100.0) / 100.0;
+        }
+        return null;
     }
 }

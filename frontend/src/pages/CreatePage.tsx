@@ -139,10 +139,18 @@ export default function CreateWizardPage() {
   const [metronomeOn, setMetronomeOn] = useState(false);
   const tapTimesRef = useRef<number[]>([]);
 
-  // Step 3: Multi-Agent Job + SSE + 60s Timeout
+const GEMINI_VOICES = [
+  { id: 'Aoede', label: 'Aoede (Nữ ấm)' },
+  { id: 'Kore', label: 'Kore (Nữ sáng)' },
+  { id: 'Puck', label: 'Puck (Trẻ trung)' },
+  { id: 'Charon', label: 'Charon (Nam trầm)' },
+  { id: 'Fenrir', label: 'Fenrir (Nam mạnh)' },
+] as const;
+
+  // Step 3: Multi-Agent Job + SSE + 120s Timeout
   const [jobId, setJobId] = useState<string | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
-  const [countdownSec, setCountdownSec] = useState(60);
+  const [countdownSec, setCountdownSec] = useState(120);
   const [agentLogs, setAgentLogs] = useState<JobSSEEvent[]>([]);
   const [jobProgress, setJobProgress] = useState(0);
   const [jobWarning, setJobWarning] = useState<string | null>(null);
@@ -224,10 +232,10 @@ export default function CreateWizardPage() {
     };
   }, []);
 
-  // Countdown timer during generation (60s timeout per SRS)
+  // Countdown timer during generation (120s timeout for full Gemini arrangement + vocals)
   useEffect(() => {
     if (!isGenerating) return;
-    setCountdownSec(60);
+    setCountdownSec(120);
     const id = window.setInterval(() => {
       setCountdownSec((prev) => {
         if (prev <= 1) {
@@ -536,20 +544,21 @@ export default function CreateWizardPage() {
     }
   };
 
-  const handleSelectCreationMode = (mode: 'vocal_hum' | 'beat_prompt') => {
+  const handleSelectCreationMode = (mode: 'vocal_hum' | 'beat_prompt', enableAiVocals = false) => {
     setStepError(null);
     updateProject((prev) => {
+      const muteVocal = mode === 'beat_prompt' && !enableAiVocals && !prev.audio_assets.raw_input_ref;
       const nextVocal = prev.tracks.vocal
         ? {
           ...prev.tracks.vocal,
-          mute: mode === 'beat_prompt' && !prev.audio_assets.raw_input_ref,
+          mute: muteVocal,
         }
         : prev.tracks.vocal;
       return {
         ...prev,
         title:
           mode === 'beat_prompt' && (!prev.title || prev.title === 'Untitled Session')
-            ? 'AI Beat Session'
+            ? (enableAiVocals ? 'AI Song Studio' : 'AI Beat Session')
             : prev.title,
         config: {
           ...prev.config,
@@ -559,10 +568,16 @@ export default function CreateWizardPage() {
               melody_mode: 'enhance',
               output_mode: 'full_song',
               structure_preset: 'extended',
-              enable_lead_karaoke: false,
+              enable_lead_karaoke: enableAiVocals,
+              enable_ai_vocals: enableAiVocals,
+              vocal_voice: prev.config.vocal_voice || 'Aoede',
+              gemini_mode: prev.config.gemini_mode || 'auto',
               include_lead: true,
             }
-            : { include_lead: undefined }),
+            : {
+              include_lead: undefined,
+              enable_ai_vocals: false,
+            }),
         },
         tracks: {
           ...prev.tracks,
@@ -717,11 +732,11 @@ export default function CreateWizardPage() {
 
     try {
       const current = latestProjectRef.current;
-      await saveNow(true, current);
+      const saved = await saveNow(true, current);
       const { job_id } = await startGenerateJob({
-        project_id: current.project_id,
-        config: current.config,
-        project_state: current,
+        project_id: saved.project_id,
+        config: saved.config,
+        project_state: saved,
       });
       setJobId(job_id);
 
@@ -745,10 +760,9 @@ export default function CreateWizardPage() {
             setJobProgress(100);
             setIsGenerating(false);
             const resolvedState = evt.project_state ?? latestProjectRef.current;
-            if (evt.project_state) {
-              loadProjectIntoSession(evt.project_state, { dirty: false });
-            }
-            void saveNow(true, resolvedState);
+            void saveNow(true, resolvedState).catch(() => {
+              loadProjectIntoSession(resolvedState, { dirty: false });
+            });
             void refreshAuth();
             const nextLayer =
               resolvedState.config.melody_mode === 'enhance' ? 'enhance' : 'preserve';
@@ -1016,11 +1030,43 @@ export default function CreateWizardPage() {
                   Prompt-to-Beat • Không cần thu âm
                 </span>
                 <h2 className="text-lg font-bold text-white">
-                  Sẵn sàng phối Beat Instrumental nguyên bài (Drums, Bass, Harmony &amp; Lead)
+                  {project.config.enable_ai_vocals
+                    ? 'AI Sáng Tác Nguyên Bài (Beat + Lời + Giọng Hát AI Gemini)'
+                    : 'Sẵn sàng phối Beat Instrumental nguyên bài (Drums, Bass, Harmony & Lead)'}
                 </h2>
                 <p className="max-w-2xl text-xs leading-relaxed text-slate-300">
-                  AI Composer &amp; Arranger sẽ tự chọn đúng bộ trống &amp; nhạc cụ theo thể loại (VD: Lo-fi Kit &amp; Rhodes EP cho Lo-fi, 808 Kit &amp; Pluck cho Trap/Hip-hop), tự tạo đủ cấu trúc 60 ô nhịp (Intro, Verse, Pre-Chorus, Chorus, Bridge, Outro) và Mute sẵn kênh Vocal để xuất file Beat sạch.
+                  {project.config.enable_ai_vocals
+                    ? 'AI Gemini tự viết lời có vần điệu theo từng đoạn, tạo beat hòa âm đầy đủ 60 ô nhịp và hát dẫn bằng giọng Gemini TTS (Aoede/Kore/Charon/Fenrir) đặt sẵn trên track Vocal.'
+                    : 'AI Composer & Arranger sẽ tự chọn đúng bộ trống & nhạc cụ theo thể loại (VD: Lo-fi Kit & Rhodes EP cho Lo-fi, Grand Piano & Pad cho Ballad/Chill), tự tạo cấu trúc 60 ô nhịp (Intro, Verse, Pre-Chorus, Chorus, Bridge, Outro) và Mute sẵn kênh Vocal để xuất file Beat sạch hoặc thu giọng hát đè trong Studio.'}
                 </p>
+                <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectCreationMode('beat_prompt', false)}
+                    className={`rounded-xl border p-3 text-left transition ${!project.config.enable_ai_vocals
+                      ? 'border-amber-400 bg-amber-500/20 text-white'
+                      : 'border-white/10 bg-[#11141c] text-slate-300 hover:border-white/25'
+                      }`}
+                  >
+                    <p className="text-xs font-bold">Beat Instrumental Sạch (2–3 phút)</p>
+                    <p className="mt-0.5 text-[11px] text-slate-400">
+                      Tạo beat chuẩn + bản đồ bar vào giọng để bạn tự hát hoặc viết lời
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectCreationMode('beat_prompt', true)}
+                    className={`rounded-xl border p-3 text-left transition ${project.config.enable_ai_vocals
+                      ? 'border-violet-400 bg-violet-600/25 text-white'
+                      : 'border-white/10 bg-[#11141c] text-slate-300 hover:border-white/25'
+                      }`}
+                  >
+                    <p className="text-xs font-bold">AI Hát Nguyên Bài (Beat + Lời + Giọng AI)</p>
+                    <p className="mt-0.5 text-[11px] text-slate-400">
+                      Gemini viết lời &amp; hát demo từng đoạn Verse / Chorus lên track Vocal
+                    </p>
+                  </button>
+                </div>
               </div>
               <div className="flex flex-wrap items-center justify-end gap-3">
                 <button
@@ -1037,7 +1083,7 @@ export default function CreateWizardPage() {
                   className="flex items-center gap-2 rounded-full bg-gradient-to-r from-amber-500 to-orange-500 px-6 py-2.5 text-sm font-bold text-slate-950 shadow-lg shadow-amber-500/25 hover:brightness-110"
                 >
                   <Wand2 className="h-4 w-4" />
-                  <span>Sang Bước 3: Chọn Thể loại &amp; Tạo Beat ngay</span>
+                  <span>Sang Bước 3: Chọn Thể loại &amp; Tạo ngay</span>
                 </button>
               </div>
             </div>
@@ -1854,6 +1900,98 @@ export default function CreateWizardPage() {
                   })}
                 </div>
               </div>
+
+              {/* AI Vocal Synthesis Controls (Gemini TTS / Lyria) */}
+              <div className="rounded-xl border border-violet-500/25 bg-[#12151f] p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-bold text-white">
+                      Giọng Hát AI Gemini (Tự động viết lời + hát dẫn theo từng đoạn)
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      Tự động tạo clip giọng hát AI đặt lên track Vocal khi chưa có file thu của bạn (ưu tiên Lyria nếu key Paid, mặc định Gemini 3.8 TTS 44.1 kHz).
+                    </p>
+                  </div>
+                  <label
+                    htmlFor="create-enable-ai-vocals"
+                    className="flex cursor-pointer items-center gap-2 rounded-full border border-violet-500/35 bg-violet-600/15 px-3 py-1.5 text-xs font-semibold text-violet-200"
+                  >
+                    <input
+                      id="create-enable-ai-vocals"
+                      name="enableAiVocals"
+                      type="checkbox"
+                      checked={Boolean(project.config.enable_ai_vocals)}
+                      onChange={(e) =>
+                        updateProject((prev) => ({
+                          ...prev,
+                          config: {
+                            ...prev.config,
+                            enable_ai_vocals: e.target.checked,
+                            vocal_voice: prev.config.vocal_voice || 'Aoede',
+                            gemini_mode: prev.config.gemini_mode || 'auto',
+                          },
+                          tracks: prev.tracks.vocal
+                            ? {
+                              ...prev.tracks,
+                              vocal: { ...prev.tracks.vocal, mute: !e.target.checked && isBeatPrompt && !prev.audio_assets.raw_input_ref },
+                            }
+                            : prev.tracks,
+                        }))
+                      }
+                      className="rounded border-slate-600 bg-slate-800 accent-violet-400"
+                    />
+                    <span>Bật Giọng Hát AI</span>
+                  </label>
+                </div>
+
+                {project.config.enable_ai_vocals && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="create-vocal-voice" className="mb-1 block text-[11px] font-semibold text-slate-400">
+                        Chọn chất giọng (Gemini Voice)
+                      </label>
+                      <select
+                        id="create-vocal-voice"
+                        name="vocalVoice"
+                        value={project.config.vocal_voice || 'Aoede'}
+                        onChange={(e) =>
+                          updateProject((prev) => ({
+                            ...prev,
+                            config: { ...prev.config, vocal_voice: e.target.value },
+                          }))
+                        }
+                        className="w-full rounded-xl border border-white/10 bg-[#0b0d11] px-3 py-2 text-xs font-semibold text-white focus:border-violet-400 focus:outline-none"
+                      >
+                        {GEMINI_VOICES.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="create-gemini-mode" className="mb-1 block text-[11px] font-semibold text-slate-400">
+                        Chế độ Gemini Audio
+                      </label>
+                      <select
+                        id="create-gemini-mode"
+                        name="geminiMode"
+                        value={project.config.gemini_mode || 'auto'}
+                        onChange={(e) =>
+                          updateProject((prev) => ({
+                            ...prev,
+                            config: { ...prev.config, gemini_mode: e.target.value },
+                          }))
+                        }
+                        className="w-full rounded-xl border border-white/10 bg-[#0b0d11] px-3 py-2 text-xs font-semibold text-white focus:border-violet-400 focus:outline-none"
+                      >
+                        <option value="auto">Tự động (Lyria Paid → Gemini TTS Free Fallback)</option>
+                        <option value="tts">Gemini 3.8 TTS + Multi-Track MIDI (Nhanh &amp; Ổn định)</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -2208,7 +2346,11 @@ export default function CreateWizardPage() {
               className="flex items-center gap-2 rounded-full bg-gradient-to-r from-violet-600 via-indigo-600 to-cyan-500 px-6 py-2.5 text-sm font-semibold text-white shadow-lg shadow-violet-600/30 transition hover:brightness-110"
             >
               <Sliders className="h-4 w-4" />
-              <span>Mở trong Phòng thu DAW</span>
+              <span>
+                {isBeatPrompt && !project.config.enable_ai_vocals
+                  ? 'Mở Studio — Hát Đè & Viết Lời Trên Beat'
+                  : 'Mở trong Phòng thu DAW'}
+              </span>
               <Sparkles className="h-4 w-4" />
             </button>
           </div>

@@ -2,6 +2,7 @@ package com.aimusic.studio.controller;
 
 import com.aimusic.studio.agents.CoachLyricistAgent;
 import com.aimusic.studio.agents.LlmContextHolder;
+import com.aimusic.studio.agents.VocalSynthesisService;
 import com.aimusic.studio.audio.AudioValidationException;
 import com.aimusic.studio.audio.AudioWorkerClient;
 import com.aimusic.studio.audio.JavaAudioFallbackService;
@@ -47,7 +48,7 @@ import java.util.concurrent.Executors;
 @RestController
 public class StudioController {
 
-    private static final long MAX_CHAT_AUDIO_BYTES = 10L * 1024L * 1024L;
+    private static final long MAX_CHAT_AUDIO_BYTES = 20L * 1024L * 1024L;
     private final CoachLyricistAgent coachLyricistAgent;
     private final ProjectStateStore store;
     private final AudioWorkerClient audioWorkerClient;
@@ -55,6 +56,7 @@ public class StudioController {
     private final ObjectMapper objectMapper;
     private final CloudProjectAccessService projectAccess;
     private final QuotaRateLimitService quotaService;
+    private final VocalSynthesisService vocalSynthesisService;
     private final ExecutorService chatStreamExecutor = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "coach-sse-worker");
         t.setDaemon(true);
@@ -68,7 +70,7 @@ public class StudioController {
             JavaAudioFallbackService audioFallback,
             ObjectMapper objectMapper
     ) {
-        this(coachLyricistAgent, store, audioWorkerClient, audioFallback, objectMapper, null, null);
+        this(coachLyricistAgent, store, audioWorkerClient, audioFallback, objectMapper, null, null, null);
     }
 
     @Autowired
@@ -79,7 +81,8 @@ public class StudioController {
             JavaAudioFallbackService audioFallback,
             ObjectMapper objectMapper,
             @Autowired(required = false) CloudProjectAccessService projectAccess,
-            @Autowired(required = false) QuotaRateLimitService quotaService
+            @Autowired(required = false) QuotaRateLimitService quotaService,
+            @Autowired(required = false) VocalSynthesisService vocalSynthesisService
     ) {
         this.coachLyricistAgent = coachLyricistAgent;
         this.store = store;
@@ -89,6 +92,7 @@ public class StudioController {
         this.projectAccess = projectAccess != null ? projectAccess
                 : new CloudProjectAccessService(store, null, objectMapper);
         this.quotaService = quotaService;
+        this.vocalSynthesisService = vocalSynthesisService;
     }
 
     @PostMapping("/api/lyrics/suggest")
@@ -201,7 +205,7 @@ public class StudioController {
         String audioMime = "audio/wav";
         if (file != null && !file.isEmpty()) {
             if (file.getSize() > MAX_CHAT_AUDIO_BYTES) {
-                throw new AudioValidationException("Chat audio exceeds maximum 10 MB.", HttpStatus.PAYLOAD_TOO_LARGE);
+                throw new AudioValidationException("Chat audio exceeds maximum 20 MB.", HttpStatus.PAYLOAD_TOO_LARGE);
             }
             audioBytes = file.getBytes();
             if (file.getContentType() != null && !file.getContentType().isBlank()) {
@@ -460,6 +464,53 @@ public class StudioController {
         out.put("summary", "Đã tách 2 Stems (Vocal + Beat/Texture) bằng " + method + ".");
         out.put("project_state", saved);
         return out;
+    }
+
+    @PostMapping("/api/studio/synthesize-vocal")
+    public Map<String, Object> synthesizeStudioVocal(
+            @RequestBody Map<String, Object> body,
+            HttpServletRequest request
+    ) {
+        String projectId = body != null && body.get("project_id") != null ? String.valueOf(body.get("project_id")).trim() : "";
+        String text = body != null && body.get("text") != null ? String.valueOf(body.get("text")).trim() : "";
+        if (projectId.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
+        }
+        if (text.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "text is required");
+        }
+        if (vocalSynthesisService == null) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Vocal synthesis service is unavailable.");
+        }
+        double startBar = body.get("start_bar") instanceof Number n ? n.doubleValue() : 1.0;
+        String voice = body.get("voice") instanceof String v ? v : null;
+        String style = body.get("style") instanceof String s ? s : null;
+
+        ProjectState state = loadProjectState(projectId, null);
+        projectAccess.requireWriteAccess(state, "Cannot synthesize vocals onto another creator's private project.");
+        LlmContextHolder.set(LlmContextHolder.extractFromRequest(request));
+        try {
+            AudioClip clip = vocalSynthesisService.synthesizeSingleSectionClip(state, text, startBar, voice, style);
+            state.setVersion(state.getVersion() + 1);
+            ProjectState saved = store.saveProject(state);
+            projectAccess.mirrorToCloud(saved, null);
+
+            Map<String, Object> out = new java.util.LinkedHashMap<>();
+            out.put("clip", clip);
+            out.put("audio_ref", clip.getSource());
+            out.put("duration_sec", clip.getTrimEndSec());
+            out.put("project_state", saved);
+            return out;
+        } catch (ResponseStatusException rse) {
+            throw rse;
+        } catch (IllegalStateException | IllegalArgumentException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, ex.getMessage());
+        } catch (Exception ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                    ex.getMessage() != null ? ex.getMessage() : "Gemini vocal synthesis failed.");
+        } finally {
+            LlmContextHolder.clear();
+        }
     }
 
     private String preferredVocalSourceSlot(ProjectState state) {

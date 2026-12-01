@@ -4,6 +4,9 @@ import {
   type MidiNote,
   type ProjectState,
 } from '@/types/project';
+import { estimateReleaseDurationSec, getBeatsPerBar } from './releaseMetadata';
+
+export { estimateReleaseDurationSec, getBeatsPerBar };
 
 const NOTE_ROOT_MIDI: Record<string, number> = {
   C: 48,
@@ -66,15 +69,6 @@ function parseChordRootAndTriad(symbol: string): { bassMidi: number; triadOffset
 
 export const GENRES = ['Pop', 'Ballad', 'Lo-fi', 'R&B', 'Hip-hop', 'EDM', 'Acoustic', 'Rock'] as const;
 export const MOODS = ['Uplifting', 'Emotional', 'Chill', 'Energetic', 'Melancholic', 'Romantic'] as const;
-
-export function getBeatsPerBar(timeSignature?: string | null): number {
-  const cleaned = (timeSignature || '4/4').trim();
-  if (cleaned === '3/4') return 3;
-  if (cleaned === '6/8') return 6;
-  if (cleaned === '2/4') return 2;
-  const parsed = Number.parseInt(cleaned.split('/')[0] || '4', 10);
-  return Number.isFinite(parsed) && parsed > 0 && parsed <= 12 ? parsed : 4;
-}
 
 export type DrumGrooveStyle = 'pop' | 'trap' | 'lofi' | 'edm' | 'clear';
 

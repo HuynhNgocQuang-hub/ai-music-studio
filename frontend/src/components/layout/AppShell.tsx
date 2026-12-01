@@ -118,7 +118,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const handleCreateBlankProject = () => {
     const blankTpl = DAW_TEMPLATES[DAW_TEMPLATES.length - 1];
     const next = buildProjectFromTemplate(blankTpl);
-    loadProjectIntoSession(next, { dirty: true });
+    loadProjectIntoSession(next, { dirty: false });
     navigate(`/studio/${encodeURIComponent(next.project_id)}`);
   };
 

@@ -26,6 +26,9 @@ export interface ProjectConfig {
   enable_lead_karaoke?: boolean;
   include_lead?: boolean;
   add_count_in_tail?: boolean;
+  enable_ai_vocals?: boolean;
+  vocal_voice?: string;
+  gemini_mode?: string;
 }
 
 export interface AudioAssets {
@@ -170,6 +173,7 @@ export interface QAStatus {
 }
 
 export interface RemixOrigin {
+  project_id?: string;
   share_slug: string;
   title: string;
   artist?: string;
@@ -346,6 +350,21 @@ export interface ClipUploadResponse {
   project_state: ProjectState;
   clip: AudioClip;
   audio_ref: string;
+}
+
+export interface StudioVocalSynthesizeRequest {
+  project_id: string;
+  text: string;
+  start_bar?: number;
+  voice?: string;
+  style?: string;
+}
+
+export interface StudioVocalSynthesizeResponse {
+  clip: AudioClip;
+  audio_ref: string;
+  duration_sec: number;
+  project_state: ProjectState;
 }
 
 export interface LyricsSuggestRequest {
@@ -597,6 +616,8 @@ export interface PublishedRelease {
   key: string;
   scale: string;
   total_bars: number;
+  time_signature?: string;
+  duration_sec?: number;
   master_format: string;
   lufs_target: number;
   plays_count: number;

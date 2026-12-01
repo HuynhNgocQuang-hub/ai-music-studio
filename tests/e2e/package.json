@@ -1,0 +1,22 @@
+{
+  "name": "ai-music-studio-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test:smoke": "node ./scripts/run-e2e.mjs specs/smoke.spec.ts",
+    "test:tier1": "node ./scripts/run-e2e.mjs --tier=1",
+    "test:tier2": "node ./scripts/run-e2e.mjs --tier=2",
+    "test:tier3": "node ./scripts/run-e2e.mjs --tier=3",
+    "test:tier4": "node ./scripts/run-e2e.mjs --tier=4",
+    "test:all": "node ./scripts/run-e2e.mjs --tier=all",
+    "test:live-gemini": "node ./scripts/run-e2e.mjs --tier=live-gemini",
+    "test:keyless": "node ./scripts/run-e2e.mjs --tier=keyless"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.0"
+  }
+}

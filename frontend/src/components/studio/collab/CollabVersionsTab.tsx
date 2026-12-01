@@ -6,6 +6,7 @@ interface CollabVersionsTabProps {
   versions: ProjectVersionSummary[];
   versionsBusy: boolean;
   isRoomOwner: boolean;
+  canRestoreCheckpoint?: boolean;
   onSaveCheckpoint: (label?: string) => Promise<unknown>;
   onRestoreCheckpoint: (versionId: string) => Promise<unknown>;
   onDeleteCheckpoint: (versionId: string) => Promise<void>;
@@ -15,6 +16,7 @@ export default function CollabVersionsTab({
   versions,
   versionsBusy,
   isRoomOwner,
+  canRestoreCheckpoint = true,
   onSaveCheckpoint,
   onRestoreCheckpoint,
   onDeleteCheckpoint,
@@ -76,15 +78,17 @@ export default function CollabVersionsTab({
                   </p>
                 </div>
                 <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    disabled={versionsBusy}
-                    onClick={() => void onRestoreCheckpoint(v.id)}
-                    data-testid={`restore-version-${v.id}`}
-                    className="inline-flex h-6 items-center gap-1 rounded bg-amber-500/20 px-2 text-[10px] font-bold text-amber-300 hover:bg-amber-500/35 disabled:opacity-40"
-                  >
-                    <RotateCcw className="h-3 w-3" /> Khôi phục
-                  </button>
+                  {canRestoreCheckpoint && (
+                    <button
+                      type="button"
+                      disabled={versionsBusy}
+                      onClick={() => void onRestoreCheckpoint(v.id)}
+                      data-testid={`restore-version-${v.id}`}
+                      className="inline-flex h-6 items-center gap-1 rounded bg-amber-500/20 px-2 text-[10px] font-bold text-amber-300 hover:bg-amber-500/35 disabled:opacity-40"
+                    >
+                      <RotateCcw className="h-3 w-3" /> Khôi phục
+                    </button>
+                  )}
                   {isRoomOwner && (
                     <button
                       type="button"

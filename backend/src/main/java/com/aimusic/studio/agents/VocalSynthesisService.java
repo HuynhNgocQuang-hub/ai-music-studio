@@ -1,0 +1,418 @@
+package com.aimusic.studio.agents;
+
+import com.aimusic.studio.audio.JavaAudioFallbackService;
+import com.aimusic.studio.cloud.CloudProjectAccessService;
+import com.aimusic.studio.cloud.ObjectStorageService;
+import com.aimusic.studio.model.AudioClip;
+import com.aimusic.studio.model.LyricLine;
+import com.aimusic.studio.model.ProjectAnalysis;
+import com.aimusic.studio.model.ProjectConfig;
+import com.aimusic.studio.model.ProjectState;
+import com.aimusic.studio.model.SongSection;
+import com.aimusic.studio.model.TrackState;
+import com.aimusic.studio.store.ProjectStateStore;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Synthesizes sung/performed vocal audio tracks via Gemini TTS ({@code gemini-3.8-flash-tts})
+ * or Paid-tier {@code lyria-3.5}, resamples to project sample rate (44.1 kHz), persists audio refs,
+ * and attaches aligned {@link AudioClip} entries onto {@code tracks.vocal}.
+ */
+@Service
+public class VocalSynthesisService {
+
+    private static final Logger log = LoggerFactory.getLogger(VocalSynthesisService.class);
+    private static final List<String> ALLOWED_VOICES = List.of("Kore", "Aoede", "Puck", "Charon", "Fenrir");
+
+    private final GeminiProviderClient geminiClient;
+    private final LlmAdapter llmAdapter;
+    private final JavaAudioFallbackService audioFallback;
+    private final ProjectStateStore store;
+    private final CloudProjectAccessService projectAccess;
+    private final ObjectStorageService objectStorage;
+
+    public VocalSynthesisService(
+            GeminiProviderClient geminiClient,
+            LlmAdapter llmAdapter,
+            JavaAudioFallbackService audioFallback,
+            ProjectStateStore store
+    ) {
+        this(geminiClient, llmAdapter, audioFallback, store, null, null);
+    }
+
+    @Autowired
+    public VocalSynthesisService(
+            GeminiProviderClient geminiClient,
+            LlmAdapter llmAdapter,
+            JavaAudioFallbackService audioFallback,
+            ProjectStateStore store,
+            @Autowired(required = false) CloudProjectAccessService projectAccess,
+            @Autowired(required = false) ObjectStorageService objectStorage
+    ) {
+        this.geminiClient = geminiClient;
+        this.llmAdapter = llmAdapter;
+        this.audioFallback = audioFallback;
+        this.store = store;
+        this.projectAccess = projectAccess;
+        this.objectStorage = objectStorage;
+    }
+
+    public record SynthesisOutcome(
+            boolean usedGeminiAudio,
+            String method,
+            int clipsAdded,
+            String note
+    ) {}
+
+    public SynthesisOutcome populateFullSongVocals(ProjectState state) {
+        if (state == null || state.getConfig() == null) {
+            return new SynthesisOutcome(false, "skipped", 0, "Missing project config");
+        }
+        String apiKey = llmAdapter != null ? llmAdapter.effectiveGeminiKey() : "";
+        if (!LlmAdapter.isValidKey(apiKey) || LlmContextHolder.shouldSkipExternalLlm()
+                || llmAdapter.resolveProvider("lyricist", null) == LlmAdapter.Provider.MOCK) {
+            return new SynthesisOutcome(false, "mock_skipped", 0, "External Gemini key inactive");
+        }
+
+        ProjectConfig cfg = state.getConfig();
+        String geminiMode = cfg.getGeminiMode() != null ? cfg.getGeminiMode().toLowerCase(Locale.ROOT) : "auto";
+        String voice = resolveVoice(cfg.getVocalVoice(), cfg.getGenre());
+        String style = resolveVocalStyle(cfg.getGenre(), cfg.getMood());
+
+        // 1. Try Paid-tier Lyria 3.5 first when requested or auto (fast-skips if key already known Free-tier)
+        if ("lyria".equals(geminiMode) || "auto".equals(geminiMode)) {
+            try {
+                String lyriaPrompt = buildLyriaSongPrompt(state);
+                int timeout = LlmContextHolder.getEffectiveTimeoutSeconds(75);
+                GeminiProviderClient.AudioResult lyriaRes = geminiClient.generateMusicWithLyria(lyriaPrompt, apiKey, timeout);
+                if (lyriaRes != null && lyriaRes.audioBytes() != null && lyriaRes.audioBytes().length > 64) {
+                    String ext = lyriaRes.mimeType() != null && lyriaRes.mimeType().contains("wav") ? "wav" : "mp3";
+                    byte[] audioBytes = "wav".equals(ext)
+                            ? normalizeToProjectRate(lyriaRes.audioBytes(), state.getAnalysis())
+                            : lyriaRes.audioBytes();
+                    String ref = "mem://ai_song/" + state.getProjectId() + "_lyria." + ext;
+                    persistAudioBytes(ref, audioBytes);
+
+                    TrackState texture = state.getTracks().computeIfAbsent("texture", k -> TrackState.audioTrack(0.92, 0.0));
+                    texture.setMute(false);
+                    AudioClip songClip = new AudioClip("clip_lyria_song", ref, 1.0, 0.0);
+                    texture.setClips(new ArrayList<>(List.of(songClip)));
+                    state.getAudioAssets().setAccompanimentRef(ref);
+                    if (lyriaRes.text() != null && !lyriaRes.text().isBlank()
+                            && (state.getLyrics() == null || state.getLyrics().getLines().isEmpty())) {
+                        state.setLyrics(parseLyriaLyrics(lyriaRes.text(), state));
+                    }
+                    return new SynthesisOutcome(true, "lyria-3.5", 1, "Generated stereo song via lyria-3.5");
+                }
+            } catch (Exception ex) {
+                log.info("Lyria 3.5 unavailable on current key ({}); proceeding with Gemini arrangement + gemini-3.8-flash-tts vocal track.", ex.getMessage());
+            }
+        }
+
+        // 2. Hybrid Free/Paid-tier pipeline: Gemini TTS vocal sections aligned onto multi-track Studio arrangement
+        if (state.getLyrics() == null || state.getLyrics().getLines() == null || state.getLyrics().getLines().isEmpty()) {
+            return new SynthesisOutcome(false, "no_lyrics", 0, "No lyrics lines to synthesize");
+        }
+
+        List<SectionSpeechPlan> plans = buildSectionSpeechPlans(state);
+        if (plans.isEmpty()) {
+            return new SynthesisOutcome(false, "no_sections", 0, "No vocal sections mapped");
+        }
+
+        TrackState vocalTrack = state.getTracks().computeIfAbsent("vocal", k -> TrackState.audioTrack(0.95, 0.0));
+        vocalTrack.setMute(false);
+        List<AudioClip> clips = new ArrayList<>();
+        if (vocalTrack.getClips() != null) {
+            for (AudioClip existing : vocalTrack.getClips()) {
+                if (existing != null && existing.getId() != null && !existing.getId().startsWith("clip_ai_vocal_")) {
+                    clips.add(existing);
+                }
+            }
+        }
+
+        String primaryVocalRef = null;
+        int added = 0;
+        for (int i = 0; i < plans.size(); i++) {
+            if (Thread.currentThread().isInterrupted()) break;
+            SectionSpeechPlan plan = plans.get(i);
+            try {
+                int timeout = LlmContextHolder.getEffectiveTimeoutSeconds(40);
+                GeminiProviderClient.AudioResult tts = geminiClient.synthesizeVocalTts(
+                        plan.text(), style, voice, apiKey, timeout);
+                if (tts == null || tts.audioBytes() == null || tts.audioBytes().length <= 44) {
+                    continue;
+                }
+                byte[] resampledWav = normalizeToProjectRate(tts.audioBytes(), state.getAnalysis());
+                JavaAudioFallbackService.DecodedWav decoded = audioFallback.decodeWavBytes(resampledWav);
+                double durSec = decoded.sampleRate() > 0
+                        ? (double) decoded.mono().length / decoded.sampleRate() : 4.0;
+
+                String clipId = "clip_ai_vocal_" + (i + 1) + "_" + UUID.randomUUID().toString().replace("-", "").substring(0, 6);
+                String audioRef = "mem://clips/" + state.getProjectId() + "/" + clipId + ".wav";
+                persistAudioBytes(audioRef, resampledWav);
+
+                AudioClip clip = new AudioClip(clipId, audioRef, plan.startBar(), 0.0);
+                double clippedEnd = Math.min(durSec, plan.maxDurationSec());
+                clip.setTrimEndSec(Math.round(clippedEnd * 1000.0) / 1000.0);
+                clip.setFadeInMs(25.0);
+                clip.setFadeOutMs(45.0);
+                clip.setOffsetMs(0.0);
+                clips.add(clip);
+                if (primaryVocalRef == null) {
+                    primaryVocalRef = audioRef;
+                }
+                added++;
+            } catch (Exception ex) {
+                log.warn("Gemini TTS vocal synthesis failed for section '{}': {}", plan.sectionName(), ex.getMessage());
+            }
+        }
+
+        if (added > 0) {
+            vocalTrack.setClips(clips);
+            if (state.getAudioAssets().getTunedVocalRef() == null || state.getAudioAssets().getTunedVocalRef().isBlank()) {
+                state.getAudioAssets().setTunedVocalRef(primaryVocalRef);
+            }
+            if (state.getAudioAssets().getDryDenoisedRef() == null || state.getAudioAssets().getDryDenoisedRef().isBlank()) {
+                state.getAudioAssets().setDryDenoisedRef(primaryVocalRef);
+            }
+            return new SynthesisOutcome(true, "gemini-3.8-flash-tts", added,
+                    "Synthesized " + added + " AI vocal sections (" + voice + ") aligned to beat.");
+        }
+        return new SynthesisOutcome(false, "tts_failed", 0, "Could not synthesize vocal sections via Gemini TTS");
+    }
+
+    public AudioClip synthesizeSingleSectionClip(
+            ProjectState state,
+            String lyricsText,
+            double startBar,
+            String voice,
+            String style
+    ) throws Exception {
+        String apiKey = llmAdapter != null ? llmAdapter.effectiveGeminiKey() : "";
+        if (!LlmAdapter.isValidKey(apiKey)) {
+            throw new IllegalStateException("Chua cau hinh GEMINI_API_KEY hop le de tao giong hat AI.");
+        }
+        String cleaned = cleanTranscript(lyricsText);
+        if (cleaned.isBlank()) {
+            throw new IllegalArgumentException("Noi dung loi hat khong duoc de trong.");
+        }
+        String chosenVoice = resolveVoice(voice, state.getConfig() != null ? state.getConfig().getGenre() : "Pop");
+        String chosenStyle = (style != null && !style.isBlank())
+                ? style.trim()
+                : resolveVocalStyle(
+                        state.getConfig() != null ? state.getConfig().getGenre() : "Pop",
+                        state.getConfig() != null ? state.getConfig().getMood() : "Warm");
+
+        GeminiProviderClient.AudioResult tts = geminiClient.synthesizeVocalTts(
+                cleaned, chosenStyle, chosenVoice, apiKey, 45);
+        byte[] resampledWav = normalizeToProjectRate(tts.audioBytes(), state.getAnalysis());
+        JavaAudioFallbackService.DecodedWav decoded = audioFallback.decodeWavBytes(resampledWav);
+        double durSec = decoded.sampleRate() > 0 ? (double) decoded.mono().length / decoded.sampleRate() : 4.0;
+
+        String clipId = "clip_ai_vocal_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        String audioRef = "mem://clips/" + state.getProjectId() + "/" + clipId + ".wav";
+        persistAudioBytes(audioRef, resampledWav);
+
+        AudioClip clip = new AudioClip(clipId, audioRef, Math.max(1.0, startBar), 0.0);
+        clip.setTrimEndSec(Math.round(durSec * 1000.0) / 1000.0);
+        clip.setFadeInMs(20.0);
+        clip.setFadeOutMs(40.0);
+        clip.setOffsetMs(0.0);
+
+        TrackState vocalTrack = state.getTracks().computeIfAbsent("vocal", k -> TrackState.audioTrack(0.95, 0.0));
+        vocalTrack.setMute(false);
+        vocalTrack.getClips().add(clip);
+        if (state.getAudioAssets().getTunedVocalRef() == null || state.getAudioAssets().getTunedVocalRef().isBlank()) {
+            state.getAudioAssets().setTunedVocalRef(audioRef);
+        }
+        return clip;
+    }
+
+    private byte[] normalizeToProjectRate(byte[] wavBytes, ProjectAnalysis analysis) {
+        JavaAudioFallbackService.DecodedWav decoded = audioFallback.decodeWavBytes(wavBytes);
+        int targetSr = 44100;
+        float[] mono = decoded.mono();
+        float[] trimmed = trimEdgeSilence(mono, decoded.sampleRate());
+        float[] resampled = audioFallback.resampleLinear(trimmed, decoded.sampleRate(), targetSr);
+        normalizePeak(resampled, 0.85f);
+        return audioFallback.encodeWavMono(resampled, targetSr);
+    }
+
+    private void persistAudioBytes(String ref, byte[] bytes) {
+        if (store != null) {
+            store.saveAudioBytes(ref, bytes);
+        }
+        if (objectStorage != null && ref != null && ref.startsWith("mem://")) {
+            String key = "audio/" + Base64.getUrlEncoder().withoutPadding().encodeToString(ref.getBytes()) + ".bin";
+            try {
+                objectStorage.putObject(key, bytes, "application/octet-stream");
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private record SectionSpeechPlan(String sectionName, double startBar, double maxDurationSec, String text) {}
+
+    private List<SectionSpeechPlan> buildSectionSpeechPlans(ProjectState state) {
+        ProjectAnalysis analysis = state.getAnalysis() != null ? state.getAnalysis() : new ProjectAnalysis();
+        double bpm = analysis.getBpm() > 0 ? analysis.getBpm() : 100.0;
+        int beatsPerBar = MusicTheory.beatsPerBarFromTs(analysis.getTimeSignature());
+        double secPerBar = (beatsPerBar * 60.0) / bpm;
+
+        List<SongSection> sections = state.getSongStructure() != null && state.getSongStructure().getSections() != null
+                ? state.getSongStructure().getSections()
+                : List.of();
+        List<LyricLine> lines = state.getLyrics() != null && state.getLyrics().getLines() != null
+                ? state.getLyrics().getLines()
+                : List.of();
+
+        Map<String, List<LyricLine>> bySection = new LinkedHashMap<>();
+        for (LyricLine line : lines) {
+            if (line == null || line.getText() == null || line.getText().isBlank()) continue;
+            String key = line.getSection() != null ? line.getSection().trim() : "Main";
+            bySection.computeIfAbsent(key, k -> new ArrayList<>()).add(line);
+        }
+
+        List<SectionSpeechPlan> plans = new ArrayList<>();
+        if (!sections.isEmpty()) {
+            for (SongSection sec : sections) {
+                List<LyricLine> matched = bySection.get(sec.getName());
+                if (matched == null || matched.isEmpty()) {
+                    for (Map.Entry<String, List<LyricLine>> entry : bySection.entrySet()) {
+                        if (entry.getKey().equalsIgnoreCase(sec.getName())) {
+                            matched = entry.getValue();
+                            break;
+                        }
+                    }
+                }
+                if (matched == null || matched.isEmpty()) continue;
+                StringBuilder sb = new StringBuilder();
+                for (LyricLine l : matched) {
+                    String c = cleanTranscript(l.getText());
+                    if (!c.isBlank()) {
+                        if (sb.length() > 0) sb.append(". ");
+                        sb.append(c);
+                    }
+                }
+                if (sb.length() > 0) {
+                    double maxSec = Math.max(4.0, sec.getBars() * secPerBar);
+                    plans.add(new SectionSpeechPlan(sec.getName(), sec.getStartBar(), maxSec, sb.toString()));
+                }
+                if (plans.size() >= 4) break;
+            }
+        }
+        if (plans.isEmpty() && !lines.isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            double startBar = lines.get(0).getBar() > 0 ? lines.get(0).getBar() : 1.0;
+            for (LyricLine l : lines) {
+                String c = cleanTranscript(l.getText());
+                if (!c.isBlank()) {
+                    if (sb.length() > 0) sb.append(". ");
+                    sb.append(c);
+                }
+            }
+            if (sb.length() > 0) {
+                plans.add(new SectionSpeechPlan("Chorus", startBar, 24.0, sb.toString()));
+            }
+        }
+        return plans;
+    }
+
+    private static String cleanTranscript(String raw) {
+        if (raw == null) return "";
+        return raw.replaceAll("\\[[^\\]]+\\]", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+    }
+
+    private static float[] trimEdgeSilence(float[] samples, int sr) {
+        if (samples.length == 0) return samples;
+        int start = 0;
+        int end = samples.length - 1;
+        while (start < end && Math.abs(samples[start]) < 0.008f) start++;
+        while (end > start && Math.abs(samples[end]) < 0.008f) end--;
+        int pad = Math.min(start, (int) (sr * 0.04));
+        start = Math.max(0, start - pad);
+        end = Math.min(samples.length - 1, end + pad);
+        float[] out = new float[Math.max(1, end - start + 1)];
+        System.arraycopy(samples, start, out, 0, out.length);
+        return out;
+    }
+
+    private static void normalizePeak(float[] samples, float targetPeak) {
+        float peak = 0f;
+        for (float s : samples) {
+            float a = Math.abs(s);
+            if (a > peak) peak = a;
+        }
+        if (peak > 1e-4f) {
+            float gain = targetPeak / peak;
+            for (int i = 0; i < samples.length; i++) {
+                samples[i] = Math.max(-0.98f, Math.min(0.98f, samples[i] * gain));
+            }
+        }
+    }
+
+    private static String resolveVoice(String requested, String genre) {
+        if (requested != null && !requested.isBlank()) {
+            for (String v : ALLOWED_VOICES) {
+                if (v.equalsIgnoreCase(requested.trim())) return v;
+            }
+        }
+        String g = genre != null ? genre.toLowerCase(Locale.ROOT) : "";
+        if (g.contains("hip-hop") || g.contains("rap")) return "Fenrir";
+        if (g.contains("ballad") || g.contains("acoustic") || g.contains("r&b")) return "Aoede";
+        if (g.contains("lo-fi")) return "Puck";
+        return "Kore";
+    }
+
+    private static String resolveVocalStyle(String genre, String mood) {
+        String g = genre != null ? genre.toLowerCase(Locale.ROOT) : "pop";
+        String m = mood != null ? mood.toLowerCase(Locale.ROOT) : "warm";
+        if (g.contains("hip-hop") || g.contains("rap")) {
+            return "confident rhythmic vocal cadence with tight punchy delivery";
+        }
+        if (g.contains("lo-fi") || g.contains("ballad") || g.contains("acoustic")) {
+            return "warm intimate melodic singing style, soft breathy phrasing, emotional and gentle";
+        }
+        return "expressive melodic singing performance matching " + m + " " + g + " mood";
+    }
+
+    private static String buildLyriaSongPrompt(ProjectState state) {
+        ProjectConfig cfg = state.getConfig();
+        ProjectAnalysis a = state.getAnalysis();
+        return String.format(Locale.ROOT,
+                "Full %s song (%s mood), %.0f BPM, key %s %s, catchy vocals with clear lyrics. Theme: %s",
+                cfg.getGenre(), cfg.getMood(), a.getBpm(), a.getDetectedKey(), a.getDetectedScale(),
+                cfg.getUserPrompt() != null && !cfg.getUserPrompt().isBlank() ? cfg.getUserPrompt() : cfg.getTitle());
+    }
+
+    private static com.aimusic.studio.model.ProjectLyrics parseLyriaLyrics(String text, ProjectState state) {
+        List<LyricLine> lines = new ArrayList<>();
+        String currentSection = "Verse 1";
+        int bar = 1;
+        for (String rawLine : text.split("\\r?\\n")) {
+            String trimmed = rawLine.trim();
+            if (trimmed.isEmpty()) continue;
+            if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+                currentSection = trimmed.substring(1, trimmed.length() - 1).trim();
+                continue;
+            }
+            lines.add(new LyricLine(currentSection, bar, trimmed));
+            bar = Math.min(Math.max(1, state.getSongStructure().getTotalBars()), bar + 2);
+        }
+        return new com.aimusic.studio.model.ProjectLyrics(
+                state.getConfig().getLanguage() != null ? state.getConfig().getLanguage() : "en", lines);
+    }
+}

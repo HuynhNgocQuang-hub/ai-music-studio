@@ -189,7 +189,8 @@ public class AudioController {
             @RequestParam("project_id") String projectId,
             @RequestParam(value = "track_id", defaultValue = "texture") String trackId,
             @RequestParam("file") MultipartFile file,
-            @RequestParam(value = "start_bar", defaultValue = "1.0") double startBar
+            @RequestParam(value = "start_bar", defaultValue = "1.0") double startBar,
+            @RequestParam(value = "offset_ms", defaultValue = "0.0") double offsetMs
     ) throws IOException {
         if (projectId == null || projectId.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
@@ -268,7 +269,7 @@ public class AudioController {
         clip.setTrimEndSec(meta.durationSec());
         clip.setFadeInMs(15.0);
         clip.setFadeOutMs(15.0);
-        clip.setOffsetMs(0.0);
+        clip.setOffsetMs(Math.max(-2000.0, Math.min(2000.0, offsetMs)));
         track.getClips().add(clip);
 
         project.setVersion(project.getVersion() + 1);

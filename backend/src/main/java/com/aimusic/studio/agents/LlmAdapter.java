@@ -289,7 +289,7 @@ public class LlmAdapter {
             String explicitProvider
     ) {
         Provider selected = resolveProvider(role, explicitProvider);
-        boolean hasAudio = audioBytes != null && audioBytes.length > 0 && audioBytes.length <= 6_000_000;
+        boolean hasAudio = audioBytes != null && audioBytes.length > 0 && audioBytes.length <= 20_000_000;
         if (hasAudio && selected != Provider.GEMINI) {
             if (hasKey(Provider.GEMINI) && selected != Provider.MOCK) {
                 selected = Provider.GEMINI;
@@ -335,6 +335,12 @@ public class LlmAdapter {
             out.put("is_mock", false);
             out.put("model", resp.model());
             out.put("latency_ms", latencyMs);
+            out.put("capabilities", Map.of(
+                    "interactions_api", selected == Provider.GEMINI,
+                    "co_creation", true,
+                    "tts_vocal", selected == Provider.GEMINI,
+                    "audio_coaching_max_mb", selected == Provider.GEMINI ? 20 : 0
+            ));
             out.put("message", "Ket noi thanh cong (" + resp.provider().value() + " / " + resp.model() + ").");
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();

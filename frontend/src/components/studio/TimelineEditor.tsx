@@ -274,6 +274,20 @@ export default function TimelineEditor({
   const [pxPerBar, setPxPerBar] = useState<number>(92);
   const [compactLanes, setCompactLanes] = useState<boolean>(false);
   const [showEnvelopeLane, setShowEnvelopeLane] = useState<boolean>(false);
+  const [isNarrowMobile, setIsNarrowMobile] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 639px)').matches
+      : false
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 639px)');
+    const onChange = () => setIsNarrowMobile(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  const trackColWidth = isNarrowMobile ? 168 : TRACK_COL_WIDTH;
   const [selectedClipRef, setSelectedClipRef] = useState<{
     trackId: 'vocal' | 'texture';
     clipId: string;
@@ -797,7 +811,7 @@ export default function TimelineEditor({
     project.audio_assets.raw_input_ref;
 
   return (
-    <div className="flex flex-1 flex-col overflow-hidden rounded-lg border border-white/10 bg-[#16191f]">
+    <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-white/10 bg-[#16191f]">
       <label htmlFor="timeline-texture-upload" className="sr-only">
         Tải lên mẫu âm thanh Texture
       </label>
@@ -812,12 +826,12 @@ export default function TimelineEditor({
       />
 
       {/* DAW Arrangement Header Toolbar */}
-      <div className="flex items-center justify-between gap-2 overflow-x-auto border-b border-white/10 bg-[#1b1e25] px-2.5 py-1">
-        <div className="flex shrink-0 items-center gap-2 text-xs">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-white/10 bg-[#1b1e25] px-2.5 py-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs sm:gap-2">
           <span className="font-display text-[11px] font-bold uppercase tracking-wider text-slate-200">
             Arrangement ({totalBars}b)
           </span>
-          <span className="text-slate-600">|</span>
+          <span className="hidden text-slate-600 sm:inline">|</span>
 
           <div className="flex items-center gap-1 text-[11px] text-slate-300">
             <span className="text-slate-400">Loop:</span>
@@ -923,7 +937,7 @@ export default function TimelineEditor({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {chordsDirty && (
             <div className="flex items-center gap-1.5">
               <span className="flex items-center gap-1 text-[10px] text-amber-300">
@@ -1288,13 +1302,13 @@ export default function TimelineEditor({
       )}
 
       {/* Scrollable Multi-Track DAW Grid */}
-      <div className="flex-1 overflow-auto bg-[#111317]">
-        <div className="relative" style={{ minWidth: `${TRACK_COL_WIDTH + laneWidthPx + 24}px` }}>
+      <div className="min-w-0 flex-1 overflow-auto bg-[#111317]">
+        <div className="relative" style={{ minWidth: `${trackColWidth + laneWidthPx + 24}px` }}>
           {/* Bar Ruler */}
           <div className="sticky top-0 z-20 flex border-b border-white/10 bg-[#171a20]">
             <div
-              className="sticky left-0 z-30 flex shrink-0 items-center justify-between border-r border-white/10 bg-[#171a20] px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400"
-              style={{ width: `${TRACK_COL_WIDTH}px` }}
+              className="sticky left-0 z-30 flex shrink-0 items-center justify-between border-r border-white/10 bg-[#171a20] px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 sm:px-3"
+              style={{ width: `${trackColWidth}px` }}
             >
               <span>Timebase</span>
               <span className="font-mono tabular-nums text-amber-300">
@@ -1345,8 +1359,8 @@ export default function TimelineEditor({
           {/* Row 1: Sections */}
           <div className="flex border-b border-white/[0.06] bg-[#15181e]">
             <div
-              className="sticky left-0 z-10 flex shrink-0 items-center justify-between border-r border-white/10 bg-[#191c23] px-3 py-1"
-              style={{ width: `${TRACK_COL_WIDTH}px` }}
+              className="sticky left-0 z-10 flex shrink-0 items-center justify-between border-r border-white/10 bg-[#191c23] px-2.5 py-1 sm:px-3"
+              style={{ width: `${trackColWidth}px` }}
             >
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 Sections
@@ -1392,8 +1406,8 @@ export default function TimelineEditor({
           {/* Row 2: Chord Track */}
           <div className="flex border-b border-white/10 bg-[#13151a]">
             <div
-              className="sticky left-0 z-10 flex shrink-0 items-center justify-between border-r border-white/10 bg-[#171a20] px-3 py-1"
-              style={{ width: `${TRACK_COL_WIDTH}px` }}
+              className="sticky left-0 z-10 flex shrink-0 items-center justify-between border-r border-white/10 bg-[#171a20] px-2.5 py-1 sm:px-3"
+              style={{ width: `${trackColWidth}px` }}
             >
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 Chord Track
@@ -1468,7 +1482,7 @@ export default function TimelineEditor({
           <div className="relative divide-y divide-white/[0.08]">
             <div
               className="pointer-events-none absolute top-0 bottom-0 z-10 w-[2px] bg-emerald-400 shadow-[0_0_8px_rgba(74,222,128,0.85)]"
-              style={{ left: `${TRACK_COL_WIDTH + playheadLeftPx}px` }}
+              style={{ left: `${trackColWidth + playheadLeftPx}px` }}
             >
               <span className="absolute top-0 -left-[5px] h-0 w-0 border-x-[6px] border-t-[7px] border-x-transparent border-t-emerald-400" />
             </div>
@@ -1481,6 +1495,7 @@ export default function TimelineEditor({
                 beatsPerBar={beatsPerBar}
                 pxPerBar={pxPerBar}
                 laneWidthPx={laneWidthPx}
+                trackColWidth={trackColWidth}
                 compact={compactLanes}
                 onUpdateSectionEnergy={(idx, nextEnergy, commit) => {
                   if (commit) {
@@ -1539,7 +1554,7 @@ export default function TimelineEditor({
                     className={`sticky left-0 z-20 relative flex shrink-0 cursor-pointer flex-col justify-between border-r border-white/10 pl-3.5 pr-2 transition ${
                       compactLanes ? 'min-h-[64px] py-1.5' : 'min-h-[84px] py-2'
                     } ${isSelectedRow ? 'bg-[#232732]' : 'bg-[#191c23] hover:bg-[#1f232c]'}`}
-                    style={{ width: `${TRACK_COL_WIDTH}px` }}
+                    style={{ width: `${trackColWidth}px` }}
                   >
                     <span className={`absolute top-1 bottom-1 left-1 w-1 rounded-sm ${style.accentBar}`} />
 
@@ -2032,6 +2047,7 @@ function AutomationEnvelopeLane({
   beatsPerBar,
   pxPerBar,
   laneWidthPx,
+  trackColWidth,
   compact,
   onUpdateSectionEnergy,
   onUpdateTrackAutomation,
@@ -2042,6 +2058,7 @@ function AutomationEnvelopeLane({
   beatsPerBar: number;
   pxPerBar: number;
   laneWidthPx: number;
+  trackColWidth: number;
   compact: boolean;
   onUpdateSectionEnergy: (sectionIdx: number, nextEnergy: number, commit: boolean) => void;
   onUpdateTrackAutomation: (param: TrackAutomationParam, points: AutomationPoint[]) => void;
@@ -2133,7 +2150,7 @@ function AutomationEnvelopeLane({
         className={`sticky left-0 z-10 relative flex shrink-0 flex-col justify-between border-r border-white/10 bg-[#1a202c] pl-3.5 pr-2 ${
           compact ? 'py-1.5' : 'py-2'
         }`}
-        style={{ width: `${TRACK_COL_WIDTH}px` }}
+        style={{ width: `${trackColWidth}px` }}
       >
         <span className="absolute top-1 bottom-1 left-1 w-1 rounded-sm bg-[#6b8fd4]" />
         <div className="flex items-center justify-between gap-2">

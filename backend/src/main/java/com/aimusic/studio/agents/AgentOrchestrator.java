@@ -154,6 +154,7 @@ public class AgentOrchestrator {
     private final ObjectMapper objectMapper;
     private final double defaultTimeoutSeconds;
     private final int maxQaIterations;
+    private final VocalSynthesisService vocalSynthesisService;
 
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2, r -> {
@@ -171,7 +172,8 @@ public class AgentOrchestrator {
             QaReviewerAgent qa,
             ProjectStateStore store,
             ObjectMapper objectMapper,
-            AppProperties properties
+            AppProperties properties,
+            @Autowired(required = false) VocalSynthesisService vocalSynthesisService
     ) {
         this.composer = composer;
         this.arranger = arranger;
@@ -181,6 +183,7 @@ public class AgentOrchestrator {
         this.objectMapper = objectMapper;
         this.defaultTimeoutSeconds = properties.getJobTimeoutSeconds();
         this.maxQaIterations = Math.max(1, properties.getMaxQaIterations());
+        this.vocalSynthesisService = vocalSynthesisService;
     }
 
     public AgentOrchestrator(
@@ -201,6 +204,7 @@ public class AgentOrchestrator {
         this.objectMapper = objectMapper;
         this.defaultTimeoutSeconds = defaultTimeoutSeconds;
         this.maxQaIterations = Math.max(1, maxQaIterations);
+        this.vocalSynthesisService = null;
     }
 
     // --- Async HTTP Job Launchers ---
@@ -381,13 +385,15 @@ public class AgentOrchestrator {
             if ("preserve".equalsIgnoreCase(state.getConfig().getMelodyMode())) {
                 state.getConfig().setMelodyMode("enhance");
             }
-            if (state.getConfig().getEnableLeadKaraoke() == null) {
+            if (state.getConfig().getEnableLeadKaraoke() == null
+                    && !Boolean.TRUE.equals(state.getConfig().getEnableAiVocals())) {
                 state.getConfig().setEnableLeadKaraoke(false);
             }
             if (state.getConfig().getIncludeLead() == null) {
                 state.getConfig().setIncludeLead(true);
             }
-            if (state.getTracks() != null && state.getTracks().get("vocal") != null) {
+            if (state.getTracks() != null && state.getTracks().get("vocal") != null
+                    && !Boolean.TRUE.equals(state.getConfig().getEnableAiVocals())) {
                 TrackState vocalTrack = state.getTracks().get("vocal");
                 String rawRef = state.getAudioAssets() != null ? state.getAudioAssets().getRawInputRef() : null;
                 if ((rawRef == null || rawRef.isBlank()) && (vocalTrack.getClips() == null || vocalTrack.getClips().isEmpty())) {
@@ -441,9 +447,10 @@ public class AgentOrchestrator {
                 boolean isFullSong = "full_song".equalsIgnoreCase(cfg.getOutputMode());
                 boolean leadKaraokeEnabled = Boolean.TRUE.equals(cfg.getEnableLeadKaraoke());
                 boolean leadKaraokeDisabled = Boolean.FALSE.equals(cfg.getEnableLeadKaraoke());
+                boolean aiVocalsEnabled = Boolean.TRUE.equals(cfg.getEnableAiVocals());
                 boolean includeLyrics = cfg.getIncludeLyrics() != null
-                        ? (cfg.getIncludeLyrics() && (isFullSong || leadKaraokeEnabled))
-                        : ((isFullSong && !leadKaraokeDisabled) || leadKaraokeEnabled);
+                        ? (cfg.getIncludeLyrics() && (isFullSong || leadKaraokeEnabled || aiVocalsEnabled))
+                        : ((isFullSong && (!leadKaraokeDisabled || aiVocalsEnabled)) || leadKaraokeEnabled || aiVocalsEnabled);
                 if (iteration == 1 && includeLyrics) {
                     emit(callback, "agent_step", mapOf(
                             "job_id", jid,
@@ -457,6 +464,38 @@ public class AgentOrchestrator {
                     ProjectLyrics lyrics = coachLyricist.suggestLyrics(state, lang, state.getConfig().getMood(), null);
                     checkGuards(jid, cancelToken, timeoutFlag);
                     state.setLyrics(lyrics);
+                }
+
+                TrackState existingVocal = state.getTracks() != null ? state.getTracks().get("vocal") : null;
+                boolean hasUserVocalClips = existingVocal != null && existingVocal.getClips() != null && !existingVocal.getClips().isEmpty();
+                String existingRawRef = state.getAudioAssets() != null ? state.getAudioAssets().getRawInputRef() : null;
+                boolean hasUserRawVocal = existingRawRef != null && !existingRawRef.isBlank();
+                boolean explicitDisableAiVocal = Boolean.FALSE.equals(cfg.getEnableAiVocals());
+                boolean wantsAiVocals = vocalSynthesisService != null && iteration == 1
+                        && (Boolean.TRUE.equals(cfg.getEnableAiVocals())
+                            || (isFullSong && includeLyrics && !"beat_prompt".equalsIgnoreCase(cfg.getGenerationMode())
+                                && !hasUserVocalClips && !hasUserRawVocal && !explicitDisableAiVocal));
+                if (wantsAiVocals) {
+                    emit(callback, "agent_step", mapOf(
+                            "job_id", jid,
+                            "agent", "vocal_synth",
+                            "step", "synthesize_vocals",
+                            "iteration", iteration,
+                            "message", "Synthesizing AI vocal track with Google Gemini",
+                            "progress", 72
+                    ));
+                    VocalSynthesisService.SynthesisOutcome synthOut = vocalSynthesisService.populateFullSongVocals(state);
+                    checkGuards(jid, cancelToken, timeoutFlag);
+                    if (synthOut.usedGeminiAudio()) {
+                        emit(callback, "agent_step", mapOf(
+                                "job_id", jid,
+                                "agent", "vocal_synth",
+                                "step", "vocal_ready",
+                                "iteration", iteration,
+                                "message", synthOut.note(),
+                                "progress", 78
+                        ));
+                    }
                 }
 
                 emit(callback, "agent_step", mapOf(

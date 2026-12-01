@@ -5,6 +5,7 @@ import type { ProjectState } from '@/types/project';
 interface StudioPublishModalProps {
   open: boolean;
   project: ProjectState;
+  isOwner?: boolean;
   authenticated: boolean;
   displayName: string;
   publishArtist: string;
@@ -22,6 +23,7 @@ interface StudioPublishModalProps {
 export default function StudioPublishModal({
   open,
   project,
+  isOwner = true,
   authenticated,
   displayName,
   publishArtist,
@@ -152,7 +154,7 @@ export default function StudioPublishModal({
             </button>
 
             <div className="flex items-center gap-2">
-              {project.visibility === 'public' && project.share_slug && (
+              {isOwner && project.visibility === 'public' && project.share_slug && (
                 <button
                   type="button"
                   disabled={publishBusy}

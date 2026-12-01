@@ -1,4 +1,7 @@
 import type { CoachAssistantMode, CoachMessage, ProjectState } from '@/types/project';
+import { isTrivialUntitledDraft, selectLatestRestorableDraft } from './draftHelpers';
+
+export { isTrivialUntitledDraft, selectLatestRestorableDraft };
 
 const DB_NAME = 'ai_music_studio_db';
 const DB_VERSION = 2;
@@ -200,9 +203,7 @@ export async function listDrafts(): Promise<StoredDraft[]> {
  */
 export async function getLatestRestorableDraft(): Promise<StoredDraft | null> {
   const drafts = await listDrafts();
-  if (drafts.length === 0) return null;
-  const dirtyDraft = drafts.find((d) => d.dirty);
-  return dirtyDraft ?? drafts[0];
+  return selectLatestRestorableDraft(drafts);
 }
 
 export async function deleteDraft(projectId: string): Promise<void> {
@@ -330,6 +331,39 @@ export async function getAudioBlob(
   });
   db.close();
   return result?.blob ?? null;
+}
+
+export async function cloneProjectAudioBlobs(
+  fromProjectId: string,
+  toProjectId: string
+): Promise<void> {
+  if (!isBrowser() || !fromProjectId || !toProjectId || fromProjectId === toProjectId) return;
+  const db = await openDatabase();
+  const records = await new Promise<StoredAudioBlob[]>((resolve, reject) => {
+    const tx = db.transaction(AUDIO_STORE, 'readonly');
+    const idx = tx.objectStore(AUDIO_STORE).index('project_id');
+    const req = idx.getAll(IDBKeyRange.only(fromProjectId));
+    req.onsuccess = () => resolve((req.result as StoredAudioBlob[]) ?? []);
+    req.onerror = () => reject(req.error);
+  });
+  if (records.length > 0) {
+    const now = new Date().toISOString();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(AUDIO_STORE, 'readwrite');
+      const store = tx.objectStore(AUDIO_STORE);
+      for (const rec of records) {
+        store.put({
+          ...rec,
+          key: `${toProjectId}:${rec.slot}`,
+          project_id: toProjectId,
+          updated_at: now,
+        });
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+  db.close();
 }
 
 export async function getStorageUsageBytes(): Promise<{ draftsCount: number; totalBytes: number }> {

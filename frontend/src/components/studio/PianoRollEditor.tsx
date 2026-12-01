@@ -428,10 +428,10 @@ export default function PianoRollEditor({
   };
 
   return (
-    <div className="flex h-full flex-col gap-1.5">
+    <div className="flex h-full min-w-0 flex-col gap-1.5">
       {/* Piano Roll Single-Row Hardware Toolbar */}
-      <div className="flex items-center justify-between gap-2 overflow-x-auto pb-0.5">
-        <div className="flex shrink-0 items-center gap-1">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 pb-0.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
           {(['drums', 'bass', 'harmony', 'lead'] as const).map((tid) => (
             <button
               key={tid}
@@ -503,7 +503,7 @@ export default function PianoRollEditor({
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
           {/* Horizontal Zoom Controls */}
           <div className="flex items-center gap-1 rounded border border-white/10 bg-[#121419] px-1.5 py-0.5">
             <button

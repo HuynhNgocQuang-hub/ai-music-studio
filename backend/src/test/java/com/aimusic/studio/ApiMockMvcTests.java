@@ -783,8 +783,8 @@ class ApiMockMvcTests {
         mockMvc.perform(multipart("/api/audio/soundfont").file(badSf2))
                 .andExpect(status().isBadRequest());
 
-        // 6. Oversized chat audio (> 10 MB) returns 413 Payload Too Large
-        byte[] oversized = new byte[10 * 1024 * 1024 + 64];
+        // 6. Oversized chat audio (> 20 MB) returns 413 Payload Too Large
+        byte[] oversized = new byte[20 * 1024 * 1024 + 64];
         MockMultipartFile bigFile = new MockMultipartFile("file", "huge.wav", "audio/wav", oversized);
         mockMvc.perform(multipart("/api/coach/chat/audio")
                         .file(bigFile)

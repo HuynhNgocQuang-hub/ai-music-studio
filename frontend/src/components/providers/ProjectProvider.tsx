@@ -1,15 +1,18 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   AUTO_SAVE_INTERVAL_MS,
   clearAllDrafts,
+  cloneProjectAudioBlobs,
   deleteDraft,
   getDraft,
   getLatestRestorableDraft,
+  isTrivialUntitledDraft,
   markDraftSaved,
   saveDraft,
   type StoredDraft,
 } from '@/lib/storage/indexeddb';
-import { checkHealth, clearBackendCache, syncProject, testLlmConnection } from '@/lib/api/client';
+import { ApiError, checkHealth, clearBackendCache, syncProject, testLlmConnection } from '@/lib/api/client';
 import {
   DAW_TEMPLATES,
   buildProjectFromTemplate,
@@ -17,6 +20,8 @@ import {
   getBeatsPerBar,
   type DrumGrooveStyle,
 } from '@/lib/music/presets';
+import { buildAutoClonedProject, isForeignReadOnlyProject } from '@/lib/music/projectOwnership';
+import { useAuth } from '@/components/providers/AuthProvider';
 import {
   createDefaultProjectState,
   type AutomationPoint,
@@ -38,7 +43,11 @@ interface ProjectContextValue {
   updateProject: (updater: (prev: ProjectState) => ProjectState) => ProjectState;
   loadProjectIntoSession: (state: ProjectState, options?: { dirty?: boolean }) => void;
   resetProject: () => ProjectState;
-  saveNow: (syncToBackend?: boolean, overrideState?: ProjectState) => Promise<void>;
+  saveNow: (
+    syncToBackend?: boolean,
+    overrideState?: ProjectState,
+    collabCodeOverride?: string | null
+  ) => Promise<ProjectState>;
   autoSaveStatus: AutoSaveStatus;
   syncError: string | null;
   lastSavedAt: string | null;
@@ -46,6 +55,7 @@ interface ProjectContextValue {
   dismissRestorePrompt: () => void;
   acceptRestoreDraft: (draft: StoredDraft) => void;
   discardDraftById: (projectId: string) => Promise<void>;
+  clearLocalDrafts: () => Promise<void>;
   copilotOpen: boolean;
   setCopilotOpen: React.Dispatch<React.SetStateAction<boolean>>;
   latestFitCheck: OverdubFitCheckResponse | null;
@@ -64,6 +74,10 @@ interface ProjectContextValue {
 const ProjectContext = createContext<ProjectContextValue | null>(null);
 
 export function ProjectProvider({ children }: { children: React.ReactNode }) {
+  const { authenticated, user } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
+
   const [project, setProjectState] = useState<ProjectState>(() => createDefaultProjectState());
   const [autoSaveStatus, setAutoSaveStatus] = useState<AutoSaveStatus>('idle');
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -81,6 +95,13 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
   const saveSeqRef = useRef(0);
   const latestProjectRef = useRef(project);
   latestProjectRef.current = project;
+  const restorableDraftRef = useRef<StoredDraft | null>(null);
+  restorableDraftRef.current = restorableDraft;
+  const syncPromiseRef = useRef<Promise<ProjectState> | null>(null);
+  const locationRef = useRef(location);
+  locationRef.current = location;
+  const authRef = useRef({ authenticated, userId: user.user_id });
+  authRef.current = { authenticated, userId: user.user_id };
 
   // Check IndexedDB on mount for an unsaved draft to prompt restore (skip empty untitled stubs)
   useEffect(() => {
@@ -88,13 +109,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
     void (async () => {
       try {
         const draft = await getLatestRestorableDraft();
-        const isTrivialUntitled =
-          draft &&
-          (draft.state.title === 'Untitled Session' || draft.state.title === 'Untitled Project') &&
-          !draft.state.audio_assets?.raw_input_ref &&
-          (draft.state.tracks?.drums?.notes?.length ?? 0) === 0 &&
-          (draft.state.tracks?.harmony?.notes?.length ?? 0) === 0;
-        if (active && draft && draft.dirty && !isTrivialUntitled) {
+        if (active && draft && draft.dirty && !isTrivialUntitledDraft(draft)) {
           setRestorableDraft(draft);
         }
       } catch {
@@ -106,51 +121,114 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const persistDraft = useCallback(async (state: ProjectState, syncBackend = false) => {
-    const seq = ++saveSeqRef.current;
-    setAutoSaveStatus('saving');
-    try {
-      const saved = await saveDraft(state, { dirty: true });
-      if (saved && seq === saveSeqRef.current) {
-        setLastSavedAt(saved.updated_at);
-      }
-      if (syncBackend) {
-        try {
-          await syncProject(state.project_id, state);
-          if (seq !== saveSeqRef.current) return;
-          await markDraftSaved(state.project_id);
-          setRestorableDraft((curr) =>
-            curr && (curr.project_id === state.project_id || curr.state.title === 'Untitled Session')
-              ? null
-              : curr
-          );
-          setSyncError(null);
-        } catch (err) {
-          if (seq !== saveSeqRef.current) return;
-          const msg = err instanceof Error ? err.message : 'Lỗi đồng bộ state lên Redis.';
-          setSyncError(msg);
-          setAutoSaveStatus('error');
-          return;
+  const persistDraft = useCallback(
+    async (
+      state: ProjectState,
+      syncBackend = false,
+      collabCodeOverride?: string | null
+    ): Promise<ProjectState> => {
+      const seq = ++saveSeqRef.current;
+      setAutoSaveStatus('saving');
+
+      const performAutoCloneAndSync = async (sourceState: ProjectState, ownerId: string): Promise<ProjectState> => {
+        const oldId = sourceState.project_id;
+        const cloned = buildAutoClonedProject(sourceState, ownerId);
+        const synced = await syncProject(cloned.project_id, cloned);
+        await cloneProjectAudioBlobs(oldId, synced.project_id).catch(() => {});
+        await deleteDraft(oldId).catch(() => {});
+        const savedClean = await saveDraft({ ...synced, source: 'saved' }, { dirty: false });
+        if (savedClean) {
+          setLastSavedAt(savedClean.updated_at);
         }
-      } else if (seq === saveSeqRef.current) {
-        setSyncError(null);
-      }
-      if (seq === saveSeqRef.current) {
+        latestProjectRef.current = synced;
+        setProjectState(synced);
         isDirtyRef.current = false;
         setAutoSaveStatus('saved');
+        setSyncError(null);
+        setRestorableDraft(null);
+
+        const curPath = locationRef.current.pathname;
+        if (curPath.startsWith('/studio/')) {
+          const curRouteId = decodeURIComponent(curPath.slice('/studio/'.length).split('/')[0] || '');
+          if (curRouteId === oldId) {
+            navigate(`/studio/${encodeURIComponent(synced.project_id)}`, { replace: true });
+          }
+        }
+        return synced;
+      };
+
+      try {
+        const saved = await saveDraft(state, { dirty: true });
+        if (saved && seq === saveSeqRef.current) {
+          setLastSavedAt(saved.updated_at);
+        }
+
+        if (syncBackend) {
+          const { authenticated: isAuth, userId } = authRef.current;
+          const currentUserId = isAuth ? userId : 'guest';
+          const effectiveCollabCode =
+            collabCodeOverride !== undefined
+              ? collabCodeOverride
+              : new URLSearchParams(locationRef.current.search).get('collab');
+
+          try {
+            if (isForeignReadOnlyProject(state, currentUserId, effectiveCollabCode)) {
+              return await performAutoCloneAndSync(state, currentUserId);
+            }
+
+            let synced: ProjectState;
+            try {
+              synced = await syncProject(state.project_id, state, effectiveCollabCode);
+            } catch (err) {
+              if (err instanceof ApiError && err.status === 403) {
+                return await performAutoCloneAndSync(state, currentUserId);
+              }
+              throw err;
+            }
+
+            const cleanEntry = await saveDraft({ ...synced, source: 'saved' }, { dirty: false });
+            if (cleanEntry && latestProjectRef.current.project_id === synced.project_id) {
+              setLastSavedAt(cleanEntry.updated_at);
+            }
+            if (seq === saveSeqRef.current) {
+              latestProjectRef.current = synced;
+              setProjectState(synced);
+              isDirtyRef.current = false;
+              setAutoSaveStatus('saved');
+            }
+            setSyncError(null);
+            setRestorableDraft(null);
+            return synced;
+          } catch (err) {
+            if (seq === saveSeqRef.current || latestProjectRef.current.project_id === state.project_id) {
+              const msg = err instanceof Error ? err.message : 'Lỗi đồng bộ state lên Redis.';
+              setSyncError(msg);
+              setAutoSaveStatus('error');
+            }
+            throw err;
+          }
+        } else if (seq === saveSeqRef.current) {
+          setSyncError(null);
+          isDirtyRef.current = false;
+          setAutoSaveStatus('saved');
+        }
+        return state;
+      } catch (err) {
+        if (!syncBackend && seq === saveSeqRef.current) {
+          setSyncError(err instanceof Error ? err.message : 'Lỗi lưu bản nháp IndexedDB.');
+          setAutoSaveStatus('error');
+        }
+        throw err;
       }
-    } catch (err) {
-      if (seq !== saveSeqRef.current) return;
-      setSyncError(err instanceof Error ? err.message : 'Lỗi lưu bản nháp IndexedDB.');
-      setAutoSaveStatus('error');
-    }
-  }, []);
+    },
+    [navigate]
+  );
 
   // Periodic background auto-save every 7 seconds (within 5-10s spec)
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (isDirtyRef.current) {
-        void persistDraft(latestProjectRef.current, false);
+        void persistDraft(latestProjectRef.current, false).catch(() => {});
       }
     }, AUTO_SAVE_INTERVAL_MS);
     return () => clearInterval(timer);
@@ -200,11 +278,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
       latestProjectRef.current = normalized;
       setProjectState(normalized);
       if (!options.dirty) {
-        setRestorableDraft((curr) =>
-          curr && (curr.project_id === normalized.project_id || curr.state.title === 'Untitled Session')
-            ? null
-            : curr
-        );
+        setRestorableDraft(null);
       }
       void saveDraft(normalized, { dirty: options.dirty ?? false }).then((d) => {
         if (d) setLastSavedAt(d.updated_at);
@@ -226,38 +300,62 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const saveNow = useCallback(
-    async (syncToBackend = true, overrideState?: ProjectState) => {
-      const stateToSave = overrideState ?? latestProjectRef.current;
+    async (
+      syncToBackend = true,
+      overrideState?: ProjectState,
+      collabCodeOverride?: string | null
+    ): Promise<ProjectState> => {
       if (overrideState) {
         latestProjectRef.current = overrideState;
       }
-      await persistDraft(stateToSave, syncToBackend);
+      if (!syncToBackend) {
+        return persistDraft(latestProjectRef.current, false, collabCodeOverride);
+      }
+      if (syncPromiseRef.current) {
+        const prevResult = await syncPromiseRef.current.catch(() => null);
+        if (!overrideState && !isDirtyRef.current && prevResult) {
+          return prevResult;
+        }
+      }
+      const p = persistDraft(latestProjectRef.current, true, collabCodeOverride);
+      syncPromiseRef.current = p;
+      try {
+        return await p;
+      } finally {
+        if (syncPromiseRef.current === p) {
+          syncPromiseRef.current = null;
+        }
+      }
     },
     [persistDraft]
   );
 
   const dismissRestorePrompt = useCallback(() => {
-    setRestorableDraft((curr) => {
-      if (curr) {
-        void markDraftSaved(curr.project_id).catch(() => {});
-      }
-      return null;
-    });
+    const curr = restorableDraftRef.current;
+    setRestorableDraft(null);
+    if (curr) {
+      void markDraftSaved(curr.project_id).catch(() => {});
+    }
   }, []);
 
   const acceptRestoreDraft = useCallback((draft: StoredDraft) => {
-    isDirtyRef.current = false;
+    isDirtyRef.current = Boolean(draft.dirty);
     latestProjectRef.current = draft.state;
     setProjectState(draft.state);
     setLastSavedAt(draft.updated_at);
     setSyncError(null);
-    setAutoSaveStatus('saved');
+    setAutoSaveStatus(draft.dirty ? 'idle' : 'saved');
     setRestorableDraft(null);
   }, []);
 
   const discardDraftById = useCallback(async (projectId: string) => {
     await deleteDraft(projectId);
     setRestorableDraft((curr) => (curr?.project_id === projectId ? null : curr));
+  }, []);
+
+  const clearLocalDrafts = useCallback(async () => {
+    await clearAllDrafts();
+    setRestorableDraft(null);
   }, []);
 
   const registerCoachExecutor = useCallback((executor: CoachActionExecutor | null) => {
@@ -278,7 +376,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
           DAW_TEMPLATES.find((t) => t.genre.toLowerCase() === requestedGenre) ||
           DAW_TEMPLATES[0];
         const next = buildProjectFromTemplate(tpl);
-        loadProjectIntoSession(next, { dirty: true });
+        loadProjectIntoSession(next, { dirty: false });
         navigate(`/studio/${encodeURIComponent(next.project_id)}`);
         return { notice: `Đã khởi tạo "${tpl.name}" và mở Studio DAW.` };
       }
@@ -295,7 +393,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
       if (act.action === 'clear_cache') {
         const scope = String(payload.scope || 'backend').toLowerCase();
         if (scope === 'local') {
-          await clearAllDrafts().catch(() => { });
+          await clearLocalDrafts().catch(() => { });
           return { notice: 'Đã dọn bộ nhớ nháp cục bộ (IndexedDB).' };
         }
         const cleared = await clearBackendCache().catch(() => null);
@@ -515,7 +613,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
       await saveNow(true, next).catch(() => { });
       return { notice: `Đã cập nhật: ${act.label}`, snapshot: prevSnapshot };
     },
-    [loadProjectIntoSession, saveNow, updateProject]
+    [clearLocalDrafts, loadProjectIntoSession, saveNow, updateProject]
   );
 
   // Helper to hydrate if navigating directly to /studio/[id]
@@ -550,6 +648,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
         dismissRestorePrompt,
         acceptRestoreDraft,
         discardDraftById,
+        clearLocalDrafts,
         copilotOpen,
         setCopilotOpen,
         latestFitCheck,

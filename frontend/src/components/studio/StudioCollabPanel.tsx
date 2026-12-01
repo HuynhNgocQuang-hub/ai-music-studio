@@ -25,6 +25,8 @@ interface StudioCollabPanelProps {
   wsConnected: boolean;
   roomCode: string | null;
   isRoomOwner: boolean;
+  canCreateInvite?: boolean;
+  canMutateExisting?: boolean;
   peers: CollabPeerPresence[];
   trackLocks: Record<string, CollabTrackLock>;
   chatMessages: CollabChatMessage[];
@@ -59,6 +61,8 @@ export default function StudioCollabPanel({
   wsConnected,
   roomCode,
   isRoomOwner,
+  canCreateInvite,
+  canMutateExisting = true,
   peers,
   trackLocks,
   chatMessages,
@@ -100,7 +104,7 @@ export default function StudioCollabPanel({
   return (
     <aside
       aria-label="Phòng cộng tác Realtime & Lịch sử Phiên bản"
-      className="flex w-80 shrink-0 flex-col overflow-hidden rounded-lg border border-sky-400/25 bg-[#151922] shadow-2xl"
+      className="flex w-80 max-w-full shrink-0 flex-col overflow-hidden rounded-lg border border-sky-400/25 bg-[#151922] shadow-2xl"
     >
       <div className="flex items-center justify-between border-b border-white/10 bg-[#1b202b] px-3 py-2">
         <div className="flex items-center gap-2">
@@ -182,6 +186,8 @@ export default function StudioCollabPanel({
             roomCode={roomCode}
             inviteUrl={inviteUrl}
             isRoomOwner={isRoomOwner}
+            canCreateInvite={canCreateInvite ?? isRoomOwner}
+            canMutateExisting={canMutateExisting}
             peers={peers}
             barComments={barComments}
             onEnableInvite={onEnableInvite}
@@ -212,6 +218,7 @@ export default function StudioCollabPanel({
             versions={versions}
             versionsBusy={versionsBusy}
             isRoomOwner={isRoomOwner}
+            canRestoreCheckpoint={canMutateExisting}
             onSaveCheckpoint={onSaveCheckpoint}
             onRestoreCheckpoint={onRestoreCheckpoint}
             onDeleteCheckpoint={onDeleteCheckpoint}

@@ -1665,6 +1665,37 @@ export class MultiTrackAudioEngine {
     }
   }
 
+  public getEstimatedOutputLatencyMs(): number {
+    if (!this.ctx) return 0;
+    const anyCtx = this.ctx as AudioContext & { outputLatency?: number; baseLatency?: number };
+    const totalSec = (Number(anyCtx.outputLatency) || 0) + (Number(anyCtx.baseLatency) || 0);
+    const ms = Math.max(0, Math.min(500, totalSec * 1000));
+    return Math.round(ms * 10) / 10;
+  }
+
+  public async playCountIn(
+    bpm: number,
+    beatsPerBar = 4,
+    bars = 1,
+    onTick?: (remainingBeats: number) => void,
+    shouldCancel?: () => boolean
+  ): Promise<boolean> {
+    const safeBars = Math.max(0, Math.min(4, Math.floor(bars)));
+    const safeBpb = Math.max(1, Math.min(12, Math.floor(beatsPerBar)));
+    const totalBeats = safeBars * safeBpb;
+    if (totalBeats <= 0) return true;
+    const intervalMs = (60 / Math.max(40, Math.min(220, bpm || 100))) * 1000;
+    for (let i = 0; i < totalBeats; i++) {
+      if (shouldCancel?.()) return false;
+      this.playClick(i % safeBpb === 0);
+      onTick?.(totalBeats - i);
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, intervalMs);
+      });
+    }
+    return !(shouldCancel?.());
+  }
+
   public dispose(): void {
     this.stop();
     this.stopMetronome();

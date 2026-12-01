@@ -550,8 +550,8 @@ export default function AiCoachChatDrawer() {
   return (
     <aside
       aria-label="AI Music Copilot Drawer"
-      className={`flex shrink-0 flex-col border-l border-white/10 bg-[#16191f] shadow-2xl shadow-black/50 transition-all ${
-        wideMode ? 'w-96 xl:w-[28rem]' : 'w-80 xl:w-88'
+      className={`fixed inset-y-0 right-0 z-50 flex w-full max-w-full shrink-0 flex-col border-l border-white/10 bg-[#16191f] shadow-2xl shadow-black/50 transition-all sm:static sm:z-auto ${
+        wideMode ? 'sm:w-96 xl:w-[28rem]' : 'sm:w-80 xl:w-88'
       }`}
     >
       <input

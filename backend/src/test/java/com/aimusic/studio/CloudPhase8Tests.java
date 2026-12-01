@@ -275,12 +275,16 @@ class CloudPhase8Tests {
 
         mockMvc.perform(get("/api/share"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.total", greaterThan(0)));
+                .andExpect(jsonPath("$.total", greaterThan(0)))
+                .andExpect(jsonPath("$.items[0].time_signature").value("4/4"))
+                .andExpect(jsonPath("$.items[0].duration_sec", greaterThan(0.0)));
 
         mockMvc.perform(get("/api/share/" + slug))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.title").value("Midnight Cloud Ballad"))
                 .andExpect(jsonPath("$.artist").value("Alice Live"))
+                .andExpect(jsonPath("$.time_signature").value("4/4"))
+                .andExpect(jsonPath("$.duration_sec", greaterThan(0.0)))
                 .andExpect(jsonPath("$.plays_count").value(1));
 
         MvcResult audioStream = mockMvc.perform(get("/api/share/" + slug + "/audio"))
@@ -328,5 +332,82 @@ class CloudPhase8Tests {
                 () -> quotaService.consumeGenerateQuota(qp, actorKey));
         quotaService.resetForActor(actorKey);
         assertNotNull(objectStorage.status().get("object_storage_backend"));
+    }
+
+    @Test
+    void shareDetailIncludesMetadataDurationForTimeSignaturesAndShortAnalysis() throws Exception {
+        String email = "dur_" + UUID.randomUUID().toString().substring(0, 8) + "@aimusic.local";
+        MvcResult regRes = mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "email", email,
+                                "password", "DurationPass123",
+                                "display_name", "Duration Tester"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        String token = objectMapper.readTree(regRes.getResponse().getContentAsString()).get("token").asText();
+
+        String pid = "proj_dur_" + UUID.randomUUID().toString().substring(0, 8);
+        ProjectState state = ProjectState.createDefault(pid, "Waltz Metadata Ballad");
+        state.getAnalysis().setBpm(90.0);
+        state.getAnalysis().setTimeSignature("3/4");
+        state.getAnalysis().setBars(12);
+        state.getAnalysis().setDurationSec(3.5);
+        state.getSongStructure().setTotalBars(12);
+        state.getTracks().get("harmony").setNotes(List.of(new MidiNote(60, 0.0, 1.0, 90, 1.0)));
+
+        mockMvc.perform(put("/api/projects/" + pid + "/sync")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(state)))
+                .andExpect(status().isOk());
+
+        MvcResult pubRes = mockMvc.perform(post("/api/projects/" + pid + "/publish")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("format", "wav", "artist", "Duration Tester"))))
+                .andExpect(status().isOk())
+                .andReturn();
+        String slug = objectMapper.readTree(pubRes.getResponse().getContentAsString()).get("share_slug").asText();
+
+        // 12 bars * 3 beats/bar * (60 / 90) = 24.0s (not 3.5s from short vocal analysis)
+        mockMvc.perform(get("/api/share/" + slug))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.time_signature").value("3/4"))
+                .andExpect(jsonPath("$.duration_sec").value(24.0));
+
+        // Also test 6/8 time signature on a published release
+        String pid68 = "proj_dur68_" + UUID.randomUUID().toString().substring(0, 8);
+        ProjectState state68 = ProjectState.createDefault(pid68, "SixEight Metadata Groove");
+        state68.getAnalysis().setBpm(120.0);
+        state68.getAnalysis().setTimeSignature("6/8");
+        state68.getAnalysis().setBars(8);
+        state68.getSongStructure().setTotalBars(8);
+        state68.getTracks().get("harmony").setNotes(List.of(new MidiNote(60, 0.0, 1.0, 90, 1.0)));
+        mockMvc.perform(put("/api/projects/" + pid68 + "/sync")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(state68)))
+                .andExpect(status().isOk());
+
+        MvcResult pubRes68 = mockMvc.perform(post("/api/projects/" + pid68 + "/publish")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("format", "wav", "artist", "Duration Tester"))))
+                .andExpect(status().isOk())
+                .andReturn();
+        String slug68 = objectMapper.readTree(pubRes68.getResponse().getContentAsString()).get("share_slug").asText();
+
+        // 8 bars * 6 beats/bar * (60 / 120) = 24.0s
+        mockMvc.perform(get("/api/share/" + slug68))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.time_signature").value("6/8"))
+                .andExpect(jsonPath("$.duration_sec").value(24.0));
+
+        mockMvc.perform(delete("/api/projects/" + pid).header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+        mockMvc.perform(delete("/api/projects/" + pid68).header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
     }
 }

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { usePlayback } from '@/components/providers/PlaybackProvider';
 import { TrackArtwork } from '@/components/shared/TrackArtwork';
+import { estimateReleaseDurationSec } from '@/lib/music/presets';
 
 function formatMmSs(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
@@ -42,7 +43,11 @@ export default function GlobalMiniPlayer() {
   if (!activeRelease) return null;
 
   const queueIdx = queue.findIndex((item) => item.share_slug === activeRelease.share_slug);
-  const maxDur = Math.max(0.1, durationSec || 1);
+  const effectiveDurationSec =
+    Number.isFinite(durationSec) && durationSec > 0
+      ? durationSec
+      : estimateReleaseDurationSec(activeRelease);
+  const maxDur = Math.max(0.1, effectiveDurationSec || 1);
 
   return (
     <aside
@@ -152,7 +157,7 @@ export default function GlobalMiniPlayer() {
               onChange={(e) => seekTo(Number(e.target.value))}
               className="h-1.5 min-h-[24px] flex-1 cursor-pointer accent-amber-400"
             />
-            <span className="w-8">{durationSec > 0 ? formatMmSs(durationSec) : '--:--'}</span>
+            <span className="w-8">{effectiveDurationSec > 0 ? formatMmSs(effectiveDurationSec) : '--:--'}</span>
           </div>
         </div>
 

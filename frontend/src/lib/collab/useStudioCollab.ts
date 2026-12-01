@@ -27,6 +27,7 @@ interface UseStudioCollabOptions {
   project: ProjectState;
   displayName: string;
   collabCodeFromUrl: string | null;
+  disableCollabFetch?: boolean;
   panelOpen: boolean;
   currentBar: number;
   activeTab: string;
@@ -38,6 +39,7 @@ export function useStudioCollab({
   project,
   displayName,
   collabCodeFromUrl,
+  disableCollabFetch = false,
   panelOpen,
   currentBar,
   activeTab,
@@ -64,6 +66,10 @@ export function useStudioCollab({
   const applyingRemoteRef = useRef(false);
   const onRemoteStateRef = useRef(onRemoteState);
   onRemoteStateRef.current = onRemoteState;
+  const projectIdRef = useRef(project.project_id);
+  projectIdRef.current = project.project_id;
+  const projectRef = useRef(project);
+  projectRef.current = project;
 
   useEffect(() => {
     if (collabCodeFromUrl) {
@@ -85,6 +91,16 @@ export function useStudioCollab({
   useEffect(() => {
     let active = true;
     setCollabError(null);
+    if (disableCollabFetch) {
+      setPeers([]);
+      setTrackLocks({});
+      setBarComments([]);
+      setVersions([]);
+      setRoomCode(null);
+      return () => {
+        active = false;
+      };
+    }
     void getCollabSession(project.project_id, collabCodeFromUrl)
       .then((res) => {
         if (!active) return;
@@ -117,9 +133,9 @@ export function useStudioCollab({
     return () => {
       active = false;
     };
-  }, [project.project_id, collabCodeFromUrl]);
+  }, [project.project_id, collabCodeFromUrl, disableCollabFetch]);
 
-  const shouldConnectWs = panelOpen || Boolean(collabCodeFromUrl) || Boolean(roomCode);
+  const shouldConnectWs = !disableCollabFetch && (panelOpen || Boolean(collabCodeFromUrl) || Boolean(roomCode));
 
   useEffect(() => {
     if (!shouldConnectWs || !project.project_id) {
@@ -324,36 +340,42 @@ export function useStudioCollab({
     }
   }, []);
 
-  const enableInvite = useCallback(async () => {
+  const enableInvite = useCallback(async (projectIdOverride?: string) => {
     setCollabError(null);
+    const targetPid = projectIdOverride || projectIdRef.current;
     try {
-      const res = await enableCollabSession(project.project_id);
+      const res = await enableCollabSession(targetPid);
       if (res.room_code) setRoomCode(res.room_code);
       setPeers(res.members || []);
       setTrackLocks(res.track_locks || {});
     } catch (err) {
       setCollabError(err instanceof ApiError ? err.detail : 'Không thể bật phòng cộng tác.');
     }
-  }, [project.project_id]);
+  }, []);
 
-  const closeInvite = useCallback(async () => {
+  const closeInvite = useCallback(async (projectIdOverride?: string) => {
     setCollabError(null);
+    const targetPid = projectIdOverride || projectIdRef.current;
     try {
-      await closeCollabSession(project.project_id);
+      await closeCollabSession(targetPid);
       setRoomCode(null);
       setPeers([]);
       setTrackLocks({});
     } catch (err) {
       setCollabError(err instanceof ApiError ? err.detail : 'Không thể đóng phòng cộng tác.');
     }
-  }, [project.project_id]);
+  }, []);
 
   const addBarComment = useCallback(
-    async (payload: { bar_number: number; track_id?: string; text: string }) => {
+    async (
+      payload: { bar_number: number; track_id?: string; text: string },
+      projectIdOverride?: string
+    ) => {
       setCollabError(null);
+      const targetPid = projectIdOverride || projectIdRef.current;
       try {
         const created = await addStudioBarComment(
-          project.project_id,
+          targetPid,
           { ...payload, author_name: displayName },
           roomCode || collabCodeFromUrl
         );
@@ -366,15 +388,16 @@ export function useStudioCollab({
         setCollabError(err instanceof ApiError ? err.detail : 'Không thể thêm ghi chú.');
       }
     },
-    [project.project_id, displayName, roomCode, collabCodeFromUrl]
+    [displayName, roomCode, collabCodeFromUrl]
   );
 
   const toggleResolved = useCallback(
-    async (commentId: string, nextResolved: boolean) => {
+    async (commentId: string, nextResolved: boolean, projectIdOverride?: string) => {
       setCollabError(null);
+      const targetPid = projectIdOverride || projectIdRef.current;
       try {
         const updated = await toggleStudioBarCommentResolved(
-          project.project_id,
+          targetPid,
           commentId,
           nextResolved,
           roomCode || collabCodeFromUrl
@@ -384,30 +407,33 @@ export function useStudioCollab({
         setCollabError(err instanceof ApiError ? err.detail : 'Không thể cập nhật trạng thái ghi chú.');
       }
     },
-    [project.project_id, roomCode, collabCodeFromUrl]
+    [roomCode, collabCodeFromUrl]
   );
 
   const deleteComment = useCallback(
-    async (commentId: string) => {
+    async (commentId: string, projectIdOverride?: string) => {
       setCollabError(null);
+      const targetPid = projectIdOverride || projectIdRef.current;
       try {
-        await deleteStudioBarComment(project.project_id, commentId, roomCode || collabCodeFromUrl);
+        await deleteStudioBarComment(targetPid, commentId, roomCode || collabCodeFromUrl);
         setBarComments((prev) => prev.filter((x) => x.id !== commentId));
       } catch (err) {
         setCollabError(err instanceof ApiError ? err.detail : 'Không có quyền xóa ghi chú này.');
       }
     },
-    [project.project_id, roomCode, collabCodeFromUrl]
+    [roomCode, collabCodeFromUrl]
   );
 
   const saveCheckpoint = useCallback(
-    async (label?: string, stateOverride?: ProjectState) => {
+    async (label?: string, stateOverride?: ProjectState, projectIdOverride?: string) => {
       setVersionsBusy(true);
       setCollabError(null);
+      const effectiveState = stateOverride || projectRef.current;
+      const targetPid = projectIdOverride || effectiveState.project_id || projectIdRef.current;
       try {
         const created = await createProjectVersion(
-          project.project_id,
-          { label, state: stateOverride || project },
+          targetPid,
+          { label, state: effectiveState },
           roomCode || collabCodeFromUrl
         );
         setVersions((prev) => [created, ...prev]);
@@ -420,7 +446,7 @@ export function useStudioCollab({
         setVersionsBusy(false);
       }
     },
-    [project, roomCode, collabCodeFromUrl]
+    [roomCode, collabCodeFromUrl]
   );
 
   const restoreCheckpoint = useCallback(

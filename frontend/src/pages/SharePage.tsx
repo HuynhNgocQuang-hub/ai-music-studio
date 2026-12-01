@@ -41,11 +41,15 @@ import {
   toggleShareLike,
   unpublishProject,
 } from '@/lib/api/client';
+import { estimateReleaseDurationSec, getBeatsPerBar } from '@/lib/music/presets';
 import type { CreatorProfile, PublishedRelease, ReleaseComment } from '@/types/project';
 
 const SHARE_GENRES = ['', 'Pop', 'Ballad', 'Lo-fi', 'R&B', 'Hip-hop', 'EDM', 'Acoustic', 'Rock'];
 
-function formatMmSs(sec: number): string {
+function formatMmSs(sec: number, roundUpSubSecond = false): string {
+  if (roundUpSubSecond && sec > 0 && sec < 1) {
+    return '0:01';
+  }
   const safe = Math.max(0, Math.floor(sec));
   const mins = Math.floor(safe / 60);
   const rem = safe % 60;
@@ -140,7 +144,11 @@ export default function SharePage() {
   );
   const isPlaying = isCurrentRelease && playback.isPlaying;
   const currentTimeSec = isCurrentRelease ? playback.currentTimeSec : 0;
-  const durationSec = isCurrentRelease ? playback.durationSec : 0;
+  const metadataDurationSec = release ? estimateReleaseDurationSec(release) : 0;
+  const durationSec =
+    isCurrentRelease && Number.isFinite(playback.durationSec) && playback.durationSec > 0
+      ? playback.durationSec
+      : metadataDurationSec;
 
   const togglePlay = () => {
     if (!release) return;
@@ -195,8 +203,9 @@ export default function SharePage() {
     e.preventDefault();
     if (!release || !commentText.trim() || commentBusy) return;
     const stamp = pinnedTimestampSec ?? currentTimeSec;
+    const beatsPerBar = getBeatsPerBar(release.time_signature);
     const estimatedBar =
-      release.bpm > 0 ? Math.max(1, Math.floor((stamp * release.bpm) / 240) + 1) : undefined;
+      release.bpm > 0 ? Math.max(1, Math.floor((stamp * release.bpm) / (beatsPerBar * 60)) + 1) : undefined;
     setCommentBusy(true);
     try {
       const created = await postShareComment(release.share_slug, {
@@ -263,10 +272,11 @@ export default function SharePage() {
           share_slug: null,
           published_at: null,
           remixed_from: {
+            project_id: release.project_id,
             share_slug: release.share_slug,
             title: release.title,
             artist: release.artist,
-            owner_id: release.owner_id,
+            ...(release.owner_id ? { owner_id: release.owner_id } : {}),
           },
           source: 'draft',
           config: { ...state.config, title: remixTitle },
@@ -757,7 +767,7 @@ export default function SharePage() {
                 }}
                 className="min-h-[24px] flex-1 cursor-pointer accent-amber-400"
               />
-              <span className="w-10">{durationSec > 0 ? formatMmSs(durationSec) : '--:--'}</span>
+              <span className="w-10">{durationSec > 0 ? formatMmSs(durationSec, true) : '--:--'}</span>
             </div>
             <span className="hidden text-[10px] text-slate-400 sm:inline">
               {isCurrentRelease ? 'Đang nối trình phát toàn cục' : 'Bấm Phát để nghe nền xuyên trang'}

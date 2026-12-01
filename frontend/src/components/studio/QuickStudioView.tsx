@@ -40,7 +40,7 @@ export default function QuickStudioView({
     <div className="flex-1 overflow-y-auto p-3">
       <div className="mx-auto max-w-4xl space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-[#16191f] p-5">
-          <div className="flex items-center gap-4">
+          <div className="flex min-w-0 items-center gap-4">
             <TrackArtwork
               title={project.title}
               genre={project.config.genre}
@@ -48,7 +48,7 @@ export default function QuickStudioView({
               size="md"
               isPlaying={transport.isPlaying}
             />
-            <div>
+            <div className="min-w-0">
               <span className="rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-300">
                 QUICK MODE • Dữ liệu đồng bộ trực tiếp với Studio Pro
               </span>

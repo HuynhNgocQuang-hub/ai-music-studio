@@ -287,6 +287,101 @@ class CollabPhase9Tests {
         assertTrue(cloudDb.listStudioBarComments(pid).isEmpty());
     }
 
+    @Test
+    void foreignPublicProjectCloneWorkflowSucceedsWhileDirectWritesRemainForbidden() throws Exception {
+        String aliceToken = registerUser("clone_a", "Alice Author");
+        String bobToken = registerUser("clone_b", "Bob Remixer");
+
+        String alicePid = "proj_alice_pub_" + UUID.randomUUID().toString().substring(0, 8);
+        ProjectState aliceState = ProjectState.createDefault(alicePid, "Alice Public Groove");
+        aliceState.setVisibility("public");
+        aliceState.getTracks().get("harmony").setNotes(List.of(new MidiNote(60, 0.0, 1.0, 96, 1.0)));
+
+        MvcResult aliceSyncedRes = mockMvc.perform(put("/api/projects/" + alicePid + "/sync")
+                        .header("Authorization", "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(aliceState)))
+                .andExpect(status().isOk())
+                .andReturn();
+        String aliceOwnerId = objectMapper.readTree(aliceSyncedRes.getResponse().getContentAsString())
+                .get("owner_id").asText();
+
+        // Bob can read Alice's public project
+        mockMvc.perform(get("/api/projects/" + alicePid)
+                        .header("Authorization", "Bearer " + bobToken))
+                .andExpect(status().isOk());
+
+        // Direct uninvited writes by Bob to Alice's original project MUST still return 403 FORBIDDEN
+        mockMvc.perform(put("/api/projects/" + alicePid + "/sync")
+                        .header("Authorization", "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(aliceState)))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/studio/" + alicePid + "/collab/session")
+                        .header("Authorization", "Bearer " + bobToken))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/studio/" + alicePid + "/comments")
+                        .header("Authorization", "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"bar_number\":1,\"text\":\"Direct write attempt\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/projects/" + alicePid + "/versions")
+                        .header("Authorization", "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("label", "Direct v1", "state", aliceState))))
+                .andExpect(status().isForbidden());
+
+        // Auto-cloned remix_* sync by Bob with remixed_from map succeeds and allows collab/comments/versions
+        String remixPid = "remix_" + UUID.randomUUID().toString().substring(0, 8);
+        ProjectState bobClone = ProjectState.createDefault(remixPid, "Alice Public Groove (Remix)");
+        bobClone.setVisibility("private");
+        bobClone.setShareSlug(null);
+        bobClone.setRemixedFrom(Map.of(
+                "project_id", alicePid,
+                "share_slug", "",
+                "title", "Alice Public Groove",
+                "owner_id", aliceOwnerId
+        ));
+
+        MvcResult cloneSyncRes = mockMvc.perform(put("/api/projects/" + remixPid + "/sync")
+                        .header("Authorization", "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(bobClone)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.project_id").value(remixPid))
+                .andExpect(jsonPath("$.visibility").value("private"))
+                .andExpect(jsonPath("$.remixed_from.project_id").value(alicePid))
+                .andReturn();
+        JsonNode cloneJson = objectMapper.readTree(cloneSyncRes.getResponse().getContentAsString());
+        String bobOwnerId = cloneJson.get("owner_id").asText();
+        assertTrue(bobOwnerId.startsWith("u_"));
+        assertTrue(!bobOwnerId.equals(aliceOwnerId));
+
+        mockMvc.perform(post("/api/studio/" + remixPid + "/collab/session")
+                        .header("Authorization", "Bearer " + bobToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.active").value(true));
+
+        mockMvc.perform(post("/api/studio/" + remixPid + "/comments")
+                        .header("Authorization", "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"bar_number\":2,\"track_id\":\"harmony\",\"text\":\"Remix chord note\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.bar_number").value(2));
+
+        mockMvc.perform(post("/api/projects/" + remixPid + "/versions")
+                        .header("Authorization", "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("label", "Remix v1", "state", bobClone))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.label").value("Remix v1"));
+
+        mockMvc.perform(delete("/api/projects/" + remixPid).header("Authorization", "Bearer " + bobToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(delete("/api/projects/" + alicePid).header("Authorization", "Bearer " + aliceToken))
+                .andExpect(status().isOk());
+    }
+
     private JsonNode waitForMessageType(BlockingQueue<JsonNode> q, String type, long seconds) throws InterruptedException {
         return waitForCondition(q, n -> type.equals(n.path("type").asText()), seconds);
     }

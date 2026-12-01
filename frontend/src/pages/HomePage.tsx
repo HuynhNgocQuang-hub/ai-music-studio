@@ -15,7 +15,7 @@ import { useAuth } from '@/components/providers/AuthProvider';
 import { useProjectSession } from '@/components/providers/ProjectProvider';
 import { deleteProject, getProject, listProjects } from '@/lib/api/client';
 import { DAW_TEMPLATES, buildProjectFromTemplate, type DAWStarterTemplate } from '@/lib/music/presets';
-import { deleteDraft, listDrafts, type StoredDraft } from '@/lib/storage/indexeddb';
+import { listDrafts, type StoredDraft } from '@/lib/storage/indexeddb';
 import type { ProjectState, ProjectSummary } from '@/types/project';
 
 interface SessionEntry {
@@ -33,7 +33,7 @@ interface SessionEntry {
 export default function HomePage() {
   const navigate = useNavigate();
   const { authenticated, user } = useAuth();
-  const { project, loadProjectIntoSession, acceptRestoreDraft } = useProjectSession();
+  const { project, loadProjectIntoSession, acceptRestoreDraft, discardDraftById } = useProjectSession();
 
   const [recentDrafts, setRecentDrafts] = useState<StoredDraft[]>([]);
   const [remoteItems, setRemoteItems] = useState<ProjectSummary[]>([]);
@@ -80,7 +80,7 @@ export default function HomePage() {
 
   const handleLaunchTemplate = (tpl: DAWStarterTemplate) => {
     const state = buildProjectFromTemplate(tpl);
-    loadProjectIntoSession(state, { dirty: true });
+    loadProjectIntoSession(state, { dirty: false });
     navigate(`/studio/${encodeURIComponent(state.project_id)}`);
   };
 
@@ -106,7 +106,7 @@ export default function HomePage() {
 
   const handleDeleteSession = async (item: SessionEntry) => {
     setConfirmDeleteId(null);
-    await deleteDraft(item.project_id).catch(() => {});
+    await discardDraftById(item.project_id).catch(() => {});
     await deleteProject(item.project_id).catch(() => {});
     setRecentDrafts((prev) => prev.filter((d) => d.project_id !== item.project_id));
     setRemoteItems((prev) => prev.filter((r) => r.project_id !== item.project_id));

@@ -21,6 +21,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '@/components/providers/AuthProvider';
+import { useProjectSession } from '@/components/providers/ProjectProvider';
 import {
   checkHealth,
   clearBackendCache,
@@ -30,11 +31,12 @@ import {
   testLlmConnection,
   uploadSoundFont,
 } from '@/lib/api/client';
-import { clearAllDrafts, getStorageUsageBytes } from '@/lib/storage/indexeddb';
+import { getStorageUsageBytes } from '@/lib/storage/indexeddb';
 import type { HealthResponse, LLMProvider, LlmTestResponse, StudioLLMSettings } from '@/types/project';
 
 export default function SettingsPage() {
   const { authenticated, user, quota, setAuthModalOpen, logout } = useAuth();
+  const { clearLocalDrafts } = useProjectSession();
   const [settings, setSettings] = useState<StudioLLMSettings>(DEFAULT_LLM_SETTINGS);
   const [showGemini, setShowGemini] = useState(false);
   const [showOpenai, setShowOpenai] = useState(false);
@@ -89,7 +91,7 @@ export default function SettingsPage() {
 
   const handleClearCache = async () => {
     setCacheNotice(null);
-    await clearAllDrafts();
+    await clearLocalDrafts();
     let backendCleared = false;
     try {
       await clearBackendCache();

@@ -37,6 +37,8 @@ import type {
   ReleaseComment,
   StudioBarComment,
   StudioLLMSettings,
+  StudioVocalSynthesizeRequest,
+  StudioVocalSynthesizeResponse,
   UploadAudioResponse,
 } from '@/types/project';
 import {
@@ -175,16 +177,33 @@ export async function autotuneAudio(payload: AutotuneRequest): Promise<AutotuneR
 export async function uploadTrackClip(
   projectId: string,
   file: File | Blob,
-  trackId = 'texture'
+  trackId = 'texture',
+  startBar = 1,
+  offsetMs = 0
 ): Promise<ClipUploadResponse> {
   const formData = new FormData();
   formData.append('project_id', projectId);
   formData.append('track_id', trackId);
+  formData.append('start_bar', String(Math.max(1, startBar)));
+  formData.append('offset_ms', String(Math.round(offsetMs * 10) / 10));
   const filename = file instanceof File ? file.name : `${trackId}_clip.wav`;
   formData.append('file', file, filename);
   const res = await requestJson<ClipUploadResponse>('/api/audio/clip-upload', {
     method: 'POST',
     body: formData,
+  });
+  return {
+    ...res,
+    project_state: hydrateProjectTitle(res.project_state),
+  };
+}
+
+export async function synthesizeStudioVocal(
+  payload: StudioVocalSynthesizeRequest
+): Promise<StudioVocalSynthesizeResponse> {
+  const res = await requestJson<StudioVocalSynthesizeResponse>('/api/studio/synthesize-vocal', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   });
   return {
     ...res,

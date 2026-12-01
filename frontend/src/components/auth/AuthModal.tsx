@@ -157,7 +157,7 @@ export default function AuthModal() {
               >
                 Trang Tài khoản (/login)
               </Link>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   disabled={busy}

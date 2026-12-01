@@ -27,8 +27,6 @@ import {
 } from '@/lib/api/client';
 import { buildProjectFromTemplate, DAW_TEMPLATES } from '@/lib/music/presets';
 import {
-  clearAllDrafts,
-  deleteDraft,
   getStorageUsageBytes,
   listDrafts,
   type StoredDraft,
@@ -48,7 +46,8 @@ function formatBytes(bytes: number): string {
 export default function LibraryPage() {
   const navigate = useNavigate();
   const { authenticated, user } = useAuth();
-  const { acceptRestoreDraft, loadProjectIntoSession } = useProjectSession();
+  const { acceptRestoreDraft, loadProjectIntoSession, discardDraftById, clearLocalDrafts } =
+    useProjectSession();
 
   const [search, setSearch] = useState('');
   const [genre, setGenre] = useState('');
@@ -134,14 +133,14 @@ export default function LibraryPage() {
   };
 
   const handleClearDrafts = async () => {
-    await clearAllDrafts();
+    await clearLocalDrafts();
     await refreshLocalDrafts();
   };
 
   const handleNewBlankSession = () => {
     const blankTpl = DAW_TEMPLATES.find((t) => t.id === 'blank_session') ?? DAW_TEMPLATES[0];
     const fresh = buildProjectFromTemplate(blankTpl);
-    loadProjectIntoSession(fresh, { dirty: true });
+    loadProjectIntoSession(fresh, { dirty: false });
     navigate(`/studio/${encodeURIComponent(fresh.project_id)}`);
   };
 
@@ -149,7 +148,7 @@ export default function LibraryPage() {
     setConfirmDeleteKey(null);
     try {
       await deleteProject(projectId);
-      await deleteDraft(projectId).catch(() => {});
+      await discardDraftById(projectId).catch(() => {});
       await Promise.all([fetchRemoteProjects(), refreshLocalDrafts()]);
     } catch (err) {
       setRemoteError(err instanceof ApiError ? err.detail : 'Không thể xóa session trên máy chủ.');
@@ -385,7 +384,7 @@ export default function LibraryPage() {
                           type="button"
                           onClick={() => {
                             setConfirmDeleteKey(null);
-                            void deleteDraft(d.project_id).then(refreshLocalDrafts);
+                            void discardDraftById(d.project_id).then(refreshLocalDrafts);
                           }}
                           className="rounded bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-rose-400"
                         >

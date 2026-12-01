@@ -28,7 +28,7 @@ public class AppProperties {
     private String geminiModel = "gemini-3.8-flash";
     private String openaiModel = "gpt-4o-mini";
     private String corsOrigins = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173,https://localhost:8443";
-    private double jobTimeoutSeconds = 60.0;
+    private double jobTimeoutSeconds = 120.0;
     private int maxQaIterations = 2;
     private String databaseUrl = "";
     private String databaseUser = "aimusic";

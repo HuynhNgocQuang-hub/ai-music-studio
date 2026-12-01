@@ -46,6 +46,15 @@ public class ProjectConfig {
     @JsonProperty("generation_mode")
     private String generationMode = "vocal_hum";
 
+    @JsonProperty("enable_ai_vocals")
+    private Boolean enableAiVocals;
+
+    @JsonProperty("vocal_voice")
+    private String vocalVoice;
+
+    @JsonProperty("gemini_mode")
+    private String geminiMode = "auto";
+
     public ProjectConfig() {}
 
     public String getTitle() { return title; }
@@ -105,5 +114,16 @@ public class ProjectConfig {
         } else {
             this.generationMode = "beat_prompt".equalsIgnoreCase(generationMode.trim()) ? "beat_prompt" : "vocal_hum";
         }
+    }
+
+    public Boolean getEnableAiVocals() { return enableAiVocals; }
+    public void setEnableAiVocals(Boolean enableAiVocals) { this.enableAiVocals = enableAiVocals; }
+
+    public String getVocalVoice() { return vocalVoice; }
+    public void setVocalVoice(String vocalVoice) { this.vocalVoice = vocalVoice; }
+
+    public String getGeminiMode() { return geminiMode; }
+    public void setGeminiMode(String geminiMode) {
+        this.geminiMode = (geminiMode != null && !geminiMode.isBlank()) ? geminiMode.trim().toLowerCase(java.util.Locale.ROOT) : "auto";
     }
 }

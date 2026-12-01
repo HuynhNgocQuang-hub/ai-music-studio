@@ -34,7 +34,7 @@ app:
   gemini-model: ${GEMINI_MODEL:gemini-3.8-flash}
   openai-model: ${OPENAI_MODEL:gpt-4o-mini}
   cors-origins: ${CORS_ORIGINS:http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173,https://localhost:8443}
-  job-timeout-seconds: ${JOB_TIMEOUT_SECONDS:60.0}
+  job-timeout-seconds: ${JOB_TIMEOUT_SECONDS:120.0}
   max-qa-iterations: ${MAX_QA_ITERATIONS:2}
   database-url: ${DATABASE_URL:}
   database-user: ${DATABASE_USER:aimusic}
