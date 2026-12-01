@@ -27,7 +27,8 @@ public class ArrangerAgent {
 
     private static final Map<String, Map<String, String>> GENRE_INSTRUMENTS = Map.of(
             "pop", Map.of("drums", "acoustic_kit", "bass", "finger_bass", "harmony", "grand_piano", "lead", "electric_piano"),
-            "ballad", Map.of("drums", "brush_kit", "bass", "fretless_bass", "harmony", "grand_piano", "lead", "string_ensemble"),
+            "ballad", Map.of("drums", "brush_kit", "bass", "fretless_bass", "harmony", "grand_piano", "lead", "flute"),
+            "chill", Map.of("drums", "brush_kit", "bass", "warm_sub_bass", "harmony", "grand_piano", "lead", "flute"),
             "lo-fi", Map.of("drums", "lofi_kit", "bass", "warm_sub_bass", "harmony", "rhodes_ep", "lead", "muted_guitar"),
             "lofi", Map.of("drums", "lofi_kit", "bass", "warm_sub_bass", "harmony", "rhodes_ep", "lead", "muted_guitar"),
             "r&b", Map.of("drums", "rnb_kit", "bass", "synth_bass", "harmony", "electric_piano", "lead", "synth_lead"),
@@ -199,11 +200,11 @@ public class ArrangerAgent {
                     defaultVol = 0.76;
                 }
                 case "harmony" -> {
-                    notes = generateHarmony(totalBars, beatsPerBar, chordByBar, sections, genre, harmonyStyle);
+                    notes = generateHarmony(totalBars, beatsPerBar, chordByBar, sections, genre, harmonyStyle, scalePcs);
                     defaultVol = 0.65;
                 }
                 default -> {
-                    notes = generateLead(totalBars, beatsPerBar, chordByBar, sections, normalizedMelody, scalePcs);
+                    notes = generateLead(totalBars, beatsPerBar, chordByBar, sections, normalizedMelody, scalePcs, genre);
                     defaultVol = 0.62;
                 }
             }
@@ -222,10 +223,43 @@ public class ArrangerAgent {
             built.setDelaySend(existingMeta != null ? existingMeta.getDelaySend() : 0.0);
             built.setInstrument(instName);
             built.setNotes(notes);
+            if (isChillGenre(genre) && existingIsUnmodifiedDefault) {
+                applyChillMixDefaults(trackName, built);
+            }
             resultTracks.put(trackName, built);
         }
 
         return resultTracks;
+    }
+
+    /** Soft, dreamy genres that get a spacious piano-led arrangement (rolling arpeggios, airy lead, brushed drums). */
+    static boolean isChillGenre(String genre) {
+        if (genre == null) return false;
+        String g = genre.toLowerCase(Locale.ROOT);
+        return g.contains("ballad") || g.contains("acoustic") || g.contains("chill");
+    }
+
+    private static void applyChillMixDefaults(String trackName, TrackState t) {
+        switch (trackName) {
+            case "drums" -> { t.setVolume(0.50); t.setReverbSend(0.10); }
+            case "bass" -> { t.setVolume(0.66); t.setReverbSend(0.0); }
+            case "harmony" -> { t.setVolume(0.74); t.setReverbSend(0.26); t.setPan(-0.08); }
+            default -> { t.setVolume(0.58); t.setReverbSend(0.40); t.setDelaySend(0.20); t.setPan(0.10); }
+        }
+    }
+
+    /** First scale tone a 7th (b7 or maj7) above the chord root, used to add a lush colour tone; -1 if none. */
+    private static int colourTonePc(MusicTheory.ParsedChord parsed, List<Integer> scalePcs) {
+        int root = parsed.rootPc();
+        int flat7 = Math.floorMod(root + 10, 12);
+        int maj7 = Math.floorMod(root + 11, 12);
+        boolean minorThird = parsed.pitchClasses().size() > 1
+                && Math.floorMod(parsed.pitchClasses().get(1) - root, 12) == 3;
+        int first = minorThird ? flat7 : maj7;
+        int second = minorThird ? maj7 : flat7;
+        if (scalePcs != null && scalePcs.contains(first)) return first;
+        if (scalePcs != null && scalePcs.contains(second)) return second;
+        return -1;
     }
 
     private boolean shouldIncludeLead(ProjectConfig cfg, String outputMode) {
@@ -393,6 +427,31 @@ public class ArrangerAgent {
             double grooveVelFactor = isDriving ? 1.08 : (isSparse ? 0.85 : 1.0);
             double velScale = Math.max(0.50, Math.min(1.08, (energy + 0.15) * grooveVelFactor));
 
+            if (isChillGenre(genre) && beatsPerBar == 4 && !isHalftime && !isDriving) {
+                // Spacious brushed groove: piano carries the intro, drums breathe in softly afterwards.
+                if (secName.contains("intro")) continue;
+                double soft = Math.max(0.55, Math.min(1.0, energy + 0.1));
+                boolean sectionStart = sec != null && barNum == sec.getStartBar();
+                if (secName.contains("outro")) {
+                    if (sectionStart) notes.add(new MidiNote(36, barStart, 0.25, (int) (54 * soft), 1.0));
+                    continue;
+                }
+                if (sectionStart && secName.contains("chorus")) {
+                    notes.add(new MidiNote(49, barStart, 0.5, (int) (58 * soft), 1.0));
+                }
+                notes.add(new MidiNote(36, barStart, 0.25, (int) (66 * soft), 1.0));
+                if (!isBridge) {
+                    if (energy >= 0.7) notes.add(new MidiNote(36, barStart + 2.5, 0.25, (int) (50 * soft), 1.0));
+                    notes.add(new MidiNote(38, barStart + 3.0, 0.25, (int) (46 * soft), 1.0));
+                }
+                if (energy >= 0.5 && !isSparse) {
+                    for (int beat = 0; beat < 4; beat++) {
+                        notes.add(new MidiNote(42, barStart + beat, 0.2, (int) ((beat % 2 == 0 ? 36 : 28) * soft), 1.0));
+                    }
+                }
+                continue;
+            }
+
             if (isBridge || isHalftime) {
                 boolean isFirstBridgeBar = sec != null && barNum == sec.getStartBar();
                 boolean isLastBridgeBar = sec != null && barNum == sec.getStartBar() + sec.getBars() - 1;
@@ -503,6 +562,19 @@ public class ArrangerAgent {
                 notes.add(new MidiNote(rootPitch, barStart, 2.0, vel - 4, 1.0));
                 notes.add(new MidiNote(thirdPitch, barStart + 2.0, 1.0, vel - 2, 1.0));
                 notes.add(new MidiNote(fifthPitch, barStart + 3.0, Math.max(1.0, beatsPerBar - 3.0), Math.min(112, vel + 4), 1.0));
+            } else if (isChillGenre(genre) && beatsPerBar == 4) {
+                // Warm, sustained roots with a gentle fifth: supports the piano without crowding the vocal.
+                int soft = Math.min(vel, 82);
+                if (secName.contains("intro") || secName.contains("outro") || energy < 0.45) {
+                    notes.add(new MidiNote(rootPitch, barStart, 4.0, Math.max(50, soft - 16), 1.0));
+                } else if (energy >= 0.8) {
+                    notes.add(new MidiNote(rootPitch, barStart, 1.5, soft, 1.0));
+                    notes.add(new MidiNote(rootPitch, barStart + 1.5, 1.0, soft - 12, 1.0));
+                    notes.add(new MidiNote(fifthPitch, barStart + 2.5, 1.5, soft - 8, 1.0));
+                } else {
+                    notes.add(new MidiNote(rootPitch, barStart, 2.5, soft - 4, 1.0));
+                    notes.add(new MidiNote(fifthPitch, barStart + 2.5, 1.5, soft - 14, 1.0));
+                }
             } else if ("octave".equals(bassPattern)) {
                 int steps = beatsPerBar * 2;
                 for (int step = 0; step < steps; step++) {
@@ -544,10 +616,12 @@ public class ArrangerAgent {
     }
 
     private List<MidiNote> generateHarmony(int totalBars, int beatsPerBar, Map<Integer, String> chordByBar,
-                                           List<SongSection> sections, String genre, String harmonyStyle) {
+                                           List<SongSection> sections, String genre, String harmonyStyle,
+                                           List<Integer> scalePcs) {
         List<MidiNote> notes = new ArrayList<>();
         boolean isBallad = genre.toLowerCase(Locale.ROOT).contains("ballad")
                 || genre.toLowerCase(Locale.ROOT).contains("acoustic");
+        boolean chill = isChillGenre(genre) && beatsPerBar == 4;
 
         for (int barIdx = 0; barIdx < totalBars; barIdx++) {
             int barNum = barIdx + 1;
@@ -566,6 +640,10 @@ public class ArrangerAgent {
                 for (int pitch : voicing) {
                     notes.add(new MidiNote(pitch, barStart, Math.min(2.0, beatsPerBar), Math.max(48, vel - 14), 1.0));
                 }
+                continue;
+            }
+            if (chill && !voicing.isEmpty() && !"stabs".equals(harmonyStyle)) {
+                addDreamyPianoBar(notes, voicing, parsed, scalePcs, barStart, energy);
                 continue;
             }
             if (isBridge || "arpeggio".equals(harmonyStyle)) {
@@ -600,6 +678,132 @@ public class ArrangerAgent {
                     for (int pitch : voicing) {
                         notes.add(new MidiNote(pitch, barStart + beat, Math.min(dur, beatsPerBar - beat), vel, 1.0));
                     }
+                }
+            }
+        }
+        return notes;
+    }
+
+    /**
+     * One bar of dreamy piano: a long low root pedal plus a rolling arpeggio (with a 7th colour tone);
+     * sparse quarter-note arpeggio in quiet sections, flowing eighths when energy rises, and a
+     * shimmering high octave on top in Chorus.
+     */
+    private void addDreamyPianoBar(List<MidiNote> notes, List<Integer> voicing, MusicTheory.ParsedChord parsed,
+                                   List<Integer> scalePcs, double barStart, double energy) {
+        List<Integer> v = new ArrayList<>(voicing);
+        if (v.size() < 4) {
+            int colour = colourTonePc(parsed, scalePcs);
+            if (colour >= 0) {
+                int p = 60 + colour;
+                while (p <= v.get(v.size() - 1)) p += 12;
+                v.add(Math.min(86, p));
+            }
+        }
+        int base = (int) Math.max(46, Math.min(86, 50 + energy * 26));
+        int rootLow = 48 + Math.floorMod(parsed.rootPc(), 12);
+        notes.add(new MidiNote(rootLow, barStart, 4.0, Math.max(40, base - 14), 1.0));
+
+        if (energy < 0.45) {
+            int[] pat = {0, 1, 2, 1};
+            for (int i = 0; i < 4; i++) {
+                notes.add(new MidiNote(v.get(pat[i] % v.size()), barStart + i, 1.9,
+                        Math.max(40, base - 8 + (i == 0 ? 4 : 0)), 1.0));
+            }
+        } else {
+            int[] pat = {0, 1, 2, 3, 2, 3, 2, 1};
+            for (int i = 0; i < 8; i++) {
+                int accent = (i % 4 == 0) ? 7 : (i % 2 == 0 ? 2 : -4);
+                notes.add(new MidiNote(v.get(pat[i] % v.size()), barStart + i * 0.5, 1.4,
+                        Math.max(40, Math.min(100, base - 6 + accent)), 1.0));
+            }
+        }
+        if (energy >= 0.85) {
+            int top = Math.min(91, v.get(Math.min(2, v.size() - 1)) + 12);
+            notes.add(new MidiNote(top, barStart, 2.0, Math.max(40, base - 12), 1.0));
+            notes.add(new MidiNote(Math.min(91, v.get(0) + 12), barStart + 2.0, 2.0, Math.max(40, base - 16), 1.0));
+        }
+    }
+
+    private List<MidiNote> generateLead(int totalBars, int beatsPerBar, Map<Integer, String> chordByBar,
+                                        List<SongSection> sections, List<MidiNote> melodyNotes, List<Integer> scalePcs,
+                                        String genre) {
+        boolean hasMotif = sections.stream().anyMatch(SongSection::isHasUserMotif)
+                && melodyNotes != null && melodyNotes.size() > 4;
+        if (isChillGenre(genre) && beatsPerBar == 4 && !hasMotif) {
+            return generateDreamyLead(totalBars, chordByBar, sections, scalePcs);
+        }
+        return generateLead(totalBars, beatsPerBar, chordByBar, sections, melodyNotes, scalePcs);
+    }
+
+    private static int airyPitch(int pitch, List<Integer> scalePcs) {
+        int p = MusicTheory.snapPitchToScale(pitch, scalePcs);
+        while (p > 88) p -= 12;
+        while (p < 67) p += 12;
+        return p;
+    }
+
+    /** Airy, floating lead: gentle call-and-response in Verse, rising steps in Pre-Chorus, long soaring notes in Chorus. */
+    private List<MidiNote> generateDreamyLead(int totalBars, Map<Integer, String> chordByBar,
+                                              List<SongSection> sections, List<Integer> scalePcs) {
+        List<MidiNote> notes = new ArrayList<>();
+        for (int barIdx = 0; barIdx < totalBars; barIdx++) {
+            int barNum = barIdx + 1;
+            SongSection sec = sectionForBar(sections, barNum);
+            if (sec == null) continue;
+            String name = sec.getName() != null ? sec.getName().toLowerCase(Locale.ROOT) : "";
+            if (name.contains("count-in") || name.equals("tail")) continue;
+            int k = barNum - sec.getStartBar();
+            boolean lastBar = k == sec.getBars() - 1;
+            double energy = sec.getEnergy();
+            double bs = barIdx * 4.0;
+
+            MusicTheory.ParsedChord parsed = MusicTheory.parseChordSymbol(chordByBar.getOrDefault(barNum, "C"));
+            List<Integer> pcs = parsed.pitchClasses();
+            int p1 = pcs.isEmpty() ? parsed.rootPc() : pcs.get(0);
+            int p2 = pcs.size() > 1 ? pcs.get(1) : p1;
+            int p3 = pcs.size() > 2 ? pcs.get(2) : p1;
+            int third = airyPitch(72 + p2, scalePcs);
+            int fifth = airyPitch(72 + p3, scalePcs);
+            int root = airyPitch(72 + p1, scalePcs);
+            int vel = (int) Math.max(44, Math.min(86, 46 + energy * 34));
+
+            if (name.contains("intro")) {
+                if (k >= sec.getBars() - 2) {
+                    notes.add(new MidiNote(k == sec.getBars() - 1 ? fifth : third, bs, 3.8, 50, 1.0));
+                }
+            } else if (name.contains("outro")) {
+                if (k == 0) notes.add(new MidiNote(fifth, bs, 4.0, 52, 1.0));
+                else if (k == 1) notes.add(new MidiNote(third, bs, 4.0, 44, 1.0));
+            } else if (name.contains("bridge")) {
+                notes.add(new MidiNote(airyPitch(root + 7, scalePcs), bs, 2.0, vel, 1.0));
+                notes.add(new MidiNote(airyPitch(third + 5, scalePcs), bs + 2.0, 1.75, vel - 4, 1.0));
+            } else if (name.contains("pre-chorus")) {
+                int[] steps = {0, 2, 4, 7};
+                int lift = k * 2;
+                for (int i = 0; i < 4; i++) {
+                    int p = airyPitch(root + steps[i] + lift, scalePcs);
+                    notes.add(new MidiNote(p, bs + i, lastBar && i == 3 ? 1.0 : 0.9, Math.min(90, vel - 6 + k * 3), 1.0));
+                }
+            } else if (name.contains("chorus")) {
+                if (k % 2 == 0) {
+                    notes.add(new MidiNote(airyPitch(root + 12, scalePcs), bs, 2.5, vel, 1.0));
+                    notes.add(new MidiNote(airyPitch(third + 12, scalePcs), bs + 2.5, 0.75, vel - 8, 1.0));
+                    notes.add(new MidiNote(airyPitch(fifth + 12, scalePcs), bs + 3.25, 0.75, vel - 10, 1.0));
+                } else {
+                    notes.add(new MidiNote(airyPitch(fifth + 12, scalePcs), bs, 1.5, vel, 1.0));
+                    notes.add(new MidiNote(airyPitch(third + 12, scalePcs), bs + 1.5, 0.5, vel - 8, 1.0));
+                    notes.add(new MidiNote(airyPitch(root + 12, scalePcs), bs + 2.0, 2.0, vel - 4, 1.0));
+                }
+            } else {
+                // Verse: soft call-and-response, leaving space for the vocal.
+                int soft = Math.max(44, vel - 10);
+                if (k % 2 == 0) {
+                    notes.add(new MidiNote(third, bs, 2.0, soft, 1.0));
+                    notes.add(new MidiNote(fifth, bs + 2.0, 1.0, soft - 4, 1.0));
+                    notes.add(new MidiNote(airyPitch(fifth - 2, scalePcs), bs + 3.0, 1.0, soft - 8, 1.0));
+                } else {
+                    notes.add(new MidiNote(root, bs + 2.0, 2.0, soft - 6, 1.0));
                 }
             }
         }

@@ -1372,6 +1372,60 @@ export class MultiTrackAudioEngine {
     if (trackOsc) {
       this.activeOscillators.push(osc);
     }
+
+    // Layered timbres: warmer piano, breathy/vibrato flute, wide detuned pads/strings.
+    const instKey = instrument || defaultKey;
+    const addLayer = (type: OscillatorType, freqMul: number, gainAmt: number, detuneCents: number) => {
+      const layer = ctx.createOscillator();
+      const layerGain = ctx.createGain();
+      layer.type = type;
+      layer.frequency.value = midiToFreq(pitch) * freqMul;
+      layer.detune.value = detuneCents;
+      layerGain.gain.value = gainAmt;
+      layer.connect(layerGain);
+      layerGain.connect(filter);
+      layer.start(playAt);
+      layer.stop(releaseEnd + 0.02);
+      if (trackOsc) {
+        this.activeOscillators.push(layer);
+      }
+      return layer;
+    };
+
+    if (instKey === 'grand_piano' || instKey === 'rhodes_ep' || instKey === 'electric_piano') {
+      addLayer('sine', 2, 0.32, 3);
+      addLayer('sine', 3, 0.1, -2);
+      // Bright strike that mellows as the note rings, like a real piano string.
+      filter.frequency.cancelScheduledValues(playAt);
+      filter.frequency.setValueAtTime(Math.min(7000, profile.cutoffHz * 1.7), playAt);
+      filter.frequency.exponentialRampToValueAtTime(
+        Math.max(400, profile.cutoffHz * 0.55),
+        playAt + Math.max(0.2, safeDur * 0.7)
+      );
+    } else if (instKey === 'flute') {
+      addLayer('sine', 2, 0.14, 0);
+      const lfo = ctx.createOscillator();
+      const lfoDepth = ctx.createGain();
+      lfo.type = 'sine';
+      lfo.frequency.value = 5.2;
+      lfoDepth.gain.setValueAtTime(0, playAt);
+      lfoDepth.gain.linearRampToValueAtTime(7, playAt + Math.min(0.4, safeDur * 0.6));
+      lfo.connect(lfoDepth);
+      lfoDepth.connect(osc.detune);
+      lfo.start(playAt);
+      lfo.stop(releaseEnd + 0.02);
+      if (trackOsc) {
+        this.activeOscillators.push(lfo);
+      }
+    } else if (
+      instKey === 'warm_pad' ||
+      instKey === 'string_ensemble' ||
+      instKey === 'dark_pad' ||
+      instKey === 'supersaw_pad'
+    ) {
+      addLayer(profile.wave, 1, 0.55, 9);
+      addLayer(profile.wave, 1, 0.55, -9);
+    }
   }
 
   private triggerDrumVoice(
