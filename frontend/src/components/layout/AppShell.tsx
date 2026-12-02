@@ -46,20 +46,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       pathname === '/'
         ? 'Project Hub & Templates'
         : pathname.startsWith('/create')
-        ? 'AI Hum & Beat Generator'
-        : pathname.startsWith('/studio')
-        ? `${project.title || 'Untitled Session'} — Phòng thu DAW`
-        : pathname.startsWith('/library')
-        ? 'Kho Session (.aimusic)'
-        : pathname.startsWith('/share')
-        ? 'Cộng đồng Demo Showcase'
-        : pathname.startsWith('/creators')
-        ? 'Bảng Producer & Theo dõi'
-        : pathname.startsWith('/login') || pathname.startsWith('/register')
-        ? 'Tài khoản Cloud & Quota'
-        : pathname.startsWith('/settings')
-        ? 'Cài đặt Audio Engine & API'
-        : 'Không tìm thấy trang';
+          ? 'AI Hum & Beat Generator'
+          : pathname.startsWith('/studio')
+            ? `${project.title || 'Untitled Session'} — Phòng thu DAW`
+            : pathname.startsWith('/library')
+              ? 'Kho Session (.aimusic)'
+              : pathname.startsWith('/share')
+                ? 'Cộng đồng Demo Showcase'
+                : pathname.startsWith('/creators')
+                  ? 'Bảng Producer & Theo dõi'
+                  : pathname.startsWith('/login') || pathname.startsWith('/register')
+                    ? 'Tài khoản Cloud & Quota'
+                    : pathname.startsWith('/settings')
+                      ? 'Cài đặt Audio Engine & API'
+                      : 'Không tìm thấy trang';
     document.title = `${pageTitle} | AI Music Studio`;
   }, [pathname, project.title]);
 
@@ -146,11 +146,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   to={item.href}
                   title={item.label}
                   aria-label={item.label}
-                  className={`flex h-9 w-9 items-center justify-center rounded-md border transition ${
-                    item.active
-                      ? 'border-amber-400/50 bg-amber-500/20 text-amber-300'
-                      : 'border-transparent text-slate-400 hover:bg-white/[0.07] hover:text-slate-100'
-                  }`}
+                  className={`flex h-9 w-9 items-center justify-center rounded-md border transition ${item.active
+                    ? 'border-amber-400/50 bg-amber-500/20 text-amber-300'
+                    : 'border-transparent text-slate-400 hover:bg-white/[0.07] hover:text-slate-100'
+                    }`}
                 >
                   <Icon className="h-4.5 w-4.5" />
                 </Link>
@@ -169,11 +168,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 : 'Đăng nhập Cloud SaaS / Xem Quota'
             }
             aria-label="Tài khoản Cloud & Quota"
-            className={`flex h-9 w-9 items-center justify-center rounded-md border transition ${
-              authenticated
-                ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
-                : 'border-white/10 bg-[#1d212a] text-slate-300 hover:border-amber-400/40 hover:text-amber-200'
-            }`}
+            className={`flex h-9 w-9 items-center justify-center rounded-md border transition ${authenticated
+              ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
+              : 'border-white/10 bg-[#1d212a] text-slate-300 hover:border-amber-400/40 hover:text-amber-200'
+              }`}
           >
             {authenticated ? <UserCheck className="h-4.5 w-4.5" /> : <Cloud className="h-4.5 w-4.5" />}
           </button>
@@ -197,11 +195,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               }
               title="Đăng nhập / Đăng ký Cloud"
               aria-label="Đăng nhập / Đăng ký Cloud"
-              className={`flex h-9 w-9 items-center justify-center rounded-md border transition ${
-                pathname.startsWith('/login') || pathname.startsWith('/register')
-                  ? 'border-amber-400/60 bg-amber-500/20 text-amber-300'
-                  : 'border-white/10 bg-[#1d212a] text-slate-300 hover:border-amber-400/40 hover:text-amber-200'
-              }`}
+              className={`flex h-9 w-9 items-center justify-center rounded-md border transition ${pathname.startsWith('/login') || pathname.startsWith('/register')
+                ? 'border-amber-400/60 bg-amber-500/20 text-amber-300'
+                : 'border-white/10 bg-[#1d212a] text-slate-300 hover:border-amber-400/40 hover:text-amber-200'
+                }`}
             >
               <LogIn className="h-4.5 w-4.5" />
             </Link>
@@ -212,11 +209,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             onClick={() => setCopilotOpen((o) => !o)}
             title="Bật/Tắt AI Music Copilot"
             aria-label="Bật/Tắt AI Music Copilot"
-            className={`flex h-9 w-9 items-center justify-center rounded-md border transition ${
-              copilotOpen
-                ? 'border-sky-400/60 bg-sky-500/20 text-sky-200'
-                : 'border-white/10 bg-[#1d212a] text-slate-300 hover:border-sky-400/40 hover:text-sky-200'
-            }`}
+            className={`flex h-9 w-9 items-center justify-center rounded-md border transition ${copilotOpen
+              ? 'border-sky-400/60 bg-sky-500/20 text-sky-200'
+              : 'border-white/10 bg-[#1d212a] text-slate-300 hover:border-sky-400/40 hover:text-sky-200'
+              }`}
           >
             <Bot className="h-4.5 w-4.5" />
           </button>
@@ -254,18 +250,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 {pathname === '/'
                   ? 'Project Hub'
                   : pathname.startsWith('/create')
-                  ? 'AI Generator'
-                  : pathname.startsWith('/library')
-                  ? 'Session Vault'
-                  : pathname.startsWith('/share')
-                  ? 'Demo Showcase'
-                  : pathname.startsWith('/creators')
-                  ? 'Producer Profiles'
-                  : pathname.startsWith('/login') || pathname.startsWith('/register')
-                  ? 'Cloud Account'
-                  : pathname.startsWith('/settings')
-                  ? 'Settings & Engine'
-                  : 'Trang 404'}
+                    ? 'AI Generator'
+                    : pathname.startsWith('/library')
+                      ? 'Session Vault'
+                      : pathname.startsWith('/share')
+                        ? 'Demo Showcase'
+                        : pathname.startsWith('/creators')
+                          ? 'Producer Profiles'
+                          : pathname.startsWith('/login') || pathname.startsWith('/register')
+                            ? 'Cloud Account'
+                            : pathname.startsWith('/settings')
+                              ? 'Settings & Engine'
+                              : 'Trang 404'}
               </span>
             </div>
 
@@ -284,11 +280,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 type="button"
                 onClick={() => setAuthModalOpen(true)}
                 aria-label={authenticated ? `Tài khoản ${user.display_name}` : 'Cloud Quota'}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded border px-2 py-1 text-xs font-semibold transition sm:px-2.5 ${
-                  authenticated
-                    ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
-                    : 'border-white/15 bg-[#232730] text-slate-200 hover:border-amber-400/50 hover:text-amber-200'
-                }`}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded border px-2 py-1 text-xs font-semibold transition sm:px-2.5 ${authenticated
+                  ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                  : 'border-white/15 bg-[#232730] text-slate-200 hover:border-amber-400/50 hover:text-amber-200'
+                  }`}
               >
                 {authenticated ? <UserCheck className="h-3.5 w-3.5" /> : <Cloud className="h-3.5 w-3.5" />}
                 <span className="hidden sm:inline">
@@ -327,11 +322,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 type="button"
                 onClick={() => setCopilotOpen((o) => !o)}
                 aria-label="AI Copilot"
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded border px-2 py-1 text-xs font-semibold transition sm:px-3 ${
-                  copilotOpen
-                    ? 'border-sky-400/60 bg-sky-500/20 text-sky-200'
-                    : 'border-white/15 bg-[#232730] text-slate-200 hover:border-sky-400/50 hover:text-sky-200'
-                }`}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded border px-2 py-1 text-xs font-semibold transition sm:px-3 ${copilotOpen
+                  ? 'border-sky-400/60 bg-sky-500/20 text-sky-200'
+                  : 'border-white/15 bg-[#232730] text-slate-200 hover:border-sky-400/50 hover:text-sky-200'
+                  }`}
               >
                 <Bot className="h-3.5 w-3.5" />
                 <span className="sm:hidden">AI</span>
@@ -397,9 +391,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <main
-            className={`min-w-0 min-h-0 flex-1 ${
-              isStudioRoute ? 'overflow-hidden p-1.5' : 'overflow-y-auto p-4 sm:p-5 md:p-6'
-            }`}
+            className={`min-w-0 min-h-0 flex-1 ${isStudioRoute ? 'overflow-hidden p-1.5' : 'overflow-y-auto p-4 sm:p-5 md:p-6'
+              }`}
           >
             {children}
           </main>
@@ -428,9 +421,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <Link
                   key={`mobile-${item.href}`}
                   to={item.href}
-                  className={`flex flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-semibold ${
-                    item.active ? 'text-amber-300' : 'text-slate-400 hover:text-slate-200'
-                  }`}
+                  className={`flex flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-semibold ${item.active ? 'text-amber-300' : 'text-slate-400 hover:text-slate-200'
+                    }`}
                 >
                   <Icon className="h-4 w-4" />
                   <span>{item.label}</span>

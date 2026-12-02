@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   Bot,
@@ -87,16 +87,18 @@ import {
 import { isForeignReadOnlyProject } from '@/lib/music/projectOwnership';
 import { getAudioBlob, getDraft, markDraftSaved, saveAudioBlob } from '@/lib/storage/indexeddb';
 import { useProjectSession } from '@/components/providers/ProjectProvider';
-import ConsoleMixerPanel from '@/components/studio/ConsoleMixerPanel';
-import StudioCollabPanel from '@/components/studio/StudioCollabPanel';
-import StudioPublishModal from '@/components/studio/StudioPublishModal';
-import StudioShortcutsModal from '@/components/studio/StudioShortcutsModal';
-import PianoRollEditor from '@/components/studio/PianoRollEditor';
-import PitchCurveEditor from '@/components/studio/PitchCurveEditor';
-import QuickStudioView from '@/components/studio/QuickStudioView';
 import StepSequencer from '@/components/studio/StepSequencer';
 import TimelineEditor from '@/components/studio/TimelineEditor';
-import VocalSongwritingPanel, { type OverdubAnchorMode } from '@/components/studio/VocalSongwritingPanel';
+import type { OverdubAnchorMode } from '@/components/studio/VocalSongwritingPanel';
+
+const ConsoleMixerPanel = lazy(() => import('@/components/studio/ConsoleMixerPanel'));
+const StudioCollabPanel = lazy(() => import('@/components/studio/StudioCollabPanel'));
+const StudioPublishModal = lazy(() => import('@/components/studio/StudioPublishModal'));
+const StudioShortcutsModal = lazy(() => import('@/components/studio/StudioShortcutsModal'));
+const PianoRollEditor = lazy(() => import('@/components/studio/PianoRollEditor'));
+const PitchCurveEditor = lazy(() => import('@/components/studio/PitchCurveEditor'));
+const QuickStudioView = lazy(() => import('@/components/studio/QuickStudioView'));
+const VocalSongwritingPanel = lazy(() => import('@/components/studio/VocalSongwritingPanel'));
 import type {
   AudioClip,
   AutoTunePreset,
@@ -370,7 +372,7 @@ export default function StudioPage() {
           setSelectedMicId(inputs[0].deviceId);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => {
       active = false;
     };
@@ -880,6 +882,8 @@ export default function StudioPage() {
           if (evt.type === 'completed') {
             setBusyJobTrack(null);
             if (evt.project_state) {
+              setUndoStack((s) => [...s.slice(-49), saved]);
+              setRedoStack([]);
               loadProjectIntoSession(evt.project_state, { dirty: true });
               void engine.syncFromProject(evt.project_state);
             }
@@ -924,6 +928,8 @@ export default function StudioPage() {
             setBusyJobTrack(null);
             setChordsDirty(false);
             if (evt.project_state) {
+              setUndoStack((s) => [...s.slice(-49), saved]);
+              setRedoStack([]);
               loadProjectIntoSession(evt.project_state, { dirty: true });
               void engine.syncFromProject(evt.project_state);
             }
@@ -1264,9 +1270,9 @@ export default function StudioPage() {
           rawBar >= secStart && rawBar <= secEnd
             ? rawBar
             : Math.min(
-                secEnd,
-                secStart + Math.floor((idx * Math.max(1, secEnd - secStart + 1)) / lineCount)
-              );
+              secEnd,
+              secStart + Math.floor((idx * Math.max(1, secEnd - secStart + 1)) / lineCount)
+            );
         return {
           ...line,
           section: sectionOverride,
@@ -1286,7 +1292,7 @@ export default function StudioPage() {
           },
         };
       });
-      await saveNow(true, nextState, collabCodeFromUrl).catch(() => {});
+      await saveNow(true, nextState, collabCodeFromUrl).catch(() => { });
       setStudioNotice(`Đã gợi ý lời đoạn ${sectionOverride} (Bar ${secStart}–${secEnd}).`);
       return alignedLines.length;
     } catch (err) {
@@ -2045,16 +2051,16 @@ export default function StudioPage() {
 
       const audioConstraint: MediaTrackConstraints | boolean = selectedMicId
         ? {
-            deviceId: { exact: selectedMicId },
-            echoCancellation: true,
-            noiseSuppression: false,
-            autoGainControl: false,
-          }
+          deviceId: { exact: selectedMicId },
+          echoCancellation: true,
+          noiseSuppression: false,
+          autoGainControl: false,
+        }
         : {
-            echoCancellation: true,
-            noiseSuppression: false,
-            autoGainControl: false,
-          };
+          echoCancellation: true,
+          noiseSuppression: false,
+          autoGainControl: false,
+        };
 
       const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
       if (countInBars > 0) {
@@ -2119,6 +2125,8 @@ export default function StudioPage() {
                 : upRes.project_state.tracks.vocal,
             },
           };
+          setUndoStack((s) => [...s.slice(-49), saved]);
+          setRedoStack([]);
           loadProjectIntoSession(synced, { dirty: false });
           await engine.syncFromProject(synced);
           setLastOverdubClipId(upRes.clip.id);
@@ -2525,8 +2533,10 @@ export default function StudioPage() {
         },
       };
     });
+    const nextLoopStart = Math.min(loopStartBar, nextBars);
+    if (nextLoopStart !== loopStartBar) setLoopStartBar(nextLoopStart);
     setLoopEndBar(nextBars + 1);
-    engine.setLoopRegionBars(loopStartBar, nextBars + 1);
+    engine.setLoopRegionBars(nextLoopStart, nextBars + 1);
     setStudioNotice(`Đã đổi độ dài Arrangement thành ${nextBars} Bars.`);
   };
 
@@ -2534,8 +2544,16 @@ export default function StudioPage() {
     <div className="flex h-full min-w-0 flex-col gap-1 overflow-hidden">
       {/* 1. PRO HARDWARE TOP TRANSPORT BAR (Single-row clean workstation bar) */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-white/10 bg-[#181b22] px-2 py-1">
-        {/* Left: Browser Toggle + Session Title + Transport Cluster + LCD + Edit Tools */}
+        {/* Left: Mobile Home + Browser Toggle + Session Title + Transport Cluster + LCD + Edit Tools */}
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+          <Link
+            to="/"
+            title="Về Project Hub"
+            aria-label="Về Project Hub"
+            className="inline-flex min-h-[28px] items-center gap-1 rounded border border-white/10 bg-[#111317] px-2 py-1 text-[11px] font-semibold text-slate-300 hover:bg-white/10 sm:hidden"
+          >
+            <span>Hub</span>
+          </Link>
           <button
             type="button"
             onClick={() => setBrowserOpen((o) => !o)}
@@ -2718,7 +2736,7 @@ export default function StudioPage() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
                 }}
-                className="w-10 bg-transparent font-bold tabular-nums text-white focus:outline-none"
+                className="w-10 rounded bg-transparent font-bold tabular-nums text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
               />
             </label>
             <span className="text-slate-700">|</span>
@@ -2738,7 +2756,7 @@ export default function StudioPage() {
                 }));
                 scheduleAutoFollowRetune(next);
               }}
-              className="bg-transparent font-bold text-emerald-300 focus:outline-none"
+              className="rounded bg-transparent font-bold text-emerald-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
             >
               {KEYS.map((k) => (
                 <option key={k} value={k} className="bg-slate-900">
@@ -2761,7 +2779,7 @@ export default function StudioPage() {
                 }));
                 scheduleAutoFollowRetune(next);
               }}
-              className="bg-transparent text-[11px] font-medium text-emerald-200 focus:outline-none"
+              className="rounded bg-transparent text-[11px] font-medium text-emerald-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
             >
               {SCALES.map((sc) => (
                 <option key={sc} value={sc} className="bg-slate-900">
@@ -2781,7 +2799,7 @@ export default function StudioPage() {
                   analysis: { ...p.analysis, time_signature: e.target.value },
                 }))
               }
-              className="bg-transparent text-[11px] font-bold text-sky-300 focus:outline-none"
+              className="rounded bg-transparent text-[11px] font-bold text-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
             >
               <option value="4/4" className="bg-slate-900">4/4</option>
               <option value="3/4" className="bg-slate-900">3/4</option>
@@ -2985,8 +3003,8 @@ export default function StudioPage() {
             }}
             title="Xuất bản & Chia sẻ link Demo công khai"
             className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold transition ${project.visibility === 'public' && project.share_slug
-                ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
-                : 'border-white/15 bg-[#232730] text-slate-200 hover:border-amber-400/50 hover:text-amber-200'
+              ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+              : 'border-white/15 bg-[#232730] text-slate-200 hover:border-amber-400/50 hover:text-amber-200'
               }`}
           >
             {project.visibility === 'public' && project.share_slug ? (
@@ -3012,8 +3030,8 @@ export default function StudioPage() {
             title="Lưu & Khôi phục Lịch sử Phiên bản (Checkpoints)"
             data-testid="studio-versions-btn"
             className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold transition ${collabOpen && collabDrawerTab === 'versions'
-                ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
-                : 'border-white/15 bg-[#232730] text-slate-300 hover:bg-white/10'
+              ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+              : 'border-white/15 bg-[#232730] text-slate-300 hover:bg-white/10'
               }`}
           >
             <History className="h-3.5 w-3.5 text-emerald-400" />
@@ -3035,8 +3053,8 @@ export default function StudioPage() {
             title="Phòng cộng tác Realtime & Ghi chú Bar"
             data-testid="studio-collab-btn"
             className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold transition ${collabOpen || collab.wsConnected
-                ? 'border-sky-400/50 bg-sky-500/20 text-sky-200'
-                : 'border-white/15 bg-[#232730] text-slate-300 hover:bg-white/10'
+              ? 'border-sky-400/50 bg-sky-500/20 text-sky-200'
+              : 'border-white/15 bg-[#232730] text-slate-300 hover:bg-white/10'
               }`}
           >
             <Users className="h-3.5 w-3.5" />
@@ -3132,24 +3150,26 @@ export default function StudioPage() {
 
       {/* 2. QUICK MODE STREAMLINED VIEW OR 3-PANE PRO DAW WORKSTATION */}
       {studioMode === 'quick' ? (
-        <QuickStudioView
-          project={project}
-          transport={transport}
-          waveformPeaks={engine.getWaveformPeaksForSlot(
-            transport.abMode === 'raw' ? 'raw' : transport.abMode === 'autotune' ? 'autotune' : 'dry',
-            96
-          )}
-          regenFullBusy={regenFullBusy}
-          regenProgress={regenProgress}
-          onSwitchToPro={() => setStudioMode('pro')}
-          onSetABMode={(id) => engine.setABMode(id)}
-          onSeek={(sec) => engine.seek(sec)}
-          onMutateWithUndo={mutateWithUndo}
-          onRegenerateFullSong={() => void handleRegenerateFullSong()}
-          onCancelRegenJob={() => void handleCancelRegenJob()}
-          onExport={(fmt, bitrate) => void handleExport(fmt, bitrate)}
-          onSaveAimusic={() => void handleSaveAimusic()}
-        />
+        <Suspense fallback={<div className="flex flex-1 items-center justify-center text-xs text-slate-400">Đang tải Quick Studio...</div>}>
+          <QuickStudioView
+            project={project}
+            transport={transport}
+            waveformPeaks={engine.getWaveformPeaksForSlot(
+              transport.abMode === 'raw' ? 'raw' : transport.abMode === 'autotune' ? 'autotune' : 'dry',
+              96
+            )}
+            regenFullBusy={regenFullBusy}
+            regenProgress={regenProgress}
+            onSwitchToPro={() => setStudioMode('pro')}
+            onSetABMode={(id) => engine.setABMode(id)}
+            onSeek={(sec) => engine.seek(sec)}
+            onMutateWithUndo={mutateWithUndo}
+            onRegenerateFullSong={() => void handleRegenerateFullSong()}
+            onCancelRegenJob={() => void handleCancelRegenJob()}
+            onExport={(fmt, bitrate) => void handleExport(fmt, bitrate)}
+            onSaveAimusic={() => void handleSaveAimusic()}
+          />
+        </Suspense>
       ) : (
         <div className="relative flex min-h-0 flex-1 gap-1.5 overflow-hidden">
           {/* LEFT DAW BROWSER & TRACK INSPECTOR (Responsive Overlay Drawer on <1024px, Docked on lg+) */}
@@ -3614,522 +3634,524 @@ export default function StudioPage() {
 
               {dockOpen && (
                 <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-2.5">
-                  {activeTab === 'sequencer' && (
-                    <StepSequencer
-                      project={project}
-                      transport={transport}
-                      onMutateWithUndo={mutateWithUndo}
-                      onAuditionNote={(pitch, tid) => engine.auditionMidiNote(pitch, tid)}
-                      onNotice={setStudioNotice}
-                    />
-                  )}
-
-                  {activeTab === 'mixer' && (
-                    <ConsoleMixerPanel
-                      project={project}
-                      trackKeys={trackKeys}
-                      instruments={INSTRUMENTS}
-                      transport={transport}
-                      fxBusUi={fxBusUi}
-                      autoMixBusy={autoMixBusy}
-                      onToggleTrackFlag={handleToggleTrackFlag}
-                      onMutateWithUndo={mutateWithUndo}
-                      onUpdateProject={updateProject}
-                      onChannelEq={handleChannelEq}
-                      onChannelSend={handleChannelSend}
-                      onTrackVolumePan={handleTrackVolumePan}
-                      onFxBusChange={handleFxBusChange}
-                      onAutoMix={() => void handleAutoMix()}
-                    />
-                  )}
-
-                  {/* Tab 2: Interactive Piano Roll */}
-                  {activeTab === 'piano_roll' && (
-                    <PianoRollEditor
-                      project={project}
-                      transport={transport}
-                      selectedTrack={selectedTrack}
-                      snapGrid={snapGrid}
-                      onSelectTrack={setSelectedTrack}
-                      onMutateWithUndo={mutateWithUndo}
-                      onAuditionNote={(pitch, trackId) => engine.auditionMidiNote(pitch, trackId)}
-                      onNotice={setStudioNotice}
-                    />
-                  )}
-
-                  {/* Tab 3: Auto-Tune Pro VST Rack */}
-                  {activeTab === 'autotune' && (
-                    <div className="grid items-end gap-4 rounded-xl border border-white/[0.08] bg-[#1b1e25] p-4 sm:grid-cols-2 lg:grid-cols-5">
-                      <div>
-                        <span className="mb-1.5 block text-[11px] font-medium text-slate-400">
-                          Key &amp; Scale
-                        </span>
-                        <div className="flex gap-1.5">
-                          <select
-                            id="studio-autotune-key"
-                            name="autotuneKey"
-                            aria-label="Auto-Tune Key"
-                            value={project.autotune_settings.key}
-                            onChange={(e) =>
-                              updateProject((p) => ({
-                                ...p,
-                                autotune_settings: {
-                                  ...p.autotune_settings,
-                                  enabled: true,
-                                  preset:
-                                    p.autotune_settings.preset === 'off'
-                                      ? 'balanced'
-                                      : p.autotune_settings.preset,
-                                  auto_follow_project_key: false,
-                                  key: e.target.value,
-                                },
-                              }))
-                            }
-                            className="rounded-lg border border-white/15 bg-[#0b0d11] px-2.5 py-1.5 text-xs font-semibold text-white"
-                          >
-                            {KEYS.map((k) => (
-                              <option key={k} value={k}>
-                                {k}
-                              </option>
-                            ))}
-                          </select>
-                          <select
-                            id="studio-autotune-scale"
-                            name="autotuneScale"
-                            aria-label="Auto-Tune Scale"
-                            value={project.autotune_settings.scale}
-                            onChange={(e) =>
-                              updateProject((p) => ({
-                                ...p,
-                                autotune_settings: {
-                                  ...p.autotune_settings,
-                                  enabled: true,
-                                  preset:
-                                    p.autotune_settings.preset === 'off'
-                                      ? 'balanced'
-                                      : p.autotune_settings.preset,
-                                  auto_follow_project_key: false,
-                                  scale: e.target.value,
-                                },
-                              }))
-                            }
-                            className="flex-1 rounded-lg border border-white/15 bg-[#0b0d11] px-2.5 py-1.5 text-xs text-white"
-                          >
-                            {SCALES.map((sc) => (
-                              <option key={sc} value={sc}>
-                                {sc}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      </div>
-
-                      <div>
-                        <label
-                          htmlFor="studio-autotune-retune"
-                          className="mb-1.5 block text-[11px] font-medium text-slate-300"
-                        >
-                          Retune Speed ({project.autotune_settings.retune_speed_ms} ms)
-                        </label>
-                        <input
-                          id="studio-autotune-retune"
-                          name="retuneSpeedMs"
-                          type="range"
-                          min={0}
-                          max={200}
-                          value={project.autotune_settings.retune_speed_ms}
-                          onChange={(e) =>
-                            updateProject((p) => ({
-                              ...p,
-                              autotune_settings: {
-                                ...p.autotune_settings,
-                                enabled: true,
-                                preset:
-                                  p.autotune_settings.preset === 'off'
-                                    ? 'balanced'
-                                    : p.autotune_settings.preset,
-                                retune_speed_ms: Number(e.target.value),
-                              },
-                            }))
-                          }
-                          className="w-full accent-amber-400"
-                        />
-                      </div>
-
-                      <div>
-                        <label
-                          htmlFor="studio-autotune-humanize"
-                          className="mb-1.5 block text-[11px] font-medium text-slate-300"
-                        >
-                          Humanize ({Math.round(project.autotune_settings.humanize * 100)}%)
-                        </label>
-                        <input
-                          id="studio-autotune-humanize"
-                          name="autotuneHumanize"
-                          type="range"
-                          min={0}
-                          max={100}
-                          value={Math.round(project.autotune_settings.humanize * 100)}
-                          onChange={(e) =>
-                            updateProject((p) => ({
-                              ...p,
-                              autotune_settings: {
-                                ...p.autotune_settings,
-                                enabled: true,
-                                preset:
-                                  p.autotune_settings.preset === 'off'
-                                    ? 'balanced'
-                                    : p.autotune_settings.preset,
-                                humanize: Number(e.target.value) / 100,
-                              },
-                            }))
-                          }
-                          className="w-full accent-amber-400"
-                        />
-                      </div>
-
-                      <div>
-                        <label
-                          htmlFor="studio-autotune-mix"
-                          className="mb-1.5 block text-[11px] font-medium text-slate-300"
-                        >
-                          Dry/Wet Mix ({project.autotune_settings.mix_percent}%)
-                        </label>
-                        <input
-                          id="studio-autotune-mix"
-                          name="autotuneMixPercent"
-                          type="range"
-                          min={0}
-                          max={100}
-                          value={project.autotune_settings.mix_percent}
-                          onChange={(e) =>
-                            updateProject((p) => ({
-                              ...p,
-                              autotune_settings: {
-                                ...p.autotune_settings,
-                                enabled: true,
-                                preset:
-                                  p.autotune_settings.preset === 'off'
-                                    ? 'balanced'
-                                    : p.autotune_settings.preset,
-                                mix_percent: Number(e.target.value),
-                              },
-                            }))
-                          }
-                          className="w-full accent-emerald-400"
-                        />
-                      </div>
-
-                      <div className="flex flex-col gap-2">
-                        <label
-                          htmlFor="studio-autotune-autofollow"
-                          className="flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-300"
-                        >
-                          <input
-                            id="studio-autotune-autofollow"
-                            name="autoFollowProjectKey"
-                            type="checkbox"
-                            checked={project.autotune_settings.auto_follow_project_key}
-                            onChange={(e) =>
-                              updateProject((p) => ({
-                                ...p,
-                                autotune_settings: {
-                                  ...p.autotune_settings,
-                                  auto_follow_project_key: e.target.checked,
-                                },
-                              }))
-                            }
-                            className="accent-amber-400"
-                          />
-                          <span>Auto-Follow Key</span>
-                        </label>
-                        <button
-                          type="button"
-                          disabled={
-                            !project.audio_assets.dry_denoised_ref &&
-                            !project.audio_assets.raw_input_ref
-                          }
-                          title={
-                            project.audio_assets.dry_denoised_ref ||
-                            project.audio_assets.raw_input_ref
-                              ? 'Áp dụng cài đặt Auto-Tune lên Vocal'
-                              : 'Cần thu hoặc tải giọng hát để chạy Auto-Tune DSP'
-                          }
-                          onClick={() => void handleApplyAutotunePro()}
-                          className="rounded-md bg-amber-500 px-3.5 py-1.5 text-xs font-bold text-black hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
-                        >
-                          Áp dụng Auto-Tune
-                        </button>
-                        {!project.audio_assets.dry_denoised_ref &&
-                          !project.audio_assets.raw_input_ref && (
-                            <span className="text-[10px] text-slate-400">
-                              Chưa có vocal audio (hãy thu Rec Mic hoặc tải giọng hát trước).
-                            </span>
-                          )}
-                      </div>
-                      <div className="sm:col-span-2 lg:col-span-3">
-                        <PitchCurveEditor
-                          notes={project.analysis.raw_melody_midi || []}
-                          musicalKey={project.autotune_settings.key || project.analysis.detected_key}
-                          scale={project.autotune_settings.scale || project.analysis.detected_scale}
-                          onUpdateNotes={(nextMelody) =>
-                            mutateWithUndo((prev) => ({
-                              ...prev,
-                              analysis: {
-                                ...prev.analysis,
-                                raw_melody_midi: nextMelody,
-                              },
-                            }))
-                          }
-                          onApplyResynth={() => void handleApplyAutotunePro()}
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Tab 4: Lyrics, Vocal Booth & Beat-Entry Map */}
-                  {activeTab === 'lyrics' && (
-                    <div className="space-y-3">
-                      <VocalSongwritingPanel
+                  <Suspense fallback={<div className="p-4 text-xs text-slate-400">Đang tải module...</div>}>
+                    {activeTab === 'sequencer' && (
+                      <StepSequencer
                         project={project}
-                        currentBar={currentBarNow}
-                        loopStartBar={loopStartBar}
-                        isOverdubbing={isOverdubbing}
-                        countInBeatLeft={countInBeatLeft}
-                        overdubAnchorMode={overdubAnchorMode}
-                        countInBars={countInBars}
-                        selectedMicId={selectedMicId}
-                        micDevices={micDevices}
-                        overdubOffsetMs={overdubOffsetMs}
-                        autoLatencyMs={engine.getEstimatedOutputLatencyMs()}
-                        clipUploadBusy={clipUploadBusy}
-                        lyricLoading={lyricLoading}
-                        aiSynthBusy={aiSynthBusy}
-                        selectedVoice={selectedAiVoice}
-                        onChangeAnchorMode={setOverdubAnchorMode}
-                        onChangeCountInBars={setCountInBars}
-                        onChangeMicId={setSelectedMicId}
-                        onChangeOffsetMs={setOverdubOffsetMs}
-                        onChangeVoice={setSelectedAiVoice}
-                        onStartSyncedOverdub={(bar) => void handleStartSyncedOverdub(bar)}
-                        onUploadVocalClip={(file, bar) => void handleUploadVocalClip(file, bar)}
-                        onSeekAndPlaySection={handleSeekAndPlaySection}
-                        onSuggestLyricsForSection={(secName, bar) =>
-                          void handleSuggestLyrics(secName, bar)
-                        }
-                        onSynthesizeAiVocal={(text, bar, v) =>
-                          void handleSynthesizeAiVocal(text, bar, v)
-                        }
+                        transport={transport}
+                        onMutateWithUndo={mutateWithUndo}
+                        onAuditionNote={(pitch, tid) => engine.auditionMidiNote(pitch, tid)}
+                        onNotice={setStudioNotice}
                       />
-                      <div className="flex flex-wrap items-center gap-2">
-                        <select
-                          id="studio-lyric-lang"
-                          name="lyricLanguage"
-                          aria-label="Ngôn ngữ lời bài hát"
-                          value={project.lyrics.language}
-                          onChange={(e) =>
-                            updateProject((p) => ({
-                              ...p,
-                              lyrics: { ...p.lyrics, language: e.target.value },
-                            }))
-                          }
-                          className="rounded-xl border border-white/15 bg-[#0b0d11] px-3 py-1.5 text-xs text-white"
-                        >
-                          <option value="vi">Tiếng Việt</option>
-                          <option value="en">Tiếng Anh</option>
-                          <option value="bilingual">Song ngữ</option>
-                        </select>
-                        <input
-                          id="studio-lyric-topic"
-                          name="lyricTopic"
-                          aria-label="Chủ đề lời bài hát"
-                          type="text"
-                          value={lyricTopic}
-                          onChange={(e) => setLyricTopic(e.target.value)}
-                          placeholder="Chủ đề lời bài hát..."
-                          className="min-w-0 flex-1 rounded-xl border border-white/15 bg-[#0b0d11] px-3 py-1.5 text-xs text-white"
-                        />
-                        <button
-                          type="button"
-                          disabled={lyricLoading}
-                          onClick={() => void handleSuggestLyrics()}
-                          className="flex items-center gap-1.5 rounded-md bg-amber-500 px-3.5 py-1.5 text-xs font-bold text-black hover:bg-amber-400 disabled:opacity-50"
-                        >
-                          <Sparkles className="h-3.5 w-3.5" />
-                          <span>{lyricLoading ? 'Đang gợi ý...' : 'AI Gợi ý lời'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const totalBars = Math.max(4, project.song_structure.total_bars || 8);
-                            const lines = project.lyrics.lines;
-                            const last = lines[lines.length - 1];
-                            const nextBar = last
-                              ? Math.min(totalBars, last.bar + 1)
-                              : Math.max(1, currentBar);
-                            const matchSection =
-                              project.song_structure.sections.find(
-                                (s) => nextBar >= s.start_bar && nextBar < s.start_bar + s.bars
-                              )?.name ||
-                              last?.section ||
-                              'Verse';
-                            mutateWithUndo((p) => ({
-                              ...p,
-                              lyrics: {
-                                ...p.lyrics,
-                                lines: [
-                                  ...p.lyrics.lines,
-                                  { section: matchSection, bar: nextBar, text: '' },
-                                ].sort((a, b) => a.bar - b.bar),
-                              },
-                            }));
-                          }}
-                          className="flex items-center gap-1 rounded-md border border-white/15 bg-[#1b1e25] px-3 py-1.5 text-xs font-semibold text-white hover:border-amber-400/50 hover:bg-[#242832]"
-                        >
-                          <Plus className="h-3.5 w-3.5 text-amber-400" />
-                          <span>Thêm dòng</span>
-                        </button>
-                      </div>
+                    )}
 
-                      {project.lyrics.lines.length > 0 && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-gradient-to-r from-[#1b1e25] via-[#181b22] to-emerald-950/40 px-4 py-2.5">
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
-                              <span>Karaoke Sync • Bar {currentBar}:{currentBeat}</span>
-                              {activeLyricIdx >= 0 && (
-                                <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-emerald-200">
-                                  {project.lyrics.lines[activeLyricIdx].section}
-                                </span>
-                              )}
-                            </div>
-                            <p className="mt-0.5 truncate text-sm font-bold text-white">
-                              {activeLyricIdx >= 0
-                                ? project.lyrics.lines[activeLyricIdx].text || '(Chưa nhập lời)'
-                                : 'Chuẩn bị vào câu hát...'}
-                            </p>
-                            {activeLyricIdx >= 0 && activeLyricIdx + 1 < project.lyrics.lines.length && (
-                              <p className="truncate text-[11px] text-slate-400">
-                                Tiếp theo (b{project.lyrics.lines[activeLyricIdx + 1].bar}):{' '}
-                                {project.lyrics.lines[activeLyricIdx + 1].text}
-                              </p>
-                            )}
+                    {activeTab === 'mixer' && (
+                      <ConsoleMixerPanel
+                        project={project}
+                        trackKeys={trackKeys}
+                        instruments={INSTRUMENTS}
+                        transport={transport}
+                        fxBusUi={fxBusUi}
+                        autoMixBusy={autoMixBusy}
+                        onToggleTrackFlag={handleToggleTrackFlag}
+                        onMutateWithUndo={mutateWithUndo}
+                        onUpdateProject={updateProject}
+                        onChannelEq={handleChannelEq}
+                        onChannelSend={handleChannelSend}
+                        onTrackVolumePan={handleTrackVolumePan}
+                        onFxBusChange={handleFxBusChange}
+                        onAutoMix={() => void handleAutoMix()}
+                      />
+                    )}
+
+                    {/* Tab 2: Interactive Piano Roll */}
+                    {activeTab === 'piano_roll' && (
+                      <PianoRollEditor
+                        project={project}
+                        transport={transport}
+                        selectedTrack={selectedTrack}
+                        snapGrid={snapGrid}
+                        onSelectTrack={setSelectedTrack}
+                        onMutateWithUndo={mutateWithUndo}
+                        onAuditionNote={(pitch, trackId) => engine.auditionMidiNote(pitch, trackId)}
+                        onNotice={setStudioNotice}
+                      />
+                    )}
+
+                    {/* Tab 3: Auto-Tune Pro VST Rack */}
+                    {activeTab === 'autotune' && (
+                      <div className="grid items-end gap-4 rounded-xl border border-white/[0.08] bg-[#1b1e25] p-4 sm:grid-cols-2 lg:grid-cols-5">
+                        <div>
+                          <span className="mb-1.5 block text-[11px] font-medium text-slate-400">
+                            Key &amp; Scale
+                          </span>
+                          <div className="flex gap-1.5">
+                            <select
+                              id="studio-autotune-key"
+                              name="autotuneKey"
+                              aria-label="Auto-Tune Key"
+                              value={project.autotune_settings.key}
+                              onChange={(e) =>
+                                updateProject((p) => ({
+                                  ...p,
+                                  autotune_settings: {
+                                    ...p.autotune_settings,
+                                    enabled: true,
+                                    preset:
+                                      p.autotune_settings.preset === 'off'
+                                        ? 'balanced'
+                                        : p.autotune_settings.preset,
+                                    auto_follow_project_key: false,
+                                    key: e.target.value,
+                                  },
+                                }))
+                              }
+                              className="rounded-lg border border-white/15 bg-[#0b0d11] px-2.5 py-1.5 text-xs font-semibold text-white"
+                            >
+                              {KEYS.map((k) => (
+                                <option key={k} value={k}>
+                                  {k}
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              id="studio-autotune-scale"
+                              name="autotuneScale"
+                              aria-label="Auto-Tune Scale"
+                              value={project.autotune_settings.scale}
+                              onChange={(e) =>
+                                updateProject((p) => ({
+                                  ...p,
+                                  autotune_settings: {
+                                    ...p.autotune_settings,
+                                    enabled: true,
+                                    preset:
+                                      p.autotune_settings.preset === 'off'
+                                        ? 'balanced'
+                                        : p.autotune_settings.preset,
+                                    auto_follow_project_key: false,
+                                    scale: e.target.value,
+                                  },
+                                }))
+                              }
+                              className="flex-1 rounded-lg border border-white/15 bg-[#0b0d11] px-2.5 py-1.5 text-xs text-white"
+                            >
+                              {SCALES.map((sc) => (
+                                <option key={sc} value={sc}>
+                                  {sc}
+                                </option>
+                              ))}
+                            </select>
                           </div>
                         </div>
-                      )}
 
-                      <div className="space-y-1.5">
-                        {project.lyrics.lines.map((line, i) => {
-                          const isActiveLine = i === activeLyricIdx;
-                          const maxBars = Math.max(4, project.song_structure.total_bars || 8);
-                          return (
-                            <div
-                              key={i}
-                              className={`flex flex-wrap items-center gap-1.5 rounded-lg p-1 text-xs transition ${isActiveLine
-                                ? 'border border-emerald-400/60 bg-emerald-500/15 ring-1 ring-emerald-400/30'
-                                : 'border border-white/[0.04] bg-white/[0.015]'
-                                }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => engine.seekToBar(line.bar)}
-                                title={`Nhảy tới Bar ${line.bar}`}
-                                className={`shrink-0 rounded px-2 py-1 font-mono text-[10px] font-bold transition ${isActiveLine
-                                  ? 'bg-emerald-400 text-slate-950'
-                                  : 'bg-white/10 text-amber-200 hover:bg-white/20'
+                        <div>
+                          <label
+                            htmlFor="studio-autotune-retune"
+                            className="mb-1.5 block text-[11px] font-medium text-slate-300"
+                          >
+                            Retune Speed ({project.autotune_settings.retune_speed_ms} ms)
+                          </label>
+                          <input
+                            id="studio-autotune-retune"
+                            name="retuneSpeedMs"
+                            type="range"
+                            min={0}
+                            max={200}
+                            value={project.autotune_settings.retune_speed_ms}
+                            onChange={(e) =>
+                              updateProject((p) => ({
+                                ...p,
+                                autotune_settings: {
+                                  ...p.autotune_settings,
+                                  enabled: true,
+                                  preset:
+                                    p.autotune_settings.preset === 'off'
+                                      ? 'balanced'
+                                      : p.autotune_settings.preset,
+                                  retune_speed_ms: Number(e.target.value),
+                                },
+                              }))
+                            }
+                            className="w-full accent-amber-400"
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="studio-autotune-humanize"
+                            className="mb-1.5 block text-[11px] font-medium text-slate-300"
+                          >
+                            Humanize ({Math.round(project.autotune_settings.humanize * 100)}%)
+                          </label>
+                          <input
+                            id="studio-autotune-humanize"
+                            name="autotuneHumanize"
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={Math.round(project.autotune_settings.humanize * 100)}
+                            onChange={(e) =>
+                              updateProject((p) => ({
+                                ...p,
+                                autotune_settings: {
+                                  ...p.autotune_settings,
+                                  enabled: true,
+                                  preset:
+                                    p.autotune_settings.preset === 'off'
+                                      ? 'balanced'
+                                      : p.autotune_settings.preset,
+                                  humanize: Number(e.target.value) / 100,
+                                },
+                              }))
+                            }
+                            className="w-full accent-amber-400"
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="studio-autotune-mix"
+                            className="mb-1.5 block text-[11px] font-medium text-slate-300"
+                          >
+                            Dry/Wet Mix ({project.autotune_settings.mix_percent}%)
+                          </label>
+                          <input
+                            id="studio-autotune-mix"
+                            name="autotuneMixPercent"
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={project.autotune_settings.mix_percent}
+                            onChange={(e) =>
+                              updateProject((p) => ({
+                                ...p,
+                                autotune_settings: {
+                                  ...p.autotune_settings,
+                                  enabled: true,
+                                  preset:
+                                    p.autotune_settings.preset === 'off'
+                                      ? 'balanced'
+                                      : p.autotune_settings.preset,
+                                  mix_percent: Number(e.target.value),
+                                },
+                              }))
+                            }
+                            className="w-full accent-emerald-400"
+                          />
+                        </div>
+
+                        <div className="flex flex-col gap-2">
+                          <label
+                            htmlFor="studio-autotune-autofollow"
+                            className="flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-300"
+                          >
+                            <input
+                              id="studio-autotune-autofollow"
+                              name="autoFollowProjectKey"
+                              type="checkbox"
+                              checked={project.autotune_settings.auto_follow_project_key}
+                              onChange={(e) =>
+                                updateProject((p) => ({
+                                  ...p,
+                                  autotune_settings: {
+                                    ...p.autotune_settings,
+                                    auto_follow_project_key: e.target.checked,
+                                  },
+                                }))
+                              }
+                              className="accent-amber-400"
+                            />
+                            <span>Auto-Follow Key</span>
+                          </label>
+                          <button
+                            type="button"
+                            disabled={
+                              !project.audio_assets.dry_denoised_ref &&
+                              !project.audio_assets.raw_input_ref
+                            }
+                            title={
+                              project.audio_assets.dry_denoised_ref ||
+                                project.audio_assets.raw_input_ref
+                                ? 'Áp dụng cài đặt Auto-Tune lên Vocal'
+                                : 'Cần thu hoặc tải giọng hát để chạy Auto-Tune DSP'
+                            }
+                            onClick={() => void handleApplyAutotunePro()}
+                            className="rounded-md bg-amber-500 px-3.5 py-1.5 text-xs font-bold text-black hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
+                          >
+                            Áp dụng Auto-Tune
+                          </button>
+                          {!project.audio_assets.dry_denoised_ref &&
+                            !project.audio_assets.raw_input_ref && (
+                              <span className="text-[10px] text-slate-400">
+                                Chưa có vocal audio (hãy thu Rec Mic hoặc tải giọng hát trước).
+                              </span>
+                            )}
+                        </div>
+                        <div className="sm:col-span-2 lg:col-span-3">
+                          <PitchCurveEditor
+                            notes={project.analysis.raw_melody_midi || []}
+                            musicalKey={project.autotune_settings.key || project.analysis.detected_key}
+                            scale={project.autotune_settings.scale || project.analysis.detected_scale}
+                            onUpdateNotes={(nextMelody) =>
+                              mutateWithUndo((prev) => ({
+                                ...prev,
+                                analysis: {
+                                  ...prev.analysis,
+                                  raw_melody_midi: nextMelody,
+                                },
+                              }))
+                            }
+                            onApplyResynth={() => void handleApplyAutotunePro()}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Tab 4: Lyrics, Vocal Booth & Beat-Entry Map */}
+                    {activeTab === 'lyrics' && (
+                      <div className="space-y-3">
+                        <VocalSongwritingPanel
+                          project={project}
+                          currentBar={currentBarNow}
+                          loopStartBar={loopStartBar}
+                          isOverdubbing={isOverdubbing}
+                          countInBeatLeft={countInBeatLeft}
+                          overdubAnchorMode={overdubAnchorMode}
+                          countInBars={countInBars}
+                          selectedMicId={selectedMicId}
+                          micDevices={micDevices}
+                          overdubOffsetMs={overdubOffsetMs}
+                          autoLatencyMs={engine.getEstimatedOutputLatencyMs()}
+                          clipUploadBusy={clipUploadBusy}
+                          lyricLoading={lyricLoading}
+                          aiSynthBusy={aiSynthBusy}
+                          selectedVoice={selectedAiVoice}
+                          onChangeAnchorMode={setOverdubAnchorMode}
+                          onChangeCountInBars={setCountInBars}
+                          onChangeMicId={setSelectedMicId}
+                          onChangeOffsetMs={setOverdubOffsetMs}
+                          onChangeVoice={setSelectedAiVoice}
+                          onStartSyncedOverdub={(bar) => void handleStartSyncedOverdub(bar)}
+                          onUploadVocalClip={(file, bar) => void handleUploadVocalClip(file, bar)}
+                          onSeekAndPlaySection={handleSeekAndPlaySection}
+                          onSuggestLyricsForSection={(secName, bar) =>
+                            void handleSuggestLyrics(secName, bar)
+                          }
+                          onSynthesizeAiVocal={(text, bar, v) =>
+                            void handleSynthesizeAiVocal(text, bar, v)
+                          }
+                        />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            id="studio-lyric-lang"
+                            name="lyricLanguage"
+                            aria-label="Ngôn ngữ lời bài hát"
+                            value={project.lyrics.language}
+                            onChange={(e) =>
+                              updateProject((p) => ({
+                                ...p,
+                                lyrics: { ...p.lyrics, language: e.target.value },
+                              }))
+                            }
+                            className="rounded-xl border border-white/15 bg-[#0b0d11] px-3 py-1.5 text-xs text-white"
+                          >
+                            <option value="vi">Tiếng Việt</option>
+                            <option value="en">Tiếng Anh</option>
+                            <option value="bilingual">Song ngữ</option>
+                          </select>
+                          <input
+                            id="studio-lyric-topic"
+                            name="lyricTopic"
+                            aria-label="Chủ đề lời bài hát"
+                            type="text"
+                            value={lyricTopic}
+                            onChange={(e) => setLyricTopic(e.target.value)}
+                            placeholder="Chủ đề lời bài hát..."
+                            className="min-w-0 flex-1 rounded-xl border border-white/15 bg-[#0b0d11] px-3 py-1.5 text-xs text-white"
+                          />
+                          <button
+                            type="button"
+                            disabled={lyricLoading}
+                            onClick={() => void handleSuggestLyrics()}
+                            className="flex items-center gap-1.5 rounded-md bg-amber-500 px-3.5 py-1.5 text-xs font-bold text-black hover:bg-amber-400 disabled:opacity-50"
+                          >
+                            <Sparkles className="h-3.5 w-3.5" />
+                            <span>{lyricLoading ? 'Đang gợi ý...' : 'AI Gợi ý lời'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const totalBars = Math.max(4, project.song_structure.total_bars || 8);
+                              const lines = project.lyrics.lines;
+                              const last = lines[lines.length - 1];
+                              const nextBar = last
+                                ? Math.min(totalBars, last.bar + 1)
+                                : Math.max(1, currentBar);
+                              const matchSection =
+                                project.song_structure.sections.find(
+                                  (s) => nextBar >= s.start_bar && nextBar < s.start_bar + s.bars
+                                )?.name ||
+                                last?.section ||
+                                'Verse';
+                              mutateWithUndo((p) => ({
+                                ...p,
+                                lyrics: {
+                                  ...p.lyrics,
+                                  lines: [
+                                    ...p.lyrics.lines,
+                                    { section: matchSection, bar: nextBar, text: '' },
+                                  ].sort((a, b) => a.bar - b.bar),
+                                },
+                              }));
+                            }}
+                            className="flex items-center gap-1 rounded-md border border-white/15 bg-[#1b1e25] px-3 py-1.5 text-xs font-semibold text-white hover:border-amber-400/50 hover:bg-[#242832]"
+                          >
+                            <Plus className="h-3.5 w-3.5 text-amber-400" />
+                            <span>Thêm dòng</span>
+                          </button>
+                        </div>
+
+                        {project.lyrics.lines.length > 0 && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-gradient-to-r from-[#1b1e25] via-[#181b22] to-emerald-950/40 px-4 py-2.5">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                                <span>Karaoke Sync • Bar {currentBar}:{currentBeat}</span>
+                                {activeLyricIdx >= 0 && (
+                                  <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-emerald-200">
+                                    {project.lyrics.lines[activeLyricIdx].section}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="mt-0.5 truncate text-sm font-bold text-white">
+                                {activeLyricIdx >= 0
+                                  ? project.lyrics.lines[activeLyricIdx].text || '(Chưa nhập lời)'
+                                  : 'Chuẩn bị vào câu hát...'}
+                              </p>
+                              {activeLyricIdx >= 0 && activeLyricIdx + 1 < project.lyrics.lines.length && (
+                                <p className="truncate text-[11px] text-slate-400">
+                                  Tiếp theo (b{project.lyrics.lines[activeLyricIdx + 1].bar}):{' '}
+                                  {project.lyrics.lines[activeLyricIdx + 1].text}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="space-y-1.5">
+                          {project.lyrics.lines.map((line, i) => {
+                            const isActiveLine = i === activeLyricIdx;
+                            const maxBars = Math.max(4, project.song_structure.total_bars || 8);
+                            return (
+                              <div
+                                key={i}
+                                className={`flex flex-wrap items-center gap-1.5 rounded-lg p-1 text-xs transition ${isActiveLine
+                                  ? 'border border-emerald-400/60 bg-emerald-500/15 ring-1 ring-emerald-400/30'
+                                  : 'border border-white/[0.04] bg-white/[0.015]'
                                   }`}
                               >
-                                ▶ b{line.bar}
-                              </button>
-                              <input
-                                id={`studio-lyric-section-${i}`}
-                                name={`lyricSection_${i}`}
-                                aria-label={`Section dòng ${i + 1}`}
-                                value={line.section}
-                                onChange={(e) =>
-                                  updateProject((p) => {
-                                    const next = [...p.lyrics.lines];
-                                    next[i] = { ...next[i], section: e.target.value };
-                                    return { ...p, lyrics: { ...p.lyrics, lines: next } };
-                                  })
-                                }
-                                className="w-20 shrink-0 rounded border border-white/10 bg-[#0b0d11] px-2 py-1 text-[11px] font-medium text-amber-200"
-                              />
-                              <label
-                                htmlFor={`studio-lyric-bar-${i}`}
-                                className="flex items-center gap-1 text-[10px] text-slate-400"
-                              >
-                                <span>b</span>
+                                <button
+                                  type="button"
+                                  onClick={() => engine.seekToBar(line.bar)}
+                                  title={`Nhảy tới Bar ${line.bar}`}
+                                  className={`shrink-0 rounded px-2 py-1 font-mono text-[10px] font-bold transition ${isActiveLine
+                                    ? 'bg-emerald-400 text-slate-950'
+                                    : 'bg-white/10 text-amber-200 hover:bg-white/20'
+                                    }`}
+                                >
+                                  ▶ b{line.bar}
+                                </button>
                                 <input
-                                  id={`studio-lyric-bar-${i}`}
-                                  name={`lyricBar_${i}`}
-                                  type="number"
-                                  min={1}
-                                  max={maxBars}
-                                  value={line.bar}
+                                  id={`studio-lyric-section-${i}`}
+                                  name={`lyricSection_${i}`}
+                                  aria-label={`Section dòng ${i + 1}`}
+                                  value={line.section}
                                   onChange={(e) =>
                                     updateProject((p) => {
                                       const next = [...p.lyrics.lines];
-                                      next[i] = {
-                                        ...next[i],
-                                        bar: Math.max(1, Math.min(maxBars, Number(e.target.value) || 1)),
-                                      };
+                                      next[i] = { ...next[i], section: e.target.value };
                                       return { ...p, lyrics: { ...p.lyrics, lines: next } };
                                     })
                                   }
-                                  className="w-11 rounded border border-white/10 bg-[#0b0d11] px-1 py-1 text-center font-mono text-[11px] text-white"
+                                  className="w-20 shrink-0 rounded border border-white/10 bg-[#0b0d11] px-2 py-1 text-[11px] font-medium text-amber-200"
                                 />
-                              </label>
-                              <input
-                                id={`studio-lyric-line-${i}`}
-                                name={`lyricLine_${i}`}
-                                aria-label={`Lời dòng ${i + 1}`}
-                                value={line.text}
-                                placeholder="Nhập câu lời..."
-                                onChange={(e) =>
-                                  updateProject((p) => {
-                                    const next = [...p.lyrics.lines];
-                                    next[i] = { ...next[i], text: e.target.value };
-                                    return { ...p, lyrics: { ...p.lyrics, lines: next } };
-                                  })
-                                }
-                                className={`min-w-[180px] flex-1 rounded-lg border px-2.5 py-1 ${isActiveLine
-                                  ? 'border-emerald-400/50 bg-[#0d151c] font-semibold text-emerald-100'
-                                  : 'border-white/10 bg-[#0b0d11] text-slate-200'
-                                  }`}
-                              />
-                              {isActiveLine && (
-                                <span className="shrink-0 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                                  Đang hát
-                                </span>
-                              )}
-                              <button
-                                type="button"
-                                aria-label={`Xóa dòng lời ${i + 1}`}
-                                title="Xóa dòng lời này"
-                                onClick={() =>
-                                  mutateWithUndo((p) => ({
-                                    ...p,
-                                    lyrics: {
-                                      ...p.lyrics,
-                                      lines: p.lyrics.lines.filter((_, idx) => idx !== i),
-                                    },
-                                  }))
-                                }
-                                className="shrink-0 rounded p-1 text-slate-500 hover:bg-rose-500/20 hover:text-rose-300"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          );
-                        })}
-                        {project.lyrics.lines.length === 0 && (
-                          <p className="text-xs text-slate-500">
-                            Chưa có lời. Nhập chủ đề rồi bấm &quot;AI Gợi ý lời&quot; hoặc bấm &quot;+ Thêm dòng&quot; để tự viết lời theo từng Bar.
-                          </p>
-                        )}
+                                <label
+                                  htmlFor={`studio-lyric-bar-${i}`}
+                                  className="flex items-center gap-1 text-[10px] text-slate-400"
+                                >
+                                  <span>b</span>
+                                  <input
+                                    id={`studio-lyric-bar-${i}`}
+                                    name={`lyricBar_${i}`}
+                                    type="number"
+                                    min={1}
+                                    max={maxBars}
+                                    value={line.bar}
+                                    onChange={(e) =>
+                                      updateProject((p) => {
+                                        const next = [...p.lyrics.lines];
+                                        next[i] = {
+                                          ...next[i],
+                                          bar: Math.max(1, Math.min(maxBars, Number(e.target.value) || 1)),
+                                        };
+                                        return { ...p, lyrics: { ...p.lyrics, lines: next } };
+                                      })
+                                    }
+                                    className="w-11 rounded border border-white/10 bg-[#0b0d11] px-1 py-1 text-center font-mono text-[11px] text-white"
+                                  />
+                                </label>
+                                <input
+                                  id={`studio-lyric-line-${i}`}
+                                  name={`lyricLine_${i}`}
+                                  aria-label={`Lời dòng ${i + 1}`}
+                                  value={line.text}
+                                  placeholder="Nhập câu lời..."
+                                  onChange={(e) =>
+                                    updateProject((p) => {
+                                      const next = [...p.lyrics.lines];
+                                      next[i] = { ...next[i], text: e.target.value };
+                                      return { ...p, lyrics: { ...p.lyrics, lines: next } };
+                                    })
+                                  }
+                                  className={`min-w-[180px] flex-1 rounded-lg border px-2.5 py-1 ${isActiveLine
+                                    ? 'border-emerald-400/50 bg-[#0d151c] font-semibold text-emerald-100'
+                                    : 'border-white/10 bg-[#0b0d11] text-slate-200'
+                                    }`}
+                                />
+                                {isActiveLine && (
+                                  <span className="shrink-0 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                                    Đang hát
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  aria-label={`Xóa dòng lời ${i + 1}`}
+                                  title="Xóa dòng lời này"
+                                  onClick={() =>
+                                    mutateWithUndo((p) => ({
+                                      ...p,
+                                      lyrics: {
+                                        ...p.lyrics,
+                                        lines: p.lyrics.lines.filter((_, idx) => idx !== i),
+                                      },
+                                    }))
+                                  }
+                                  className="shrink-0 rounded p-1 text-slate-500 hover:bg-rose-500/20 hover:text-rose-300"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                          {project.lyrics.lines.length === 0 && (
+                            <p className="text-xs text-slate-500">
+                              Chưa có lời. Nhập chủ đề rồi bấm &quot;AI Gợi ý lời&quot; hoặc bấm &quot;+ Thêm dòng&quot; để tự viết lời theo từng Bar.
+                            </p>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    )}
+                  </Suspense>
                 </div>
               )}
             </div>
@@ -4139,90 +4161,100 @@ export default function StudioPage() {
 
       {collabOpen && (
         <div className="fixed top-14 right-3 bottom-3 z-40 flex max-w-[calc(100vw-1.5rem)]">
-          <StudioCollabPanel
-            open={collabOpen}
-            initialTab={collabDrawerTab}
-            onClose={() => setCollabOpen(false)}
-            projectId={project.project_id}
-            clientId={collab.clientId}
-            currentBar={currentBarNow}
-            totalBars={project.song_structure.total_bars || 8}
-            trackNames={Object.keys(project.tracks)}
-            wsConnected={collab.wsConnected}
-            roomCode={collab.roomCode}
-            isRoomOwner={isRoomOwner}
-            canCreateInvite={!collabCodeFromUrl}
-            canMutateExisting={!isForeignNonInvited}
-            peers={collab.peers}
-            trackLocks={collab.trackLocks}
-            chatMessages={collab.chatMessages}
-            lastSyncNotice={collab.lastSyncNotice}
-            barComments={collab.barComments}
-            versions={collab.versions}
-            versionsBusy={collab.versionsBusy}
-            collabError={collab.collabError}
-            onEnableInvite={async () => {
-              try {
-                const saved = await saveNow(true, undefined, collabCodeFromUrl);
-                await collab.enableInvite(saved.project_id);
-              } catch (err) {
-                setStudioNotice(err instanceof ApiError ? err.detail : 'Không thể bật phòng cộng tác.');
-              }
-            }}
-            onCloseInvite={collab.closeInvite}
-            onAddBarComment={async (payload) => {
-              try {
-                const saved = await saveNow(true, undefined, collabCodeFromUrl);
-                await collab.addBarComment(payload, saved.project_id);
-              } catch (err) {
-                setStudioNotice(err instanceof ApiError ? err.detail : 'Không thể thêm ghi chú.');
-              }
-            }}
-            onToggleResolved={collab.toggleResolved}
-            onDeleteComment={collab.deleteComment}
-            onSeekToBar={handleSeekToBar}
-            onBroadcastCue={collab.broadcastCue}
-            onToggleTrackLock={collab.toggleTrackLock}
-            onSendRoomChat={collab.sendRoomChat}
-            onSaveCheckpoint={async (label) => {
-              try {
-                const saved = await saveNow(true, undefined, collabCodeFromUrl);
-                return collab.saveCheckpoint(label, saved, saved.project_id);
-              } catch (err) {
-                setStudioNotice(err instanceof ApiError ? err.detail : 'Không thể lưu Checkpoint.');
-                return null;
-              }
-            }}
-            onRestoreCheckpoint={collab.restoreCheckpoint}
-            onDeleteCheckpoint={collab.removeCheckpoint}
-          />
+          <Suspense fallback={null}>
+            <StudioCollabPanel
+              open={collabOpen}
+              initialTab={collabDrawerTab}
+              onClose={() => setCollabOpen(false)}
+              projectId={project.project_id}
+              clientId={collab.clientId}
+              currentBar={currentBarNow}
+              totalBars={project.song_structure.total_bars || 8}
+              trackNames={Object.keys(project.tracks)}
+              wsConnected={collab.wsConnected}
+              roomCode={collab.roomCode}
+              isRoomOwner={isRoomOwner}
+              canCreateInvite={!collabCodeFromUrl}
+              canMutateExisting={!isForeignNonInvited}
+              peers={collab.peers}
+              trackLocks={collab.trackLocks}
+              chatMessages={collab.chatMessages}
+              lastSyncNotice={collab.lastSyncNotice}
+              barComments={collab.barComments}
+              versions={collab.versions}
+              versionsBusy={collab.versionsBusy}
+              collabError={collab.collabError}
+              onEnableInvite={async () => {
+                try {
+                  const saved = await saveNow(true, undefined, collabCodeFromUrl);
+                  await collab.enableInvite(saved.project_id);
+                } catch (err) {
+                  setStudioNotice(err instanceof ApiError ? err.detail : 'Không thể bật phòng cộng tác.');
+                }
+              }}
+              onCloseInvite={collab.closeInvite}
+              onAddBarComment={async (payload) => {
+                try {
+                  const saved = await saveNow(true, undefined, collabCodeFromUrl);
+                  await collab.addBarComment(payload, saved.project_id);
+                } catch (err) {
+                  setStudioNotice(err instanceof ApiError ? err.detail : 'Không thể thêm ghi chú.');
+                }
+              }}
+              onToggleResolved={collab.toggleResolved}
+              onDeleteComment={collab.deleteComment}
+              onSeekToBar={handleSeekToBar}
+              onBroadcastCue={collab.broadcastCue}
+              onToggleTrackLock={collab.toggleTrackLock}
+              onSendRoomChat={collab.sendRoomChat}
+              onSaveCheckpoint={async (label) => {
+                try {
+                  const saved = await saveNow(true, undefined, collabCodeFromUrl);
+                  return collab.saveCheckpoint(label, saved, saved.project_id);
+                } catch (err) {
+                  setStudioNotice(err instanceof ApiError ? err.detail : 'Không thể lưu Checkpoint.');
+                  return null;
+                }
+              }}
+              onRestoreCheckpoint={collab.restoreCheckpoint}
+              onDeleteCheckpoint={collab.removeCheckpoint}
+            />
+          </Suspense>
         </div>
       )}
 
-      <StudioPublishModal
-        open={publishModalOpen}
-        project={project}
-        isOwner={isRoomOwner}
-        authenticated={authenticated}
-        displayName={user.display_name}
-        publishArtist={publishArtist}
-        publishFormat={publishFormat}
-        publishBusy={publishBusy}
-        onClose={() => setPublishModalOpen(false)}
-        onChangeArtist={setPublishArtist}
-        onChangeFormat={setPublishFormat}
-        onChangeTargetLufs={(nextLufs) =>
-          updateProject((p) => ({
-            ...p,
-            mastering: { ...p.mastering, target_lufs: nextLufs },
-          }))
-        }
-        onPublish={handlePublishDemo}
-        onUnpublish={handleUnpublishDemo}
-        onOpenAuthModal={() => setAuthModalOpen(true)}
-      />
+      {publishModalOpen && (
+        <Suspense fallback={null}>
+          <StudioPublishModal
+            open={publishModalOpen}
+            project={project}
+            isOwner={isRoomOwner}
+            authenticated={authenticated}
+            displayName={user.display_name}
+            publishArtist={publishArtist}
+            publishFormat={publishFormat}
+            publishBusy={publishBusy}
+            onClose={() => setPublishModalOpen(false)}
+            onChangeArtist={setPublishArtist}
+            onChangeFormat={setPublishFormat}
+            onChangeTargetLufs={(nextLufs) =>
+              updateProject((p) => ({
+                ...p,
+                mastering: { ...p.mastering, target_lufs: nextLufs },
+              }))
+            }
+            onPublish={handlePublishDemo}
+            onUnpublish={handleUnpublishDemo}
+            onOpenAuthModal={() => setAuthModalOpen(true)}
+          />
+        </Suspense>
+      )}
 
-      <StudioShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      {shortcutsOpen && (
+        <Suspense fallback={null}>
+          <StudioShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
 }

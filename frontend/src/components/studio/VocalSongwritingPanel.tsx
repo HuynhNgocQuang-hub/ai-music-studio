@@ -438,6 +438,7 @@ export default function VocalSongwritingPanel({
         <input
           id="studio-ai-vocal-phrase"
           type="text"
+          aria-label="Câu hát để AI hát thử"
           value={customPhrase}
           onChange={(e) => setCustomPhrase(e.target.value)}
           placeholder="Nhập câu hát để Gemini AI hát thử lên track Vocal..."
@@ -450,7 +451,11 @@ export default function VocalSongwritingPanel({
             min={1}
             max={Math.max(1, project.song_structure.total_bars || 64)}
             value={customStartBar}
-            onChange={(e) => setCustomStartBar(Math.max(1, Number(e.target.value) || 1))}
+            onChange={(e) =>
+              setCustomStartBar(
+                Math.max(1, Math.min(Math.max(1, project.song_structure.total_bars || 64), Number(e.target.value) || 1))
+              )
+            }
             className="w-12 rounded-md border border-white/15 bg-[#0b0d11] px-1.5 py-1 text-center font-mono text-[11px] text-white"
           />
         </label>

@@ -143,8 +143,9 @@ export default function PitchCurveEditor({
                 <button
                   type="button"
                   title="Tăng +1 bán cung"
+                  aria-label={`Tăng +1 bán cung nốt ${idx + 1}`}
                   onClick={() => nudgePitch(idx, 1)}
-                  className="text-slate-300 hover:text-amber-300"
+                  className="inline-flex min-h-[24px] min-w-[24px] items-center justify-center text-slate-300 hover:text-amber-300"
                 >
                   <ArrowUp className="h-2.5 w-2.5" />
                 </button>
@@ -154,8 +155,9 @@ export default function PitchCurveEditor({
                 <button
                   type="button"
                   title="Giảm -1 bán cung"
+                  aria-label={`Giảm -1 bán cung nốt ${idx + 1}`}
                   onClick={() => nudgePitch(idx, -1)}
-                  className="text-slate-300 hover:text-amber-300"
+                  className="inline-flex min-h-[24px] min-w-[24px] items-center justify-center text-slate-300 hover:text-amber-300"
                 >
                   <ArrowDown className="h-2.5 w-2.5" />
                 </button>

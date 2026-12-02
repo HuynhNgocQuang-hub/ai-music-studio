@@ -450,12 +450,23 @@ public class CloudDatabaseService {
     // --- Published Releases ---
 
     public void upsertRelease(PublishedReleaseRecord rec) {
+        Optional<PublishedReleaseRecord> existingBySlug = findReleaseBySlug(rec.shareSlug());
+        if (existingBySlug.isPresent()) {
+            PublishedReleaseRecord prev = existingBySlug.get();
+            if (!prev.projectId().equals(rec.projectId())
+                    || (prev.ownerId() != null && !prev.ownerId().equals(rec.ownerId()))) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.CONFLICT,
+                        "Share slug '" + rec.shareSlug() + "' is already in use by another project."
+                );
+            }
+        }
         int updated = jdbc.update(
-                "UPDATE published_releases SET project_id=?, owner_id=?, title=?, artist=?, genre=?, bpm=?, detected_key=?, scale=?, total_bars=?, master_format=?, lufs_target=?, master_storage_key=?, lyrics_summary=?, created_at=? WHERE share_slug=?",
+                "UPDATE published_releases SET project_id=?, owner_id=?, title=?, artist=?, genre=?, bpm=?, detected_key=?, scale=?, total_bars=?, master_format=?, lufs_target=?, master_storage_key=?, lyrics_summary=?, created_at=? WHERE share_slug=? AND project_id=?",
                 rec.projectId(), rec.ownerId(), rec.title(), rec.artist(), rec.genre(),
                 rec.bpm(), rec.detectedKey(), rec.scale(), rec.totalBars(),
                 rec.masterFormat(), rec.lufsTarget(), rec.masterStorageKey(),
-                rec.lyricsSummary(), rec.createdAt(), rec.shareSlug()
+                rec.lyricsSummary(), rec.createdAt(), rec.shareSlug(), rec.projectId()
         );
         if (updated == 0) {
             jdbc.update(

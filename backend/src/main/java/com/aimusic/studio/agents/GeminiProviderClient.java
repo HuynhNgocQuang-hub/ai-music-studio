@@ -209,7 +209,12 @@ public class GeminiProviderClient implements LlmProviderClient {
 
         String jsonBody = objectMapper.writeValueAsString(body);
         HttpResponse<String> resp = sendInteractionRequest(apiKey, jsonBody, Math.max(30, timeoutSeconds));
-        if (resp.statusCode() == 429 || resp.statusCode() == 403 || resp.statusCode() == 400) {
+        if (resp.statusCode() == 429 || resp.statusCode() == 403) {
+            if (LYRIA_BLOCKED_UNTIL.size() >= 64) {
+                long now = System.currentTimeMillis();
+                LYRIA_BLOCKED_UNTIL.entrySet().removeIf(e -> e.getValue() <= now);
+                if (LYRIA_BLOCKED_UNTIL.size() >= 64) LYRIA_BLOCKED_UNTIL.clear();
+            }
             LYRIA_BLOCKED_UNTIL.put(keyHash, System.currentTimeMillis() + LYRIA_COOLDOWN_MS);
         }
         if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
@@ -420,12 +425,18 @@ public class GeminiProviderClient implements LlmProviderClient {
                     return new ModelResponse(candidate, resp.body());
                 }
                 boolean retryable = (code == 404 || code == 503 || code == 429 || code == 500 || code == 502);
-                if (code == 404 && !RELIABLE_FALLBACK_MODEL.equalsIgnoreCase(candidate)) {
-                    MODEL_404_REDIRECTS.put(candidate.toLowerCase(Locale.ROOT), RELIABLE_FALLBACK_MODEL);
+                String lowerCand = candidate.toLowerCase(Locale.ROOT);
+                if (code == 404 && !RELIABLE_FALLBACK_MODEL.equalsIgnoreCase(candidate) && !lowerCand.contains("tts")) {
+                    MODEL_404_REDIRECTS.put(lowerCand, RELIABLE_FALLBACK_MODEL);
                 }
                 if ((code == 503 || code == 429) && orderedModels.size() > 1) {
+                    if (MODEL_COOLDOWN_UNTIL.size() >= 64) {
+                        long nowTs = System.currentTimeMillis();
+                        MODEL_COOLDOWN_UNTIL.entrySet().removeIf(e -> e.getValue() <= nowTs);
+                        if (MODEL_COOLDOWN_UNTIL.size() >= 64) MODEL_COOLDOWN_UNTIL.clear();
+                    }
                     MODEL_COOLDOWN_UNTIL.put(
-                            keyHash + ":" + candidate.toLowerCase(Locale.ROOT),
+                            keyHash + ":" + lowerCand,
                             System.currentTimeMillis() + TRANSIENT_COOLDOWN_MS
                     );
                 }

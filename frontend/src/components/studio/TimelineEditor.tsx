@@ -335,34 +335,34 @@ export default function TimelineEditor({
       const nextTrack =
         spec.type === 'audio'
           ? {
-              type: 'audio' as const,
-              locked: false,
-              mute: false,
-              solo: false,
-              volume: spec.volume,
-              pan: spec.pan,
-              low_db: 0,
-              mid_db: 0,
-              high_db: 0,
-              reverb_send: 0,
-              delay_send: 0,
-              clips: [],
-            }
+            type: 'audio' as const,
+            locked: false,
+            mute: false,
+            solo: false,
+            volume: spec.volume,
+            pan: spec.pan,
+            low_db: 0,
+            mid_db: 0,
+            high_db: 0,
+            reverb_send: 0,
+            delay_send: 0,
+            clips: [],
+          }
           : {
-              type: 'midi' as const,
-              locked: false,
-              mute: false,
-              solo: false,
-              volume: spec.volume,
-              pan: spec.pan,
-              low_db: 0,
-              mid_db: 0,
-              high_db: 0,
-              reverb_send: 0,
-              delay_send: 0,
-              instrument: spec.instrument || 'grand_piano',
-              notes: [],
-            };
+            type: 'midi' as const,
+            locked: false,
+            mute: false,
+            solo: false,
+            volume: spec.volume,
+            pan: spec.pan,
+            low_db: 0,
+            mid_db: 0,
+            high_db: 0,
+            reverb_send: 0,
+            delay_send: 0,
+            instrument: spec.instrument || 'grand_piano',
+            notes: [],
+          };
       return {
         ...prev,
         tracks: {
@@ -458,7 +458,7 @@ export default function TimelineEditor({
         const rawBar = curr.origStartBar + deltaBars;
         const snapped = Math.max(
           1,
-          Math.min(totalBars + 0.5, 1 + Math.round((rawBar - 1) / stepBars) * stepBars)
+          Math.min(totalBars, 1 + Math.round((rawBar - 1) / stepBars) * stepBars)
         );
         setDragPreview({
           ...curr,
@@ -467,13 +467,12 @@ export default function TimelineEditor({
         });
       } else if (curr.mode === 'trim_left') {
         const effectiveEnd = curr.origTrimEndSec ?? curr.bufferDurSec;
-        const maxTrimStart = Math.max(0, effectiveEnd - 0.15);
+        const maxTrimStart = Math.max(curr.origTrimStartSec, Math.max(0, effectiveEnd - 0.15));
         const minDeltaFromStart = -curr.origTrimStartSec;
         const minDeltaFromBar = -(curr.origStartBar - 1) * secPerBar;
-        const clampedDeltaSec = Math.max(
-          Math.max(minDeltaFromStart, minDeltaFromBar),
-          Math.min(maxTrimStart - curr.origTrimStartSec, deltaSec)
-        );
+        const minDelta = Math.max(minDeltaFromStart, minDeltaFromBar);
+        const maxDelta = Math.max(minDelta, maxTrimStart - curr.origTrimStartSec);
+        const clampedDeltaSec = Math.max(minDelta, Math.min(maxDelta, deltaSec));
         setDragPreview({
           ...curr,
           didDrag,
@@ -908,11 +907,10 @@ export default function TimelineEditor({
             type="button"
             onClick={() => setCompactLanes((c) => !c)}
             title="Chuyển độ cao làn Track (Gọn / Cao)"
-            className={`rounded border px-2 py-0.5 text-[10px] font-semibold transition ${
-              !compactLanes
-                ? 'border-amber-400/40 bg-amber-500/15 text-amber-200'
-                : 'border-white/10 bg-[#111317] text-slate-300 hover:bg-white/10'
-            }`}
+            className={`rounded border px-2 py-0.5 text-[10px] font-semibold transition ${!compactLanes
+              ? 'border-amber-400/40 bg-amber-500/15 text-amber-200'
+              : 'border-white/10 bg-[#111317] text-slate-300 hover:bg-white/10'
+              }`}
           >
             {compactLanes ? 'Track Gọn' : 'Track Cao'}
           </button>
@@ -921,11 +919,10 @@ export default function TimelineEditor({
             type="button"
             onClick={() => setShowEnvelopeLane((s) => !s)}
             title="Bật/tắt đường cong Dynamics Automation Envelope theo từng Section"
-            className={`rounded border px-2 py-0.5 text-[10px] font-semibold transition ${
-              showEnvelopeLane
-                ? 'border-sky-400/50 bg-sky-500/15 text-sky-200'
-                : 'border-white/10 bg-[#111317] text-slate-400 hover:bg-white/10'
-            }`}
+            className={`rounded border px-2 py-0.5 text-[10px] font-semibold transition ${showEnvelopeLane
+              ? 'border-sky-400/50 bg-sky-500/15 text-sky-200'
+              : 'border-white/10 bg-[#111317] text-slate-400 hover:bg-white/10'
+              }`}
           >
             Envelope
           </button>
@@ -970,11 +967,10 @@ export default function TimelineEditor({
               type="button"
               onClick={() => setAddTrackMenuOpen((o) => !o)}
               title="Thêm Track mới vào Arrangement"
-              className={`flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-semibold transition ${
-                addTrackMenuOpen
-                  ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                  : 'border-white/15 bg-[#111317] text-slate-200 hover:bg-white/10'
-              }`}
+              className={`flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-semibold transition ${addTrackMenuOpen
+                ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                : 'border-white/15 bg-[#111317] text-slate-200 hover:bg-white/10'
+                }`}
             >
               <Plus className="h-3 w-3" />
               <span>Track</span>
@@ -1324,11 +1320,10 @@ export default function TimelineEditor({
             >
               {loopEndBar > loopStartBar && (
                 <div
-                  className={`pointer-events-none absolute top-0 bottom-0 border-x-2 ${
-                    transport.loopEnabled
-                      ? 'border-amber-400 bg-amber-400/15'
-                      : 'border-slate-500/40 bg-slate-700/15'
-                  }`}
+                  className={`pointer-events-none absolute top-0 bottom-0 border-x-2 ${transport.loopEnabled
+                    ? 'border-amber-400 bg-amber-400/15'
+                    : 'border-slate-500/40 bg-slate-700/15'
+                    }`}
                   style={{
                     left: `${(loopStartBar - 1) * pxPerBar}px`,
                     width: `${(loopEndBar - loopStartBar) * pxPerBar}px`,
@@ -1388,13 +1383,12 @@ export default function TimelineEditor({
                     }}
                     title="Bấm để chỉnh sửa Section"
                     style={{ left: `${left}px`, width: `${width}px` }}
-                    className={`absolute top-1 bottom-1 truncate rounded px-2 text-left text-[10px] font-bold transition ${
-                      sec.has_user_motif
-                        ? 'bg-amber-500/30 text-amber-100 ring-1 ring-amber-400/60'
-                        : isChorus
+                    className={`absolute top-1 bottom-1 truncate rounded px-2 text-left text-[10px] font-bold transition ${sec.has_user_motif
+                      ? 'bg-amber-500/30 text-amber-100 ring-1 ring-amber-400/60'
+                      : isChorus
                         ? 'bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/40'
                         : 'bg-white/[0.08] text-slate-200 hover:bg-white/15'
-                    }`}
+                      }`}
                   >
                     {sec.name} ({sec.bars}b)
                   </button>
@@ -1463,11 +1457,10 @@ export default function TimelineEditor({
                           setEditingChordBar(barNum);
                           setChordInput(ch?.symbol || '');
                         }}
-                        className={`h-full w-full rounded border text-center font-mono text-[11px] font-bold transition ${
-                          ch
-                            ? 'border-white/10 bg-[#1d2129] text-sky-300 hover:border-amber-400/60'
-                            : 'border-dashed border-white/10 text-slate-600 hover:border-white/25 hover:text-slate-300'
-                        }`}
+                        className={`h-full w-full rounded border text-center font-mono text-[11px] font-bold transition ${ch
+                          ? 'border-white/10 bg-[#1d2129] text-sky-300 hover:border-amber-400/60'
+                          : 'border-dashed border-white/10 text-slate-600 hover:border-white/25 hover:text-slate-300'
+                          }`}
                       >
                         {ch ? ch.symbol : '+'}
                       </button>
@@ -1551,9 +1544,8 @@ export default function TimelineEditor({
                   {/* DAW Track Control Strip */}
                   <div
                     onClick={() => onSelectTrackHeader?.(trackId)}
-                    className={`sticky left-0 z-20 relative flex shrink-0 cursor-pointer flex-col justify-between border-r border-white/10 pl-3.5 pr-2 transition ${
-                      compactLanes ? 'min-h-[64px] py-1.5' : 'min-h-[84px] py-2'
-                    } ${isSelectedRow ? 'bg-[#232732]' : 'bg-[#191c23] hover:bg-[#1f232c]'}`}
+                    className={`sticky left-0 z-20 relative flex shrink-0 cursor-pointer flex-col justify-between border-r border-white/10 pl-3.5 pr-2 transition ${compactLanes ? 'min-h-[64px] py-1.5' : 'min-h-[84px] py-2'
+                      } ${isSelectedRow ? 'bg-[#232732]' : 'bg-[#191c23] hover:bg-[#1f232c]'}`}
                     style={{ width: `${trackColWidth}px` }}
                   >
                     <span className={`absolute top-1 bottom-1 left-1 w-1 rounded-sm ${style.accentBar}`} />
@@ -1588,11 +1580,10 @@ export default function TimelineEditor({
                         title="Mute track"
                         aria-label={`Mute track ${trackId}`}
                         aria-pressed={track.mute}
-                        className={`inline-flex min-h-[24px] min-w-[24px] items-center justify-center rounded px-1.5 py-0.5 text-[10px] font-bold transition ${
-                          track.mute
-                            ? 'bg-rose-500 text-white'
-                            : 'bg-white/[0.08] text-slate-300 hover:text-white'
-                        }`}
+                        className={`inline-flex min-h-[24px] min-w-[24px] items-center justify-center rounded px-1.5 py-0.5 text-[10px] font-bold transition ${track.mute
+                          ? 'bg-rose-500 text-white'
+                          : 'bg-white/[0.08] text-slate-300 hover:text-white'
+                          }`}
                       >
                         M
                       </button>
@@ -1605,11 +1596,10 @@ export default function TimelineEditor({
                         title="Solo track"
                         aria-label={`Solo track ${trackId}`}
                         aria-pressed={track.solo}
-                        className={`inline-flex min-h-[24px] min-w-[24px] items-center justify-center rounded px-1.5 py-0.5 text-[10px] font-bold transition ${
-                          track.solo
-                            ? 'bg-amber-400 text-slate-950'
-                            : 'bg-white/[0.08] text-slate-300 hover:text-white'
-                        }`}
+                        className={`inline-flex min-h-[24px] min-w-[24px] items-center justify-center rounded px-1.5 py-0.5 text-[10px] font-bold transition ${track.solo
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'bg-white/[0.08] text-slate-300 hover:text-white'
+                          }`}
                       >
                         S
                       </button>
@@ -1622,41 +1612,40 @@ export default function TimelineEditor({
                         title={track.locked ? 'Đã khóa track' : 'Khóa track'}
                         aria-label={track.locked ? `Mở khóa track ${trackId}` : `Khóa track ${trackId}`}
                         aria-pressed={track.locked}
-                        className={`inline-flex min-h-[24px] min-w-[24px] items-center justify-center rounded p-1 transition ${
-                          track.locked
-                            ? 'bg-sky-500 text-slate-950'
-                            : 'bg-white/[0.08] text-slate-300 hover:text-white'
-                        }`}
+                        className={`inline-flex min-h-[24px] min-w-[24px] items-center justify-center rounded p-1 transition ${track.locked
+                          ? 'bg-sky-500 text-slate-950'
+                          : 'bg-white/[0.08] text-slate-300 hover:text-white'
+                          }`}
                       >
                         {track.locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
                       </button>
 
                       {(trackId === 'texture' ||
                         (isAudio ? audioClips.length > 0 : (track as { notes: MidiNote[] }).notes.length > 0)) && (
-                        <button
-                          type="button"
-                          disabled={track.locked}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleClearOrDeleteTrack(trackId);
-                          }}
-                          title={
-                            trackId === 'texture'
-                              ? 'Xóa track Texture'
-                              : isAudio
-                              ? `Xóa tất cả clip track ${trackId}`
-                              : `Xóa tất cả nốt MIDI track ${trackId}`
-                          }
-                          aria-label={
-                            trackId === 'texture'
-                              ? 'Xóa track texture'
-                              : `Làm trống track ${trackId}`
-                          }
-                          className="rounded p-0.5 text-slate-400 transition hover:bg-rose-500/20 hover:text-rose-300 disabled:opacity-35"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      )}
+                          <button
+                            type="button"
+                            disabled={track.locked}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleClearOrDeleteTrack(trackId);
+                            }}
+                            title={
+                              trackId === 'texture'
+                                ? 'Xóa track Texture'
+                                : isAudio
+                                  ? `Xóa tất cả clip track ${trackId}`
+                                  : `Xóa tất cả nốt MIDI track ${trackId}`
+                            }
+                            aria-label={
+                              trackId === 'texture'
+                                ? 'Xóa track texture'
+                                : `Làm trống track ${trackId}`
+                            }
+                            className="rounded p-0.5 text-slate-400 transition hover:bg-rose-500/20 hover:text-rose-300 disabled:opacity-35"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        )}
 
                       {trackId === 'vocal' ? (
                         <button
@@ -1665,11 +1654,10 @@ export default function TimelineEditor({
                             e.stopPropagation();
                             onStartOverdub();
                           }}
-                          className={`ml-auto flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold transition ${
-                            isOverdubbing
-                              ? 'animate-pulse bg-rose-600 text-white'
-                              : 'bg-rose-500/20 text-rose-300 hover:bg-rose-500/35'
-                          }`}
+                          className={`ml-auto flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold transition ${isOverdubbing
+                            ? 'animate-pulse bg-rose-600 text-white'
+                            : 'bg-rose-500/20 text-rose-300 hover:bg-rose-500/35'
+                            }`}
                         >
                           <Mic className="h-3 w-3" />
                           <span>{isOverdubbing ? 'Dừng' : 'Rec Mic'}</span>
@@ -1707,9 +1695,8 @@ export default function TimelineEditor({
 
                   {/* Arrangement Track Lane */}
                   <div
-                    className={`relative bg-[#171c26] ${
-                      compactLanes ? 'h-[64px]' : 'h-[84px]'
-                    } ${tool === 'split' && isAudio ? 'cursor-crosshair' : 'cursor-pointer'}`}
+                    className={`relative bg-[#171c26] ${compactLanes ? 'h-[64px]' : 'h-[84px]'
+                      } ${tool === 'split' && isAudio ? 'cursor-crosshair' : 'cursor-pointer'}`}
                     style={{ width: `${laneWidthPx}px` }}
                     onDoubleClick={() => {
                       if (!isAudio) {
@@ -1742,9 +1729,8 @@ export default function TimelineEditor({
                     {Array.from({ length: totalBars }, (_, idx) => (
                       <div
                         key={idx}
-                        className={`pointer-events-none absolute top-0 bottom-0 flex border-l border-white/[0.15] ${
-                          Math.floor(idx / 4) % 2 === 1 ? 'bg-[#131822]/85' : 'bg-[#1c2331]/80'
-                        }`}
+                        className={`pointer-events-none absolute top-0 bottom-0 flex border-l border-white/[0.15] ${Math.floor(idx / 4) % 2 === 1 ? 'bg-[#131822]/85' : 'bg-[#1c2331]/80'
+                          }`}
                         style={{ left: `${idx * pxPerBar}px`, width: `${pxPerBar}px` }}
                       >
                         {Array.from({ length: beatsPerBar }, (_, bIdx) => (
@@ -1761,18 +1747,18 @@ export default function TimelineEditor({
                         audioClips.map((clip) => {
                           const activeDrag =
                             dragPreview &&
-                            dragPreview.trackId === trackId &&
-                            dragPreview.clipId === clip.id
+                              dragPreview.trackId === trackId &&
+                              dragPreview.clipId === clip.id
                               ? dragPreview
                               : null;
 
                           const effectiveClip: AudioClip = activeDrag
                             ? {
-                                ...clip,
-                                start_bar: activeDrag.previewStartBar,
-                                trim_start_sec: activeDrag.previewTrimStartSec,
-                                trim_end_sec: activeDrag.previewTrimEndSec,
-                              }
+                              ...clip,
+                              start_bar: activeDrag.previewStartBar,
+                              trim_start_sec: activeDrag.previewTrimStartSec,
+                              trim_end_sec: activeDrag.previewTrimEndSec,
+                            }
                             : clip;
 
                           const offsetBars = (effectiveClip.offset_ms ?? 0) / 1000 / secPerBar;
@@ -1794,8 +1780,8 @@ export default function TimelineEditor({
                           const cStyle = isOverdub
                             ? TRACK_STYLE.overdub
                             : trackId === 'texture'
-                            ? TRACK_STYLE.texture
-                            : TRACK_STYLE.vocal;
+                              ? TRACK_STYLE.texture
+                              : TRACK_STYLE.vocal;
 
                           const bucketCount = Math.max(
                             72,
@@ -1814,10 +1800,10 @@ export default function TimelineEditor({
                             (effectiveClip.offset_ms ?? 0) / 1000;
                           const playProgress =
                             transport.isPlaying &&
-                            transport.currentTimeSec >= clipStartTimelineSec &&
-                            transport.currentTimeSec <= clipStartTimelineSec + clipDurSec
+                              transport.currentTimeSec >= clipStartTimelineSec &&
+                              transport.currentTimeSec <= clipStartTimelineSec + clipDurSec
                               ? (transport.currentTimeSec - clipStartTimelineSec) /
-                                Math.max(0.1, clipDurSec)
+                              Math.max(0.1, clipDurSec)
                               : undefined;
 
                           const fadeInRatio = Math.min(
@@ -1893,11 +1879,10 @@ export default function TimelineEditor({
                                 }
                               }}
                               style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
-                              className={`group/clip absolute top-1 bottom-1 flex flex-col overflow-hidden rounded-[3px] border shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] select-none transition-[border-color,box-shadow] ${
-                                isSelected
-                                  ? 'border-amber-300 ring-1 ring-amber-400/80 ' + cStyle.clipBg
-                                  : `${cStyle.clipBorder} ${cStyle.clipBg}`
-                              } ${tool === 'select' ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'}`}
+                              className={`group/clip absolute top-1 bottom-1 flex flex-col overflow-hidden rounded-[3px] border shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] select-none transition-[border-color,box-shadow] ${isSelected
+                                ? 'border-amber-300 ring-1 ring-amber-400/80 ' + cStyle.clipBg
+                                : `${cStyle.clipBorder} ${cStyle.clipBg}`
+                                } ${tool === 'select' ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'}`}
                             >
                               {tool === 'select' && (
                                 <>
@@ -1927,8 +1912,8 @@ export default function TimelineEditor({
                                     {isOverdub
                                       ? 'Overdub'
                                       : trackId === 'texture'
-                                      ? 'Audio Sample'
-                                      : 'Vocal Take'}{' '}
+                                        ? 'Audio Sample'
+                                        : 'Vocal Take'}{' '}
                                     • b{Number(effectiveClip.start_bar.toFixed(2))}
                                   </span>
                                 </span>
@@ -1957,11 +1942,10 @@ export default function TimelineEditor({
                                 <span className="pointer-events-none absolute right-2 bottom-1 z-30 rounded bg-black/90 px-1.5 py-0.5 font-mono text-[9px] font-bold text-amber-300 ring-1 ring-amber-400/60">
                                   {activeDrag.mode === 'move'
                                     ? `Bar ${effectiveClip.start_bar}`
-                                    : `${(effectiveClip.trim_start_sec ?? 0).toFixed(2)}s–${
-                                        effectiveClip.trim_end_sec != null
-                                          ? effectiveClip.trim_end_sec.toFixed(2)
-                                          : 'end'
-                                      }s`}
+                                    : `${(effectiveClip.trim_start_sec ?? 0).toFixed(2)}s–${effectiveClip.trim_end_sec != null
+                                      ? effectiveClip.trim_end_sec.toFixed(2)
+                                      : 'end'
+                                    }s`}
                                 </span>
                               )}
                             </div>
@@ -2147,9 +2131,8 @@ function AutomationEnvelopeLane({
   return (
     <div className="flex bg-[#131823]">
       <div
-        className={`sticky left-0 z-10 relative flex shrink-0 flex-col justify-between border-r border-white/10 bg-[#1a202c] pl-3.5 pr-2 ${
-          compact ? 'py-1.5' : 'py-2'
-        }`}
+        className={`sticky left-0 z-10 relative flex shrink-0 flex-col justify-between border-r border-white/10 bg-[#1a202c] pl-3.5 pr-2 ${compact ? 'py-1.5' : 'py-2'
+          }`}
         style={{ width: `${trackColWidth}px` }}
       >
         <span className="absolute top-1 bottom-1 left-1 w-1 rounded-sm bg-[#6b8fd4]" />
@@ -2170,11 +2153,10 @@ function AutomationEnvelopeLane({
               key={param}
               type="button"
               onClick={() => setAutoMode(param)}
-              className={`rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase transition ${
-                autoMode === param
-                  ? 'bg-sky-500 text-slate-950'
-                  : 'bg-white/[0.06] text-slate-400 hover:text-white'
-              }`}
+              className={`rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase transition ${autoMode === param
+                ? 'bg-sky-500 text-slate-950'
+                : 'bg-white/[0.06] text-slate-400 hover:text-white'
+                }`}
             >
               {param === 'dynamics' ? 'Dyn' : param === 'volume' ? 'Vol' : param === 'filter' ? 'Filt' : param}
             </button>
@@ -2189,9 +2171,8 @@ function AutomationEnvelopeLane({
         {Array.from({ length: totalBars }, (_, idx) => (
           <div
             key={idx}
-            className={`pointer-events-none absolute top-0 bottom-0 flex border-l border-white/[0.15] ${
-              Math.floor(idx / 4) % 2 === 1 ? 'bg-[#131822]/85' : 'bg-[#1c2331]/80'
-            }`}
+            className={`pointer-events-none absolute top-0 bottom-0 flex border-l border-white/[0.15] ${Math.floor(idx / 4) % 2 === 1 ? 'bg-[#131822]/85' : 'bg-[#1c2331]/80'
+              }`}
             style={{ left: `${idx * pxPerBar}px`, width: `${pxPerBar}px` }}
           >
             {Array.from({ length: beatsPerBar }, (_, bIdx) => (
@@ -2288,9 +2269,10 @@ function AutomationEnvelopeLane({
                 points={activeAutoPoints
                   .map((pt, idx) => {
                     const v = draggingNode?.idx === idx ? draggingNode.energy : pt.value;
-                    const x = Math.max(1, Math.min(99, ((pt.bar - 1) / Math.max(1, totalBars - 1)) * 100));
+                    const leftPx = Math.max(8, Math.min(laneWidthPx - 12, (pt.bar - 1) * pxPerBar));
+                    const x = Math.max(0.5, Math.min(99.5, (leftPx / Math.max(1, laneWidthPx)) * 100));
                     const y = 90 - v * 78;
-                    return `${x.toFixed(1)},${y.toFixed(1)}`;
+                    return `${x.toFixed(2)},${y.toFixed(1)}`;
                   })
                   .join(' ')}
               />
@@ -2303,6 +2285,7 @@ function AutomationEnvelopeLane({
                 <button
                   key={`${autoMode}_${idx}`}
                   type="button"
+                  aria-label={`Vocal ${autoMode.toUpperCase()} Bar ${pt.bar}: ${Math.round(v * 100)}%`}
                   title={`Vocal ${autoMode.toUpperCase()} Bar ${pt.bar}: ${Math.round(v * 100)}%`}
                   onPointerDown={(e) => {
                     e.stopPropagation();
@@ -2311,7 +2294,7 @@ function AutomationEnvelopeLane({
                     setDraggingNode({ idx, laneEl: container, energy: v });
                   }}
                   style={{ left: `${leftPx}px`, top: `${topPct}%` }}
-                  className="absolute z-20 h-3 w-3 -translate-x-1/2 -translate-y-1/2 cursor-ns-resize rounded-full border-2 border-[#0f172a] bg-amber-300 shadow hover:scale-125"
+                  className="absolute z-20 h-4 w-4 touch-none -translate-x-1/2 -translate-y-1/2 cursor-ns-resize rounded-full border-2 border-[#0f172a] bg-amber-300 shadow hover:scale-125"
                 />
               );
             })}
@@ -2342,10 +2325,10 @@ function buildPatternSegments(
     trackId === 'drums'
       ? 'Drums'
       : trackId === 'bass'
-      ? 'Bass'
-      : trackId === 'harmony'
-      ? 'Harmony'
-      : 'Lead';
+        ? 'Bass'
+        : trackId === 'harmony'
+          ? 'Harmony'
+          : 'Lead';
 
   const windows: Array<{ startBar: number; bars: number; sectionName?: string }> = [];
   if (sections.length > 0) {

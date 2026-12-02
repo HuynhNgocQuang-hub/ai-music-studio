@@ -316,7 +316,23 @@ public class LlmAdapter {
     }
 
     public Map<String, Object> testConnection(String explicitProvider) {
-        Provider selected = resolveProvider("coach", explicitProvider);
+        Provider selected;
+        if (explicitProvider != null && !explicitProvider.isBlank()) {
+            Provider requested = Provider.fromString(explicitProvider);
+            selected = (requested == Provider.MOCK || hasKey(requested)) ? requested : Provider.MOCK;
+            if (requested != Provider.MOCK && !hasKey(requested)) {
+                Map<String, Object> missingOut = new LinkedHashMap<>();
+                missingOut.put("provider", requested.value());
+                missingOut.put("ok", false);
+                missingOut.put("is_mock", true);
+                missingOut.put("model", "mock-music-v1");
+                missingOut.put("latency_ms", 0);
+                missingOut.put("message", "Chua co API Key hop le cho provider " + requested.value() + ".");
+                return missingOut;
+            }
+        } else {
+            selected = resolveProvider("coach", null);
+        }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("provider", selected.value());
         LlmProviderClient client = clients.get(selected);

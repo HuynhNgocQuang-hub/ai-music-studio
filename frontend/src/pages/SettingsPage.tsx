@@ -91,7 +91,12 @@ export default function SettingsPage() {
 
   const handleClearCache = async () => {
     setCacheNotice(null);
-    await clearLocalDrafts();
+    try {
+      await clearLocalDrafts();
+    } catch {
+      setCacheNotice('Không thể xóa toàn bộ cache IndexedDB.');
+      return;
+    }
     let backendCleared = false;
     try {
       await clearBackendCache();
@@ -99,7 +104,7 @@ export default function SettingsPage() {
     } catch {
       // Backend may be offline; IndexedDB drafts are cleared
     }
-    await refreshStorage();
+    await refreshStorage().catch(() => {});
     setCacheNotice(
       backendCleared
         ? 'Đã dọn cache IndexedDB và Backend Spring Boot.'
@@ -223,8 +228,10 @@ export default function SettingsPage() {
             </p>
             <input
               ref={sf2InputRef}
+              id="settings-sf2-upload"
               type="file"
               accept=".sf2"
+              aria-label="Tải file SoundFont (.sf2)"
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];
@@ -571,7 +578,7 @@ export default function SettingsPage() {
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-          <div className="flex items-center gap-2 text-xs text-slate-400">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
             <HardDrive className="h-4 w-4 text-amber-400" />
             <span>
               Cache IndexedDB: {storageInfo.draftsCount} nháp (

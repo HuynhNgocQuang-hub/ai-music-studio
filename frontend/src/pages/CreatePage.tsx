@@ -139,13 +139,13 @@ export default function CreateWizardPage() {
   const [metronomeOn, setMetronomeOn] = useState(false);
   const tapTimesRef = useRef<number[]>([]);
 
-const GEMINI_VOICES = [
-  { id: 'Aoede', label: 'Aoede (Nữ ấm)' },
-  { id: 'Kore', label: 'Kore (Nữ sáng)' },
-  { id: 'Puck', label: 'Puck (Trẻ trung)' },
-  { id: 'Charon', label: 'Charon (Nam trầm)' },
-  { id: 'Fenrir', label: 'Fenrir (Nam mạnh)' },
-] as const;
+  const GEMINI_VOICES = [
+    { id: 'Aoede', label: 'Aoede (Nữ ấm)' },
+    { id: 'Kore', label: 'Kore (Nữ sáng)' },
+    { id: 'Puck', label: 'Puck (Trẻ trung)' },
+    { id: 'Charon', label: 'Charon (Nam trầm)' },
+    { id: 'Fenrir', label: 'Fenrir (Nam mạnh)' },
+  ] as const;
 
   // Step 3: Multi-Agent Job + SSE + 120s Timeout
   const [jobId, setJobId] = useState<string | null>(null);
@@ -237,7 +237,7 @@ const GEMINI_VOICES = [
       if (analyserRafRef.current) cancelAnimationFrame(analyserRafRef.current);
       micStreamRef.current?.getTracks().forEach((t) => t.stop());
       if (micAudioCtxRef.current && micAudioCtxRef.current.state !== 'closed') {
-        void micAudioCtxRef.current.close().catch(() => {});
+        void micAudioCtxRef.current.close().catch(() => { });
       }
       sseCleanupRef.current?.();
     };
@@ -460,7 +460,7 @@ const GEMINI_VOICES = [
         for (let b = 1; b <= 4; b++) {
           if (unmountedRef.current) {
             stream.getTracks().forEach((t) => t.stop());
-            void audioCtx.close().catch(() => {});
+            void audioCtx.close().catch(() => { });
             return;
           }
           setCountInBeat(b);
@@ -471,7 +471,7 @@ const GEMINI_VOICES = [
       }
       if (unmountedRef.current) {
         stream.getTracks().forEach((t) => t.stop());
-        void audioCtx.close().catch(() => {});
+        void audioCtx.close().catch(() => { });
         return;
       }
 
@@ -646,10 +646,12 @@ const GEMINI_VOICES = [
           }
           : {}),
       });
+      const ENHARMONIC_FLATS: Record<string, string> = { 'D#': 'Eb', 'G#': 'Ab', 'A#': 'Bb' };
+      const cleanKey = ENHARMONIC_FLATS[res.key] || res.key;
       const cleanDetectedBpm = Math.max(40, Math.min(220, Math.round(res.bpm || 100)));
       updateProject((prev) => {
         const resolvedBpm = prev.analysis.bpm_locked ? prev.analysis.bpm : cleanDetectedBpm;
-        const resolvedKey = prev.analysis.key_locked ? prev.analysis.detected_key : res.key;
+        const resolvedKey = prev.analysis.key_locked ? prev.analysis.detected_key : cleanKey;
         const resolvedScale = prev.analysis.key_locked ? prev.analysis.detected_scale : res.scale;
         return {
           ...prev,
@@ -659,6 +661,7 @@ const GEMINI_VOICES = [
             time_signature: res.time_signature || prev.analysis.time_signature || '4/4',
             detected_key: resolvedKey,
             detected_scale: resolvedScale,
+            duration_sec: res.duration_sec ?? prev.analysis.duration_sec,
             key_confidence: res.key_confidence ?? 0.85,
             bars: res.bars ?? Math.max(4, Math.round(((fileMeta?.durationSec || 8) * resolvedBpm) / 240)),
             raw_melody_midi: res.raw_melody_midi || [],
@@ -832,12 +835,13 @@ const GEMINI_VOICES = [
 
   const handleCancelJob = async () => {
     if (!jobId) return;
+    sseCleanupRef.current?.();
+    sseCleanupRef.current = null;
     try {
       await cancelJob(jobId);
     } catch {
       // ignore
     }
-    sseCleanupRef.current?.();
     setIsGenerating(false);
     setAgentLogs((prev) => [
       ...prev,
@@ -1123,286 +1127,287 @@ const GEMINI_VOICES = [
           ) : (
             <>
               {inputMode === 'mic' ? (
-            <div className="rounded-2xl border border-white/[0.08] bg-[#1b1e25] p-5 space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="flex flex-wrap items-center gap-3">
-                  <label
-                    htmlFor="create-countin-checkbox"
-                    className="flex cursor-pointer items-center gap-2 text-xs text-slate-300"
-                  >
-                    <input
-                      id="create-countin-checkbox"
-                      name="countInEnabled"
-                      type="checkbox"
-                      checked={countInEnabled}
-                      onChange={(e) => setCountInEnabled(e.target.checked)}
-                      className="rounded border-slate-600 bg-slate-800 accent-amber-400"
-                    />
-                    <span>Đếm nhịp 1 ô nhịp trước khi thu (Count-in)</span>
-                  </label>
-                  <label htmlFor="create-mic-select" className="sr-only">
-                    Chọn thiết bị Microphone
-                  </label>
-                  <select
-                    id="create-mic-select"
-                    name="selectedMicId"
-                    aria-label="Chọn thiết bị Microphone"
-                    disabled={isRecording}
-                    value={selectedMicId}
-                    onChange={(e) => setSelectedMicId(e.target.value)}
-                    className="max-w-[230px] rounded-xl border border-white/10 bg-[#0b0d11] px-3 py-1.5 text-xs text-slate-200 disabled:opacity-50"
-                  >
-                    {micDevices.length === 0 ? (
-                      <option value="">Microphone mặc định</option>
+                <div className="rounded-2xl border border-white/[0.08] bg-[#1b1e25] p-5 space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label
+                        htmlFor="create-countin-checkbox"
+                        className="flex cursor-pointer items-center gap-2 text-xs text-slate-300"
+                      >
+                        <input
+                          id="create-countin-checkbox"
+                          name="countInEnabled"
+                          type="checkbox"
+                          checked={countInEnabled}
+                          onChange={(e) => setCountInEnabled(e.target.checked)}
+                          className="rounded border-slate-600 bg-slate-800 accent-amber-400"
+                        />
+                        <span>Đếm nhịp 1 ô nhịp trước khi thu (Count-in)</span>
+                      </label>
+                      <label htmlFor="create-mic-select" className="sr-only">
+                        Chọn thiết bị Microphone
+                      </label>
+                      <select
+                        id="create-mic-select"
+                        name="selectedMicId"
+                        aria-label="Chọn thiết bị Microphone"
+                        disabled={isRecording}
+                        value={selectedMicId}
+                        onChange={(e) => setSelectedMicId(e.target.value)}
+                        className="max-w-[230px] rounded-xl border border-white/10 bg-[#0b0d11] px-3 py-1.5 text-xs text-slate-200 disabled:opacity-50"
+                      >
+                        {micDevices.length === 0 ? (
+                          <option value="">Microphone mặc định</option>
+                        ) : (
+                          micDevices.map((d, idx) => (
+                            <option key={d.deviceId || idx} value={d.deviceId}>
+                              {d.label || `Microphone ${idx + 1}`}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </div>
+                    <span className="rounded-full border border-white/10 bg-[#0b0d11] px-3.5 py-1 font-mono text-xs font-semibold tabular-nums text-cyan-300">
+                      {countInBeat !== null
+                        ? `Đếm nhịp: ${countInBeat} / 4`
+                        : isRecording
+                          ? `${isRecordingPaused ? 'Tạm dừng' : 'REC'}: 00:${String(recordSec).padStart(2, '0')}`
+                          : 'Sẵn sàng thu'}
+                    </span>
+                  </div>
+
+                  {/* Segmented Studio LED VU Bar */}
+                  <div className="space-y-1.5">
+                    <div className="grid grid-cols-24 gap-1 rounded-xl border border-white/[0.06] bg-[#0b0d11] p-2">
+                      {Array.from({ length: 24 }, (_, idx) => {
+                        const threshold = ((idx + 1) / 24) * 100;
+                        const lit = vuLevel >= threshold - 3;
+                        const segColor =
+                          idx >= 20
+                            ? 'bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.7)]'
+                            : idx >= 15
+                              ? 'bg-amber-400'
+                              : 'bg-emerald-400';
+                        return (
+                          <span
+                            key={idx}
+                            className={`h-2.5 rounded-xs transition-colors duration-75 ${lit ? segColor : 'bg-white/[0.06]'
+                              }`}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    {!isRecording ? (
+                      <button
+                        type="button"
+                        disabled={uploading}
+                        onClick={() => void startRecording()}
+                        className="flex items-center gap-2 rounded-full bg-rose-600 px-6 py-2.5 text-sm font-semibold text-white shadow-lg shadow-rose-600/30 transition hover:bg-rose-500 disabled:opacity-50"
+                      >
+                        <Mic className="h-4 w-4" />
+                        <span>Bắt đầu Ghi âm</span>
+                      </button>
                     ) : (
-                      micDevices.map((d, idx) => (
-                        <option key={d.deviceId || idx} value={d.deviceId}>
-                          {d.label || `Microphone ${idx + 1}`}
-                        </option>
-                      ))
+                      <>
+                        <button
+                          type="button"
+                          onClick={togglePauseRecording}
+                          className="flex items-center gap-2 rounded-full border border-amber-500/50 bg-amber-500/20 px-4 py-2.5 text-sm font-semibold text-amber-200 hover:bg-amber-500/30"
+                        >
+                          {isRecordingPaused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
+                          <span>{isRecordingPaused ? 'Tiếp tục' : 'Tạm dừng'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={stopRecording}
+                          className="flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-slate-200"
+                        >
+                          <Square className="h-4 w-4 fill-current" />
+                          <span>Dừng thu</span>
+                        </button>
+                      </>
                     )}
-                  </select>
+                    {uploading && (
+                      <span className="flex items-center gap-2 text-xs text-violet-300">
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Đang tải lên &amp; lọc ồn AI Denoise...
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <span className="rounded-full border border-white/10 bg-[#0b0d11] px-3.5 py-1 font-mono text-xs font-semibold tabular-nums text-cyan-300">
-                  {countInBeat !== null
-                    ? `Đếm nhịp: ${countInBeat} / 4`
-                    : isRecording
-                      ? `${isRecordingPaused ? 'Tạm dừng' : 'REC'}: 00:${String(recordSec).padStart(2, '0')}`
-                      : 'Sẵn sàng thu'}
-                </span>
-              </div>
-
-              {/* Segmented Studio LED VU Bar */}
-              <div className="space-y-1.5">
-                <div className="grid grid-cols-24 gap-1 rounded-xl border border-white/[0.06] bg-[#0b0d11] p-2">
-                  {Array.from({ length: 24 }, (_, idx) => {
-                    const threshold = ((idx + 1) / 24) * 100;
-                    const lit = vuLevel >= threshold - 3;
-                    const segColor =
-                      idx >= 20
-                        ? 'bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.7)]'
-                        : idx >= 15
-                          ? 'bg-amber-400'
-                          : 'bg-emerald-400';
-                    return (
-                      <span
-                        key={idx}
-                        className={`h-2.5 rounded-xs transition-colors duration-75 ${lit ? segColor : 'bg-white/[0.06]'
-                          }`}
-                      />
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3">
-                {!isRecording ? (
-                  <button
-                    type="button"
-                    disabled={uploading}
-                    onClick={() => void startRecording()}
-                    className="flex items-center gap-2 rounded-full bg-rose-600 px-6 py-2.5 text-sm font-semibold text-white shadow-lg shadow-rose-600/30 transition hover:bg-rose-500 disabled:opacity-50"
-                  >
-                    <Mic className="h-4 w-4" />
-                    <span>Bắt đầu Ghi âm</span>
-                  </button>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      onClick={togglePauseRecording}
-                      className="flex items-center gap-2 rounded-full border border-amber-500/50 bg-amber-500/20 px-4 py-2.5 text-sm font-semibold text-amber-200 hover:bg-amber-500/30"
-                    >
-                      {isRecordingPaused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
-                      <span>{isRecordingPaused ? 'Tiếp tục' : 'Tạm dừng'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={stopRecording}
-                      className="flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-slate-200"
-                    >
-                      <Square className="h-4 w-4 fill-current" />
-                      <span>Dừng thu</span>
-                    </button>
-                  </>
-                )}
-                {uploading && (
-                  <span className="flex items-center gap-2 text-xs text-violet-300">
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Đang tải lên &amp; lọc ồn AI Denoise...
-                  </span>
-                )}
-              </div>
-            </div>
-          ) : (
-            <label
-              htmlFor="create-audio-file-input"
-              onDragOver={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setIsDraggingOver(true);
-              }}
-              onDragLeave={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setIsDraggingOver(false);
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setIsDraggingOver(false);
-                const f = e.dataTransfer?.files?.[0];
-                if (f) void handleFileUpload(f);
-              }}
-              className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed p-10 text-center transition ${isDraggingOver
-                ? 'border-violet-400 bg-violet-600/15'
-                : 'border-white/15 bg-[#1b1e25] hover:border-violet-500/70'
-                }`}
-            >
-              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-violet-500/15 text-violet-300">
-                <FileAudio className="h-7 w-7" />
-              </div>
-              <p className="mt-3 text-sm font-semibold text-white">
-                Kéo thả file âm thanh vào đây hoặc bấm để chọn
-              </p>
-              <p className="mt-1 text-xs text-slate-400">
-                WAV, MP3, M4A, OGG, FLAC • Tối đa 50 MB •{' '}
-                {audioUploadMode === 'vocal' ? 'Vocal (tối đa 5 phút)' : 'Hum (tối đa 60 giây)'}
-              </p>
-              <input
-                id="create-audio-file-input"
-                name="audioFile"
-                type="file"
-                accept=".wav,.mp3,.m4a,.ogg,.flac,audio/*"
-                className="sr-only"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void handleFileUpload(f);
-                }}
-              />
-            </label>
-          )}
-
-          {/* Denoise & Dry Check Waveform Deck */}
-          <div className="grid gap-4 md:grid-cols-2">
-            <div className="space-y-3 rounded-2xl border border-white/[0.08] bg-[#1b1e25] p-4">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold text-white">Tiền xử lý AI Denoise &amp; Trim</span>
-                <button
-                  type="button"
-                  disabled={!hasAudioInput || denoising}
-                  onClick={() => void handleRerunDenoise()}
-                  className="rounded-full border border-white/15 px-3 py-1 text-xs font-medium text-violet-200 transition hover:bg-white/10 disabled:opacity-40"
+              ) : (
+                <label
+                  htmlFor="create-audio-file-input"
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setIsDraggingOver(true);
+                  }}
+                  onDragLeave={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setIsDraggingOver(false);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setIsDraggingOver(false);
+                    const f = e.dataTransfer?.files?.[0];
+                    if (f) void handleFileUpload(f);
+                  }}
+                  className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed p-10 text-center transition ${isDraggingOver
+                    ? 'border-violet-400 bg-violet-600/15'
+                    : 'border-white/15 bg-[#1b1e25] hover:border-violet-500/70'
+                    }`}
                 >
-                  {denoising ? 'Đang lọc...' : 'Áp dụng lại'}
-                </button>
-              </div>
-              <label
-                htmlFor="create-enable-denoise"
-                className="flex cursor-pointer items-center justify-between text-xs text-slate-300"
-              >
-                <span>Bật AI Denoise (lọc ồn nền)</span>
-                <input
-                  id="create-enable-denoise"
-                  name="enableDenoise"
-                  type="checkbox"
-                  checked={enableDenoise}
-                  onChange={(e) => setEnableDenoise(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-600 bg-slate-800 accent-amber-400"
-                />
-              </label>
-              <label
-                htmlFor="create-auto-trim"
-                className="flex cursor-pointer items-center justify-between text-xs text-slate-300"
-              >
-                <span>AI Auto-Trim (cắt khoảng lặng đầu/cuối)</span>
-                <input
-                  id="create-auto-trim"
-                  name="autoTrim"
-                  type="checkbox"
-                  checked={autoTrim}
-                  onChange={(e) => setAutoTrim(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-600 bg-slate-800 accent-amber-400"
-                />
-              </label>
-            </div>
-
-            <div className="space-y-3 rounded-2xl border border-white/[0.08] bg-[#1b1e25] p-4">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold text-white">Nghe kiểm tra (Dry Check)</span>
-                {fileMeta && (
-                  <span className="truncate text-xs text-emerald-400">
-                    {fileMeta.name} ({(fileMeta.durationSec || 0).toFixed(1)}s • {((fileMeta.sampleRate || 44100) / 1000).toFixed(1)} kHz)
-                  </span>
-                )}
-              </div>
-
-              {hasAudioInput && (
-                <div className="h-9 rounded-xl border border-white/[0.06] bg-[#0b0d11] px-2 py-1">
-                  <WaveformClipCanvas
-                    peaks={dryPeaks}
-                    seed={project.project_id}
-                    color={
-                      transport.abMode === 'raw'
-                        ? 'rgba(245, 158, 11, 0.72)'
-                        : 'rgba(16, 185, 129, 0.75)'
-                    }
-                    playedColor="rgba(34, 211, 238, 0.95)"
-                    playProgress={
-                      transport.durationSec > 0 ? transport.currentTimeSec / transport.durationSec : 0
-                    }
+                  <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-violet-500/15 text-violet-300">
+                    <FileAudio className="h-7 w-7" />
+                  </div>
+                  <p className="mt-3 text-sm font-semibold text-white">
+                    Kéo thả file âm thanh vào đây hoặc bấm để chọn
+                  </p>
+                  <p className="mt-1 text-xs text-slate-400">
+                    WAV, MP3, M4A, OGG, FLAC • Tối đa 50 MB •{' '}
+                    {audioUploadMode === 'vocal' ? 'Vocal (tối đa 5 phút)' : 'Hum (tối đa 60 giây)'}
+                  </p>
+                  <input
+                    id="create-audio-file-input"
+                    name="audioFile"
+                    type="file"
+                    accept=".wav,.mp3,.m4a,.ogg,.flac,audio/*"
+                    className="sr-only"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (f && !uploading && !denoising) void handleFileUpload(f);
+                    }}
                   />
-                </div>
+                </label>
               )}
 
-              <div className="flex flex-wrap items-center gap-2">
+              {/* Denoise & Dry Check Waveform Deck */}
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="space-y-3 rounded-2xl border border-white/[0.08] bg-[#1b1e25] p-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-semibold text-white">Tiền xử lý AI Denoise &amp; Trim</span>
+                    <button
+                      type="button"
+                      disabled={!hasAudioInput || denoising}
+                      onClick={() => void handleRerunDenoise()}
+                      className="rounded-full border border-white/15 px-3 py-1 text-xs font-medium text-violet-200 transition hover:bg-white/10 disabled:opacity-40"
+                    >
+                      {denoising ? 'Đang lọc...' : 'Áp dụng lại'}
+                    </button>
+                  </div>
+                  <label
+                    htmlFor="create-enable-denoise"
+                    className="flex cursor-pointer items-center justify-between text-xs text-slate-300"
+                  >
+                    <span>Bật AI Denoise (lọc ồn nền)</span>
+                    <input
+                      id="create-enable-denoise"
+                      name="enableDenoise"
+                      type="checkbox"
+                      checked={enableDenoise}
+                      onChange={(e) => setEnableDenoise(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-600 bg-slate-800 accent-amber-400"
+                    />
+                  </label>
+                  <label
+                    htmlFor="create-auto-trim"
+                    className="flex cursor-pointer items-center justify-between text-xs text-slate-300"
+                  >
+                    <span>AI Auto-Trim (cắt khoảng lặng đầu/cuối)</span>
+                    <input
+                      id="create-auto-trim"
+                      name="autoTrim"
+                      type="checkbox"
+                      checked={autoTrim}
+                      onChange={(e) => setAutoTrim(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-600 bg-slate-800 accent-amber-400"
+                    />
+                  </label>
+                </div>
+
+                <div className="space-y-3 rounded-2xl border border-white/[0.08] bg-[#1b1e25] p-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-semibold text-white">Nghe kiểm tra (Dry Check)</span>
+                    {fileMeta && (
+                      <span className="truncate text-xs text-emerald-400">
+                        {fileMeta.name} ({(fileMeta.durationSec || 0).toFixed(1)}s • {((fileMeta.sampleRate || 44100) / 1000).toFixed(1)} kHz)
+                      </span>
+                    )}
+                  </div>
+
+                  {hasAudioInput && (
+                    <div className="h-9 rounded-xl border border-white/[0.06] bg-[#0b0d11] px-2 py-1">
+                      <WaveformClipCanvas
+                        peaks={dryPeaks}
+                        seed={project.project_id}
+                        color={
+                          transport.abMode === 'raw'
+                            ? 'rgba(245, 158, 11, 0.72)'
+                            : 'rgba(16, 185, 129, 0.75)'
+                        }
+                        playedColor="rgba(34, 211, 238, 0.95)"
+                        playProgress={
+                          transport.durationSec > 0 ? transport.currentTimeSec / transport.durationSec : 0
+                        }
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={!hasAudioInput}
+                      onClick={() => (transport.isPlaying ? engine.pause() : engine.play())}
+                      className="flex items-center gap-1.5 rounded-full bg-violet-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-40"
+                    >
+                      {transport.isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                      <span>{transport.isPlaying ? 'Tạm dừng' : 'Nghe thử'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!hasAudioInput}
+                      onClick={() => engine.setABMode('raw')}
+                      className={`rounded-full border px-3 py-1.5 text-xs font-medium ${transport.abMode === 'raw'
+                        ? 'border-amber-500 bg-amber-500/20 text-amber-200'
+                        : 'border-white/10 text-slate-400 hover:text-white'
+                        }`}
+                    >
+                      Giọng gốc
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!hasAudioInput}
+                      onClick={() => engine.setABMode('dry')}
+                      className={`rounded-full border px-3 py-1.5 text-xs font-medium ${transport.abMode === 'dry'
+                        ? 'border-emerald-500 bg-emerald-500/20 text-emerald-200'
+                        : 'border-white/10 text-slate-400 hover:text-white'
+                        }`}
+                    >
+                      Đã lọc ồn
+                    </button>
+                  </div>
+                  {fileMeta?.warning && <p className="text-xs text-amber-300">{fileMeta.warning}</p>}
+                </div>
+              </div>
+
+              <div className="flex justify-end">
                 <button
                   type="button"
-                  disabled={!hasAudioInput}
-                  onClick={() => (transport.isPlaying ? engine.pause() : engine.play())}
-                  className="flex items-center gap-1.5 rounded-full bg-violet-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-40"
+                  disabled={!hasAudioInput || uploading || denoising}
+                  onClick={() => void goToStep2AndAnalyze()}
+                  className="flex items-center gap-2 rounded-full bg-gradient-to-r from-violet-600 to-indigo-600 px-6 py-2.5 text-sm font-semibold text-white shadow-lg shadow-violet-600/25 transition hover:brightness-110 disabled:opacity-40"
                 >
-                  {transport.isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                  <span>{transport.isPlaying ? 'Tạm dừng' : 'Nghe thử'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasAudioInput}
-                  onClick={() => engine.setABMode('raw')}
-                  className={`rounded-full border px-3 py-1.5 text-xs font-medium ${transport.abMode === 'raw'
-                    ? 'border-amber-500 bg-amber-500/20 text-amber-200'
-                    : 'border-white/10 text-slate-400 hover:text-white'
-                    }`}
-                >
-                  Giọng gốc
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasAudioInput}
-                  onClick={() => engine.setABMode('dry')}
-                  className={`rounded-full border px-3 py-1.5 text-xs font-medium ${transport.abMode === 'dry'
-                    ? 'border-emerald-500 bg-emerald-500/20 text-emerald-200'
-                    : 'border-white/10 text-slate-400 hover:text-white'
-                    }`}
-                >
-                  Đã lọc ồn
+                  <span>Tiếp tục: Phân tích &amp; Auto-Tune</span>
+                  <ArrowRight className="h-4 w-4" />
                 </button>
               </div>
-              {fileMeta?.warning && <p className="text-xs text-amber-300">{fileMeta.warning}</p>}
-            </div>
-          </div>
-
-          <div className="flex justify-end">
-            <button
-              type="button"
-              disabled={!hasAudioInput || uploading || denoising}
-              onClick={() => void goToStep2AndAnalyze()}
-              className="flex items-center gap-2 rounded-full bg-gradient-to-r from-violet-600 to-indigo-600 px-6 py-2.5 text-sm font-semibold text-white shadow-lg shadow-violet-600/25 transition hover:brightness-110 disabled:opacity-40"
-            >
-              <span>Tiếp tục: Phân tích &amp; Auto-Tune</span>
-              <ArrowRight className="h-4 w-4" />
-            </button>
-          </div>
             </>
           )}
         </section>
@@ -1622,7 +1627,10 @@ const GEMINI_VOICES = [
               </div>
               <button
                 type="button"
-                onClick={() => handleSelectCreationMode('vocal_hum')}
+                onClick={() => {
+                  handleSelectCreationMode('vocal_hum');
+                  setStep(1);
+                }}
                 className="rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-white/10"
               >
                 Chuyển sang Thu / Upload Vocal

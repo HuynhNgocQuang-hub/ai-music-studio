@@ -101,6 +101,9 @@ export function getQuickPreviewUrl(
 }
 
 export function validateAudioFileClient(file: File): string | null {
+  if (file.size <= 0) {
+    return 'File âm thanh rỗng (0 byte). Vui lòng chọn file hợp lệ.';
+  }
   const ext = file.name.split('.').pop()?.toLowerCase() || '';
   if (!ALLOWED_AUDIO_EXTENSIONS.includes(ext as (typeof ALLOWED_AUDIO_EXTENSIONS)[number])) {
     return `Định dạng không hỗ trợ (.${ext || '?'}). Chỉ chấp nhận: WAV, MP3, M4A, OGG, FLAC.`;

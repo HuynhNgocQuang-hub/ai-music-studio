@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Copy, Eraser, Play, Sparkles } from 'lucide-react';
 import { generateDrumPattern, getBeatsPerBar, type DrumGrooveStyle } from '@/lib/music/presets';
 import type { TransportSnapshot } from '@/lib/audio/player';
@@ -47,14 +47,26 @@ export default function StepSequencer({
 
   const drumNotes = project.tracks.drums?.notes || [];
 
-  const isStepLit = (pitch: number, stepIdx: number): boolean => {
-    const targetBeat = barStartBeat + stepIdx * stepBeatSize;
-    return drumNotes.some(
-      (n) => n.pitch === pitch && Math.abs(n.start_beat - targetBeat) < 0.09
-    );
-  };
+  const litStepSet = useMemo(() => {
+    const set = new Set<string>();
+    const barEnd = barStartBeat + beatsPerBar;
+    for (const n of drumNotes) {
+      if (n.start_beat < barStartBeat - 0.09 || n.start_beat >= barEnd) continue;
+      const stepIdx = Math.round((n.start_beat - barStartBeat) / stepBeatSize);
+      if (stepIdx >= 0 && stepIdx < stepsPerBar && Math.abs(n.start_beat - (barStartBeat + stepIdx * stepBeatSize)) < 0.09) {
+        set.add(`${n.pitch}:${stepIdx}`);
+      }
+    }
+    return set;
+  }, [drumNotes, barStartBeat, beatsPerBar, stepBeatSize, stepsPerBar]);
+
+  const isStepLit = (pitch: number, stepIdx: number): boolean => litStepSet.has(`${pitch}:${stepIdx}`);
 
   const handleToggleStep = (pitch: number, stepIdx: number) => {
+    if (project.tracks.drums?.locked) {
+      onNotice?.('Track Drums đang bị khóa (Lock). Hãy mở khóa trước khi chỉnh step.');
+      return;
+    }
     const targetBeat = Number((barStartBeat + stepIdx * stepBeatSize).toFixed(3));
     const exists = isStepLit(pitch, stepIdx);
     onMutateWithUndo((prev) => {
@@ -63,14 +75,14 @@ export default function StepSequencer({
         exists
           ? curr.filter((n) => !(n.pitch === pitch && Math.abs(n.start_beat - targetBeat) < 0.09))
           : [
-              ...curr,
-              {
-                pitch,
-                start_beat: targetBeat,
-                duration: stepBeatSize,
-                velocity: stepIdx % (beatsPerBar === 6 ? 6 : 4) === 0 ? 114 : 94,
-              } satisfies MidiNote,
-            ]
+            ...curr,
+            {
+              pitch,
+              start_beat: targetBeat,
+              duration: stepBeatSize,
+              velocity: stepIdx % (beatsPerBar === 6 ? 6 : 4) === 0 ? 114 : 94,
+            } satisfies MidiNote,
+          ]
       ).sort((a, b) => a.start_beat - b.start_beat || a.pitch - b.pitch);
       return {
         ...prev,
@@ -242,13 +254,12 @@ export default function StepSequencer({
               key={barNum}
               type="button"
               onClick={() => setActiveBar(barNum)}
-              className={`relative shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold transition ${
-                activeBar === barNum
+              className={`relative shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold transition ${activeBar === barNum
                   ? 'bg-amber-500 text-slate-950'
                   : isPlayingBar
-                  ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/50'
-                  : 'bg-[#121419] text-slate-400 hover:bg-white/10 hover:text-white'
-              }`}
+                    ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/50'
+                    : 'bg-[#121419] text-slate-400 hover:bg-white/10 hover:text-white'
+                }`}
             >
               B{barNum}
             </button>
@@ -291,13 +302,12 @@ export default function StepSequencer({
                       aria-label={`${row.label} step ${stepIdx + 1}`}
                       aria-pressed={lit}
                       onClick={() => handleToggleStep(row.pitch, stepIdx)}
-                      className={`relative h-7 rounded-[4px] border transition ${
-                        lit
+                      className={`relative h-7 rounded-[4px] border transition ${lit
                           ? `${row.color} border-white/50 shadow-sm ring-1 ${row.ring}`
                           : isAltBank
-                          ? 'border-white/10 bg-[#242833] hover:bg-[#2d3240]'
-                          : 'border-white/10 bg-[#181b22] hover:bg-[#21252e]'
-                      } ${isPlayhead ? 'ring-2 ring-cyan-400' : ''}`}
+                            ? 'border-white/10 bg-[#242833] hover:bg-[#2d3240]'
+                            : 'border-white/10 bg-[#181b22] hover:bg-[#21252e]'
+                        } ${isPlayhead ? 'ring-2 ring-cyan-400' : ''}`}
                     >
                       {isPlayhead && (
                         <span className="absolute right-1 bottom-0.5 left-1 h-0.5 rounded-full bg-cyan-300" />

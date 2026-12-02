@@ -87,7 +87,8 @@ public class ProjectVersionController {
                 bodyState.setShareSlug(target.getShareSlug());
                 bodyState.setPublishedAt(target.getPublishedAt());
                 target = bodyState;
-            } catch (Exception ignored) {
+            } catch (IllegalArgumentException ex) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Malformed project state payload for checkpoint.");
             }
         }
 

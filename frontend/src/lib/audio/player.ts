@@ -501,14 +501,14 @@ export class MultiTrackAudioEngine {
         .map(([id, t]) =>
           t!.type === 'audio'
             ? `${id}:a:${t!.clips
-                .map(
-                  (c) =>
-                    `${c.id}:${c.source}:${c.start_bar}:${c.trim_start_sec}:${c.trim_end_sec ?? ''}:${c.offset_ms ?? 0}`
-                )
-                .join(',')}`
+              .map(
+                (c) =>
+                  `${c.id}:${c.source}:${c.start_bar}:${c.trim_start_sec}:${c.trim_end_sec ?? ''}:${c.offset_ms ?? 0}`
+              )
+              .join(',')}`
             : `${id}:m:${t!.instrument || ''}:${t!.notes
-                .map((n) => `${n.pitch}:${n.start_beat}:${n.duration}`)
-                .join(';')}`
+              .map((n) => `${n.pitch}:${n.start_beat}:${n.duration}`)
+              .join(';')}`
         )
         .join('|'),
     ].join('::');
@@ -1025,10 +1025,10 @@ export class MultiTrackAudioEngine {
     const tracks = this.currentProject?.tracks;
     const hasMidiNotes = Boolean(
       tracks &&
-        (tracks.drums?.notes?.length ||
-          tracks.bass?.notes?.length ||
-          tracks.harmony?.notes?.length ||
-          tracks.lead?.notes?.length)
+      (tracks.drums?.notes?.length ||
+        tracks.bass?.notes?.length ||
+        tracks.harmony?.notes?.length ||
+        tracks.lead?.notes?.length)
     );
 
     // 1. Pre-rendered full mix buffer only when CreatePage requests it; Studio DAW always uses live multi-track mixer
@@ -1303,30 +1303,30 @@ export class MultiTrackAudioEngine {
     string,
     { wave: OscillatorType; attack: number; releaseRatio: number; cutoffHz: number; q: number }
   > = {
-    finger_bass: { wave: 'triangle', attack: 0.008, releaseRatio: 0.85, cutoffHz: 850, q: 1.4 },
-    warm_sub_bass: { wave: 'sine', attack: 0.012, releaseRatio: 0.92, cutoffHz: 520, q: 1.2 },
-    synth_bass: { wave: 'sawtooth', attack: 0.006, releaseRatio: 0.9, cutoffHz: 620, q: 3.0 },
-    '808_bass': { wave: 'sine', attack: 0.008, releaseRatio: 0.95, cutoffHz: 480, q: 1.5 },
-    saw_bass: { wave: 'sawtooth', attack: 0.006, releaseRatio: 0.88, cutoffHz: 920, q: 2.6 },
-    upright_bass: { wave: 'triangle', attack: 0.015, releaseRatio: 0.72, cutoffHz: 460, q: 1.0 },
-    fretless_bass: { wave: 'triangle', attack: 0.018, releaseRatio: 0.86, cutoffHz: 640, q: 1.1 },
-    pick_bass: { wave: 'sawtooth', attack: 0.004, releaseRatio: 0.75, cutoffHz: 1100, q: 1.8 },
-    grand_piano: { wave: 'triangle', attack: 0.008, releaseRatio: 0.9, cutoffHz: 2800, q: 0.8 },
-    rhodes_ep: { wave: 'sine', attack: 0.012, releaseRatio: 0.94, cutoffHz: 1950, q: 0.9 },
-    electric_piano: { wave: 'sine', attack: 0.01, releaseRatio: 0.92, cutoffHz: 2200, q: 1.0 },
-    acoustic_guitar: { wave: 'triangle', attack: 0.005, releaseRatio: 0.78, cutoffHz: 2400, q: 0.9 },
-    muted_guitar: { wave: 'triangle', attack: 0.006, releaseRatio: 0.65, cutoffHz: 1650, q: 1.1 },
-    overdrive_guitar: { wave: 'sawtooth', attack: 0.008, releaseRatio: 0.82, cutoffHz: 2600, q: 2.2 },
-    lead_guitar: { wave: 'sawtooth', attack: 0.01, releaseRatio: 0.88, cutoffHz: 3100, q: 2.0 },
-    warm_pad: { wave: 'sawtooth', attack: 0.08, releaseRatio: 1.0, cutoffHz: 950, q: 0.7 },
-    dark_pad: { wave: 'triangle', attack: 0.09, releaseRatio: 1.0, cutoffHz: 780, q: 0.8 },
-    supersaw_pad: { wave: 'sawtooth', attack: 0.06, releaseRatio: 1.0, cutoffHz: 2100, q: 1.2 },
-    string_ensemble: { wave: 'sawtooth', attack: 0.07, releaseRatio: 0.98, cutoffHz: 1850, q: 0.8 },
-    synth_lead: { wave: 'sawtooth', attack: 0.012, releaseRatio: 0.95, cutoffHz: 3200, q: 1.8 },
-    pluck_synth: { wave: 'triangle', attack: 0.004, releaseRatio: 0.58, cutoffHz: 2700, q: 1.6 },
-    bright_lead: { wave: 'sawtooth', attack: 0.008, releaseRatio: 0.9, cutoffHz: 3800, q: 1.9 },
-    flute: { wave: 'sine', attack: 0.045, releaseRatio: 0.92, cutoffHz: 1800, q: 0.6 },
-  };
+      finger_bass: { wave: 'triangle', attack: 0.008, releaseRatio: 0.85, cutoffHz: 850, q: 1.4 },
+      warm_sub_bass: { wave: 'sine', attack: 0.012, releaseRatio: 0.92, cutoffHz: 520, q: 1.2 },
+      synth_bass: { wave: 'sawtooth', attack: 0.006, releaseRatio: 0.9, cutoffHz: 620, q: 3.0 },
+      '808_bass': { wave: 'sine', attack: 0.008, releaseRatio: 0.95, cutoffHz: 480, q: 1.5 },
+      saw_bass: { wave: 'sawtooth', attack: 0.006, releaseRatio: 0.88, cutoffHz: 920, q: 2.6 },
+      upright_bass: { wave: 'triangle', attack: 0.015, releaseRatio: 0.72, cutoffHz: 460, q: 1.0 },
+      fretless_bass: { wave: 'triangle', attack: 0.018, releaseRatio: 0.86, cutoffHz: 640, q: 1.1 },
+      pick_bass: { wave: 'sawtooth', attack: 0.004, releaseRatio: 0.75, cutoffHz: 1100, q: 1.8 },
+      grand_piano: { wave: 'triangle', attack: 0.008, releaseRatio: 0.9, cutoffHz: 2800, q: 0.8 },
+      rhodes_ep: { wave: 'sine', attack: 0.012, releaseRatio: 0.94, cutoffHz: 1950, q: 0.9 },
+      electric_piano: { wave: 'sine', attack: 0.01, releaseRatio: 0.92, cutoffHz: 2200, q: 1.0 },
+      acoustic_guitar: { wave: 'triangle', attack: 0.005, releaseRatio: 0.78, cutoffHz: 2400, q: 0.9 },
+      muted_guitar: { wave: 'triangle', attack: 0.006, releaseRatio: 0.65, cutoffHz: 1650, q: 1.1 },
+      overdrive_guitar: { wave: 'sawtooth', attack: 0.008, releaseRatio: 0.82, cutoffHz: 2600, q: 2.2 },
+      lead_guitar: { wave: 'sawtooth', attack: 0.01, releaseRatio: 0.88, cutoffHz: 3100, q: 2.0 },
+      warm_pad: { wave: 'sawtooth', attack: 0.08, releaseRatio: 1.0, cutoffHz: 950, q: 0.7 },
+      dark_pad: { wave: 'triangle', attack: 0.09, releaseRatio: 1.0, cutoffHz: 780, q: 0.8 },
+      supersaw_pad: { wave: 'sawtooth', attack: 0.06, releaseRatio: 1.0, cutoffHz: 2100, q: 1.2 },
+      string_ensemble: { wave: 'sawtooth', attack: 0.07, releaseRatio: 0.98, cutoffHz: 1850, q: 0.8 },
+      synth_lead: { wave: 'sawtooth', attack: 0.012, releaseRatio: 0.95, cutoffHz: 3200, q: 1.8 },
+      pluck_synth: { wave: 'triangle', attack: 0.004, releaseRatio: 0.58, cutoffHz: 2700, q: 1.6 },
+      bright_lead: { wave: 'sawtooth', attack: 0.008, releaseRatio: 0.9, cutoffHz: 3800, q: 1.9 },
+      flute: { wave: 'sine', attack: 0.045, releaseRatio: 0.92, cutoffHz: 1800, q: 0.6 },
+    };
 
   private triggerMelodicNote(
     ctx: AudioContext,

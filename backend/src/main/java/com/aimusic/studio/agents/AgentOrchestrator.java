@@ -164,6 +164,12 @@ public class AgentOrchestrator {
     });
     private final ConcurrentHashMap<String, JobRuntime> jobs = new ConcurrentHashMap<>();
 
+    @jakarta.annotation.PreDestroy
+    public void shutdown() {
+        executor.shutdownNow();
+        scheduler.shutdownNow();
+    }
+
     @Autowired
     public AgentOrchestrator(
             ComposerAgent composer,
@@ -947,7 +953,7 @@ public class AgentOrchestrator {
         try {
             return objectMapper.readValue(objectMapper.writeValueAsBytes(state), ProjectState.class);
         } catch (Exception e) {
-            return state;
+            throw new IllegalStateException("Failed to clone ProjectState for job isolation.", e);
         }
     }
 

@@ -40,6 +40,7 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
     private final ProjectStateStore store;
     private final ObjectMapper objectMapper;
     private final ConcurrentHashMap<String, SessionContext> sessionContexts = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Object> projectSyncLocks = new ConcurrentHashMap<>();
     private final Map<String, FrameHandler> frameHandlers;
 
     public CollabWebSocketHandler(
@@ -100,10 +101,9 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
         String ownerId = existing.map(ProjectState::getOwnerId).orElse(principal.isGuest() ? "guest" : principal.userId());
         boolean isOwner = !principal.isGuest() && ownerId != null && ownerId.equals(principal.userId());
         boolean isGuestOwned = ownerId == null || ownerId.isBlank() || "guest".equals(ownerId);
-        boolean isPublic = existing.map(p -> "public".equalsIgnoreCase(p.getVisibility())).orElse(false);
         boolean hasInvite = roomService.isValidInvite(projectId, roomCode);
 
-        if (ownerId != null && ownerId.startsWith("u_") && !isOwner && !isPublic && !hasInvite) {
+        if (ownerId != null && ownerId.startsWith("u_") && !isOwner && !hasInvite) {
             roomService.sendDirect(session, Map.of("type", "error", "detail", "Valid collaboration invite required for private cloud session."));
             session.close(CloseStatus.POLICY_VIOLATION);
             return;
@@ -231,18 +231,34 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
     private void handleStateSyncFrame(WebSocketSession session, SessionContext ctx, Map<String, Object> msg) {
         Object stateObj = msg.get("state");
         if (stateObj == null) return;
-        long rev = roomService.bumpRevision(ctx.projectId());
         try {
             ProjectState incoming = objectMapper.convertValue(stateObj, ProjectState.class);
-            Optional<ProjectState> existing = projectAccess.findOrRehydrate(ctx.projectId());
-            incoming.setProjectId(ctx.projectId());
-            existing.ifPresent(prev -> {
-                incoming.setOwnerId(prev.getOwnerId());
-                incoming.setVisibility(prev.getVisibility());
-                incoming.setShareSlug(prev.getShareSlug());
-                incoming.setPublishedAt(prev.getPublishedAt());
-            });
-            ProjectState saved = store.saveProject(incoming);
+            if (incoming == null) {
+                roomService.sendDirect(session, Map.of("type", "error", "detail", "Invalid state_sync payload."));
+                return;
+            }
+            Object lock = projectSyncLocks.computeIfAbsent(ctx.projectId(), k -> new Object());
+            long rev;
+            ProjectState saved;
+            synchronized (lock) {
+                rev = roomService.bumpRevision(ctx.projectId());
+                Optional<ProjectState> existing = projectAccess.findOrRehydrate(ctx.projectId());
+                incoming.setProjectId(ctx.projectId());
+                if (existing.isPresent()) {
+                    ProjectState prev = existing.get();
+                    incoming.setOwnerId(prev.getOwnerId());
+                    incoming.setVisibility(prev.getVisibility());
+                    incoming.setShareSlug(prev.getShareSlug());
+                    incoming.setPublishedAt(prev.getPublishedAt());
+                } else {
+                    String fallbackOwner = ctx.userId() != null && ctx.userId().startsWith("u_") ? ctx.userId() : "guest";
+                    incoming.setOwnerId(fallbackOwner);
+                    incoming.setVisibility("private");
+                    incoming.setShareSlug(null);
+                    incoming.setPublishedAt(null);
+                }
+                saved = store.saveProject(incoming);
+            }
             projectAccess.mirrorToCloud(saved, null);
 
             Map<String, Object> out = new LinkedHashMap<>();
@@ -253,7 +269,8 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
             out.put("revision", rev);
             out.put("state", saved);
             roomService.broadcast(ctx.projectId(), out, session.getId());
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            roomService.sendDirect(session, Map.of("type", "error", "detail", "Invalid state_sync payload."));
         }
     }
 

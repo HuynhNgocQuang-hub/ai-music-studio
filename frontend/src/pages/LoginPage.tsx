@@ -185,9 +185,8 @@ export default function LoginPage() {
                   setTab('login');
                   setError(null);
                 }}
-                className={`rounded-lg py-1.5 font-semibold transition ${
-                  tab === 'login' ? 'bg-amber-500 text-slate-950' : 'text-slate-400 hover:text-white'
-                }`}
+                className={`rounded-lg py-1.5 font-semibold transition ${tab === 'login' ? 'bg-amber-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                  }`}
               >
                 Đăng nhập
               </button>
@@ -197,9 +196,8 @@ export default function LoginPage() {
                   setTab('register');
                   setError(null);
                 }}
-                className={`rounded-lg py-1.5 font-semibold transition ${
-                  tab === 'register' ? 'bg-amber-500 text-slate-950' : 'text-slate-400 hover:text-white'
-                }`}
+                className={`rounded-lg py-1.5 font-semibold transition ${tab === 'register' ? 'bg-amber-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                  }`}
               >
                 Đăng ký mới
               </button>
