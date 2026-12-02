@@ -108,6 +108,10 @@ public class VocalSynthesisService {
                     texture.setMute(false);
                     AudioClip songClip = new AudioClip("clip_lyria_song", ref, 1.0, 0.0);
                     texture.setClips(new ArrayList<>(List.of(songClip)));
+                    for (String midiTrack : List.of("drums", "bass", "harmony", "lead")) {
+                        TrackState mt = state.getTracks().get(midiTrack);
+                        if (mt != null) mt.setMute(true);
+                    }
                     state.getAudioAssets().setAccompanimentRef(ref);
                     if (lyriaRes.text() != null && !lyriaRes.text().isBlank()
                             && (state.getLyrics() == null || state.getLyrics().getLines().isEmpty())) {
@@ -287,7 +291,18 @@ public class VocalSynthesisService {
         List<SectionSpeechPlan> plans = new ArrayList<>();
         if (!sections.isEmpty()) {
             for (SongSection sec : sections) {
-                List<LyricLine> matched = bySection.get(sec.getName());
+                int secStart = Math.max(1, sec.getStartBar());
+                int secEnd = secStart + Math.max(1, sec.getBars()) - 1;
+                List<LyricLine> matched = new ArrayList<>();
+                for (LyricLine l : lines) {
+                    if (l != null && l.getText() != null && !l.getText().isBlank()
+                            && l.getBar() >= secStart && l.getBar() <= secEnd) {
+                        matched.add(l);
+                    }
+                }
+                if (matched.isEmpty()) {
+                    matched = bySection.get(sec.getName());
+                }
                 if (matched == null || matched.isEmpty()) {
                     for (Map.Entry<String, List<LyricLine>> entry : bySection.entrySet()) {
                         if (entry.getKey().equalsIgnoreCase(sec.getName())) {
@@ -309,7 +324,7 @@ public class VocalSynthesisService {
                     double maxSec = Math.max(4.0, sec.getBars() * secPerBar);
                     plans.add(new SectionSpeechPlan(sec.getName(), sec.getStartBar(), maxSec, sb.toString()));
                 }
-                if (plans.size() >= 4) break;
+                if (plans.size() >= 8) break;
             }
         }
         if (plans.isEmpty() && !lines.isEmpty()) {

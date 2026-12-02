@@ -294,8 +294,6 @@ def internal_export(req: ExportRequest) -> Response:
             if v
         }
         try:
-            from app.services.exporter import export_mp3
-
             data = export_mp3(mix, sample_rate=sr, bitrate=req.bitrate, metadata=tags)
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc

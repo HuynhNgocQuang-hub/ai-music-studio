@@ -66,12 +66,16 @@ public class CoachLyricistAgent {
                 : 3.5;
         int targetSyllablesPerLine = Math.max(6, Math.min(16, (int) Math.round(notesPerBar * 2.2)));
 
+        String sectionSummary = sections.stream()
+                .map(s -> s.getName() + " (bars " + s.getStartBar() + "-" + (s.getStartBar() + s.getBars() - 1) + ")")
+                .toList()
+                .toString();
         String prompt = String.format(Locale.ROOT,
-                "Write song lyrics in language='%s' about topic='%s' for %s (%.1f BPM, %s %s, ~%d syllables per line to match melody density) matching sections: %s. Return JSON: {\"lines\": [{\"section\": str, \"bar\": int, \"text\": str}]}.",
+                "Write song lyrics in language='%s' about topic='%s' for %s (%.1f BPM, %s %s, ~%d syllables per line to match melody density) matching sections: %s. Use song-absolute bar numbers within each section's [start-end] range. Return JSON: {\"lines\": [{\"section\": str, \"bar\": int, \"text\": str}]}.",
                 lang, effectiveTopic, cfg.getGenre(), analysis.getBpm(),
                 analysis.getDetectedKey(), analysis.getDetectedScale(),
                 targetSyllablesPerLine,
-                sections.stream().map(SongSection::getName).toList());
+                sectionSummary);
 
         LlmAdapter.LlmResponse resp = llm.generateJson(
                 prompt,
@@ -82,14 +86,24 @@ public class CoachLyricistAgent {
 
         if (!resp.isMock() && resp.data() != null && resp.data().get("lines") instanceof List<?> rawLines) {
             List<LyricLine> parsed = new ArrayList<>();
+            SongSection primaryTarget = sections.get(0);
             for (Object item : rawLines) {
                 if (item instanceof Map<?, ?> map) {
                     Object txtObj = map.get("text");
                     if (txtObj != null && !txtObj.toString().isBlank()) {
-                        String sec = map.get("section") != null ? map.get("section").toString() : sections.get(0).getName();
-                        int bar = 1;
-                        if (map.get("bar") instanceof Number num) bar = num.intValue();
-                        parsed.add(new LyricLine(sec, bar, txtObj.toString()));
+                        String secName = map.get("section") != null ? map.get("section").toString() : primaryTarget.getName();
+                        SongSection matchedSec = sections.stream()
+                                .filter(s -> s.getName().equalsIgnoreCase(secName.trim()))
+                                .findFirst()
+                                .orElse(primaryTarget);
+                        int rawBar = 1;
+                        if (map.get("bar") instanceof Number num) rawBar = num.intValue();
+                        int startB = Math.max(1, matchedSec.getStartBar());
+                        int endB = Math.max(startB, startB + Math.max(1, matchedSec.getBars()) - 1);
+                        int absBar = (rawBar >= startB && rawBar <= endB)
+                                ? rawBar
+                                : Math.min(endB, startB + Math.max(0, rawBar - 1));
+                        parsed.add(new LyricLine(matchedSec.getName(), absBar, txtObj.toString()));
                     }
                 }
             }
@@ -135,7 +149,8 @@ public class CoachLyricistAgent {
         }
 
         if (lines.isEmpty()) {
-            lines.add(new LyricLine(sections.get(0).getName(), 1, "Giai điệu " + topicPhrase));
+            SongSection first = sections.get(0);
+            lines.add(new LyricLine(first.getName(), Math.max(1, first.getStartBar()), "Giai điệu " + topicPhrase));
         }
         return lines;
     }

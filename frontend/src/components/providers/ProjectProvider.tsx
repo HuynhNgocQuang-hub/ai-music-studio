@@ -137,15 +137,17 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
         await cloneProjectAudioBlobs(oldId, synced.project_id).catch(() => {});
         await deleteDraft(oldId).catch(() => {});
         const savedClean = await saveDraft({ ...synced, source: 'saved' }, { dirty: false });
-        if (savedClean) {
-          setLastSavedAt(savedClean.updated_at);
+        if (seq === saveSeqRef.current) {
+          if (savedClean) {
+            setLastSavedAt(savedClean.updated_at);
+          }
+          latestProjectRef.current = synced;
+          setProjectState(synced);
+          isDirtyRef.current = false;
+          setAutoSaveStatus('saved');
+          setSyncError(null);
+          setRestorableDraft(null);
         }
-        latestProjectRef.current = synced;
-        setProjectState(synced);
-        isDirtyRef.current = false;
-        setAutoSaveStatus('saved');
-        setSyncError(null);
-        setRestorableDraft(null);
 
         const curPath = locationRef.current.pathname;
         if (curPath.startsWith('/studio/')) {
@@ -186,18 +188,18 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
               throw err;
             }
 
-            const cleanEntry = await saveDraft({ ...synced, source: 'saved' }, { dirty: false });
-            if (cleanEntry && latestProjectRef.current.project_id === synced.project_id) {
-              setLastSavedAt(cleanEntry.updated_at);
-            }
             if (seq === saveSeqRef.current) {
+              const cleanEntry = await saveDraft({ ...synced, source: 'saved' }, { dirty: false });
+              if (cleanEntry && latestProjectRef.current.project_id === synced.project_id) {
+                setLastSavedAt(cleanEntry.updated_at);
+              }
               latestProjectRef.current = synced;
               setProjectState(synced);
               isDirtyRef.current = false;
               setAutoSaveStatus('saved');
+              setSyncError(null);
+              setRestorableDraft(null);
             }
-            setSyncError(null);
-            setRestorableDraft(null);
             return synced;
           } catch (err) {
             if (seq === saveSeqRef.current || latestProjectRef.current.project_id === state.project_id) {
@@ -280,11 +282,15 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
       if (!options.dirty) {
         setRestorableDraft(null);
       }
-      void saveDraft(normalized, { dirty: options.dirty ?? false }).then((d) => {
-        if (d) setLastSavedAt(d.updated_at);
-        setSyncError(null);
-        setAutoSaveStatus('saved');
-      });
+      void saveDraft(normalized, { dirty: options.dirty ?? false })
+        .then((d) => {
+          if (d) setLastSavedAt(d.updated_at);
+          setSyncError(null);
+          setAutoSaveStatus(options.dirty ? 'idle' : 'saved');
+        })
+        .catch(() => {
+          setAutoSaveStatus(options.dirty ? 'idle' : 'error');
+        });
     },
     []
   );
@@ -444,7 +450,12 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
         act.action === 'export_project' ||
         act.action === 'save_checkpoint' ||
         act.action === 'open_publish_modal' ||
-        act.action === 'open_collab_drawer'
+        act.action === 'open_collab_drawer' ||
+        act.action === 'update_lyrics_lines' ||
+        act.action === 'suggest_lyrics' ||
+        act.action === 'rearrange_chords' ||
+        act.action === 'apply_autotune' ||
+        act.action === 'manage_track'
       ) {
         navigate(`/studio/${encodeURIComponent(prevSnapshot.project_id)}`);
         return { notice: `Đã mở Studio cho "${prevSnapshot.title || prevSnapshot.project_id}" — nhấn lại đề xuất để thực thi ngay trên Studio.` };
@@ -615,22 +626,6 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
     },
     [clearLocalDrafts, loadProjectIntoSession, saveNow, updateProject]
   );
-
-  // Helper to hydrate if navigating directly to /studio/[id]
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const match = window.location.pathname.match(/^\/studio\/([^/]+)$/);
-    if (match && match[1] && match[1] !== latestProjectRef.current.project_id) {
-      const targetId = decodeURIComponent(match[1]);
-      void getDraft(targetId).then((draft) => {
-        if (draft) {
-          latestProjectRef.current = draft.state;
-          setProjectState(draft.state);
-          setLastSavedAt(draft.updated_at);
-        }
-      });
-    }
-  }, []);
 
   return (
     <ProjectContext.Provider

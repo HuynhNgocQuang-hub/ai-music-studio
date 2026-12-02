@@ -52,26 +52,29 @@ export function PlaybackProvider({ children }: { children: React.ReactNode }) {
     if (!audioRef.current) {
       const audio = new Audio();
       audio.preload = 'metadata';
+      audio.volume = volume;
+      audio.muted = muted;
       audioRef.current = audio;
     }
     return audioRef.current;
-  }, []);
+  }, [muted, volume]);
 
   const loadAndPlay = useCallback(
     (release: PublishedRelease, seekSec?: number) => {
       const audio = ensureAudio();
       if (!audio) return;
-      const src = getPublicShareAudioUrl(release.share_slug);
+      const targetSlug = release.share_slug;
+      const src = getPublicShareAudioUrl(targetSlug);
       setAudioError(null);
       setActiveRelease(release);
-      activeSlugRef.current = release.share_slug;
+      activeSlugRef.current = targetSlug;
 
-      if (audio.dataset.shareSlug !== release.share_slug) {
+      if (audio.dataset.shareSlug !== targetSlug) {
         setLoadingAudio(true);
         setCurrentTimeSec(seekSec ?? 0);
         setDurationSec(0);
         pendingSeekRef.current = typeof seekSec === 'number' ? Math.max(0, seekSec) : null;
-        audio.dataset.shareSlug = release.share_slug;
+        audio.dataset.shareSlug = targetSlug;
         audio.src = src;
         audio.load();
       } else if (typeof seekSec === 'number') {
@@ -88,12 +91,16 @@ export function PlaybackProvider({ children }: { children: React.ReactNode }) {
       void audio
         .play()
         .then(() => {
-          setIsPlaying(true);
-          setLoadingAudio(false);
+          if (activeSlugRef.current === targetSlug) {
+            setIsPlaying(true);
+            setLoadingAudio(false);
+          }
         })
         .catch(() => {
-          setIsPlaying(false);
-          setLoadingAudio(false);
+          if (activeSlugRef.current === targetSlug) {
+            setIsPlaying(false);
+            setLoadingAudio(false);
+          }
         });
     },
     [ensureAudio]

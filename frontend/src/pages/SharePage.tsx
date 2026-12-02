@@ -285,7 +285,7 @@ export default function SharePage() {
       );
       navigate(`/studio/${encodeURIComponent(remixId)}`);
     } catch {
-      navigate('/create');
+      setError('Không thể tải project gốc để Remix. Vui lòng thử lại.');
     } finally {
       setRemixing(false);
     }

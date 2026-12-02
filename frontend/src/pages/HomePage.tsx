@@ -98,18 +98,24 @@ export default function HomePage() {
     try {
       const remote = await getProject(item.project_id);
       loadProjectIntoSession(remote, { dirty: false });
+      navigate(`/studio/${encodeURIComponent(item.project_id)}`);
     } catch {
-      // ignore if offline
+      // Do not navigate into a stale session when remote project load fails
     }
-    navigate(`/studio/${encodeURIComponent(item.project_id)}`);
   };
 
   const handleDeleteSession = async (item: SessionEntry) => {
     setConfirmDeleteId(null);
-    await discardDraftById(item.project_id).catch(() => {});
-    await deleteProject(item.project_id).catch(() => {});
-    setRecentDrafts((prev) => prev.filter((d) => d.project_id !== item.project_id));
-    setRemoteItems((prev) => prev.filter((r) => r.project_id !== item.project_id));
+    if (item.isDraft) {
+      await discardDraftById(item.project_id).catch(() => {});
+      setRecentDrafts((prev) => prev.filter((d) => d.project_id !== item.project_id));
+    }
+    try {
+      await deleteProject(item.project_id);
+      setRemoteItems((prev) => prev.filter((r) => r.project_id !== item.project_id));
+    } catch {
+      // Keep remote card if backend rejects deletion (e.g., 403)
+    }
   };
 
   return (

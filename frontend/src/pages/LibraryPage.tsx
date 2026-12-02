@@ -109,12 +109,15 @@ export default function LibraryPage() {
   }, [fetchRemoteProjects]);
 
   const handleOpenRemoteProject = async (projectId: string) => {
+    setRemoteError(null);
     try {
       const state = await getProject(projectId);
       loadProjectIntoSession(state, { dirty: false });
       navigate(`/studio/${encodeURIComponent(projectId)}`);
-    } catch {
-      navigate(`/studio/${encodeURIComponent(projectId)}`);
+    } catch (err) {
+      setRemoteError(
+        err instanceof Error ? err.message : `Không thể tải dự án ${projectId} từ máy chủ.`
+      );
     }
   };
 

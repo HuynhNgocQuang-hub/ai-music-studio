@@ -126,15 +126,22 @@ public class HealthController {
     }
 
     private boolean isBinaryOnPath(String binary) {
+        Process p = null;
         try {
             String cmd = System.getProperty("os.name").toLowerCase().contains("win") ? "where" : "which";
-            Process p = new ProcessBuilder(cmd, binary)
+            p = new ProcessBuilder(cmd, binary)
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .start();
-            return p.waitFor() == 0;
+            p.getOutputStream().close();
+            boolean finished = p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS);
+            return finished && p.exitValue() == 0;
         } catch (Exception e) {
             return false;
+        } finally {
+            if (p != null && p.isAlive()) {
+                p.destroyForcibly();
+            }
         }
     }
 }

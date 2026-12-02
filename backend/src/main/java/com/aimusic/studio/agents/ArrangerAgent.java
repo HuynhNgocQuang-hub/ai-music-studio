@@ -74,6 +74,13 @@ public class ArrangerAgent {
         for (ChordEvent c : chords) {
             chordByBar.put(c.getBar(), c.getSymbol());
         }
+        String fallbackChord = MusicTheory.chordNameFromRoot(
+                MusicTheory.parseKeyRoot(key),
+                scale != null && scale.toLowerCase(Locale.ROOT).contains("minor") ? "m" : ""
+        );
+        for (int b = 1; b <= totalBars; b++) {
+            chordByBar.putIfAbsent(b, fallbackChord);
+        }
 
         Map<String, String> instruments = selectInstruments(genre);
 
@@ -101,7 +108,7 @@ public class ArrangerAgent {
             tracksToBuild.removeAll(lockedSet);
         }
 
-        LlmAdapter.LlmResponse guidanceResp = llm.generateJson(
+        LlmAdapter.LlmResponse guidanceResp = tracksToBuild.isEmpty() ? null : llm.generateJson(
                 String.format(
                         "Arrange MIDI tracks %s for genre='%s', bars=%d, time_signature='%s', key=%s %s, qa_feedback='%s'. "
                                 + "Return JSON keys drum_groove (standard|driving|sparse|halftime), "
@@ -278,13 +285,12 @@ public class ArrangerAgent {
 
     private static boolean isDefaultTrackInstrument(String trackName, String inst) {
         if (inst == null || inst.isBlank()) return true;
-        return switch (trackName) {
-            case "drums" -> "acoustic_kit".equals(inst);
-            case "bass" -> "finger_bass".equals(inst);
-            case "harmony" -> "grand_piano".equals(inst);
-            case "lead" -> "electric_piano".equals(inst);
-            default -> false;
-        };
+        for (Map<String, String> preset : GENRE_INSTRUMENTS.values()) {
+            if (inst.equals(preset.get(trackName))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private TrackState copyTrack(TrackState src) {
@@ -334,11 +340,6 @@ public class ArrangerAgent {
     private boolean isBridgeSection(SongSection sec) {
         return sec != null && sec.getName() != null
                 && sec.getName().toLowerCase(Locale.ROOT).contains("bridge");
-    }
-
-    private double sectionEnergyForBar(List<SongSection> sections, int barNum) {
-        SongSection sec = sectionForBar(sections, barNum);
-        return sec != null ? sec.getEnergy() : 0.7;
     }
 
     private int bassMidiPitch(int rootPc) {
@@ -729,7 +730,7 @@ public class ArrangerAgent {
                                         List<SongSection> sections, List<MidiNote> melodyNotes, List<Integer> scalePcs,
                                         String genre) {
         boolean hasMotif = sections.stream().anyMatch(SongSection::isHasUserMotif)
-                && melodyNotes != null && melodyNotes.size() > 4;
+                && melodyNotes != null && !melodyNotes.isEmpty();
         if (isChillGenre(genre) && beatsPerBar == 4 && !hasMotif) {
             return generateDreamyLead(totalBars, chordByBar, sections, scalePcs);
         }
@@ -816,12 +817,13 @@ public class ArrangerAgent {
         double totalBeats = (double) totalBars * beatsPerBar;
         List<SongSection> motifSections = sections.stream().filter(SongSection::isHasUserMotif).toList();
 
-        if (!motifSections.isEmpty() && melodyNotes != null && melodyNotes.size() > 4) {
+        if (!motifSections.isEmpty() && melodyNotes != null && !melodyNotes.isEmpty()) {
             for (SongSection motifSec : motifSections) {
                 double motifStartBeat = (motifSec.getStartBar() - 1) * (double) beatsPerBar;
                 double motifLenBeats = Math.max(1.0, motifSec.getBars() * (double) beatsPerBar);
                 for (MidiNote n : melodyNotes) {
-                    double shiftedStart = motifStartBeat + (n.getStartBeat() % motifLenBeats);
+                    if (n.getStartBeat() >= motifLenBeats) continue;
+                    double shiftedStart = motifStartBeat + n.getStartBeat();
                     if (shiftedStart < totalBeats) {
                         double maxDur = Math.min(n.getDuration(), totalBeats - shiftedStart);
                         if (maxDur >= 0.125) {

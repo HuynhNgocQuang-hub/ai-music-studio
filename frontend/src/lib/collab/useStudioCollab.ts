@@ -91,6 +91,7 @@ export function useStudioCollab({
   useEffect(() => {
     let active = true;
     setCollabError(null);
+    setChatMessages([]);
     if (disableCollabFetch) {
       setPeers([]);
       setTrackLocks({});

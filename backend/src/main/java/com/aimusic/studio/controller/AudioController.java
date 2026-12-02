@@ -165,8 +165,11 @@ public class AudioController {
         project.getAnalysis().setDurationSec(meta.durationSec());
 
         TrackState vocalTrack = project.getTracks().get("vocal");
-        if (vocalTrack != null && (vocalTrack.getClips() == null || vocalTrack.getClips().isEmpty())) {
-            vocalTrack.getClips().add(new AudioClip("clip_vocal_1", "raw_input_ref", 1.0, 0.0));
+        if (vocalTrack != null) {
+            vocalTrack.setMute(false);
+            if (vocalTrack.getClips() == null || vocalTrack.getClips().isEmpty()) {
+                vocalTrack.getClips().add(new AudioClip("clip_vocal_1", "raw_input_ref", 1.0, 0.0));
+            }
         }
         store.saveProject(project);
         projectAccess.mirrorToCloud(project, null);
@@ -326,10 +329,7 @@ public class AudioController {
 
         project.getAudioAssets().setDryDenoisedRef(dryRef);
         project.getAnalysis().setDurationSec(durationSec);
-        TrackState vocalTrack = project.getTracks().get("vocal");
-        if (vocalTrack != null && vocalTrack.getClips() != null && !vocalTrack.getClips().isEmpty()) {
-            vocalTrack.getClips().get(0).setSource("dry_denoised_ref");
-        }
+        updateStandardVocalClips(project.getTracks().get("vocal"), "dry_denoised_ref");
         store.saveProject(project);
         projectAccess.mirrorToCloud(project, null);
 
@@ -448,6 +448,7 @@ public class AudioController {
             }
         }
         store.saveProject(project);
+        projectAccess.mirrorToCloud(project, null);
 
         return new AnalyzeResponse(
                 project.getProjectId(), bpm, timeSig, detKey, detScale, keyConf, lowConf, bars, durSec, rawMidi);
@@ -591,11 +592,10 @@ public class AudioController {
 
         String normMode = audioFallback.normalizePreviewMode(mode);
         if (audioWorkerClient.isHealthy()) {
-            ProjectState previewProject = audioFallback.preparePreviewProject(project, normMode);
             String workerMode = audioFallback.toWorkerRenderMode(normMode);
-            Map<String, byte[]> assets = store.collectAudioAssets(previewProject);
+            Map<String, byte[]> assets = store.collectAudioAssets(project);
             Optional<byte[]> workerWav = audioWorkerClient.renderProjectMix(
-                    previewProject, assets, workerMode, true, properties.getSampleRate());
+                    project, assets, workerMode, true, properties.getSampleRate());
             if (workerWav.isPresent()) {
                 return ResponseEntity.ok()
                         .header(HttpHeaders.CONTENT_TYPE, "audio/wav")

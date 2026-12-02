@@ -531,14 +531,15 @@ public class CloudDatabaseService {
             jdbc.query("SELECT share_slug, COUNT(*) AS cnt FROM release_likes GROUP BY share_slug", rs -> {
                 likesCache.put(rs.getString("share_slug"), rs.getInt("cnt"));
             });
-            out.sort(Comparator.comparingInt((PublishedReleaseRecord r) -> {
-                int likes = likesCache.getOrDefault(r.shareSlug(), 0);
-                return switch (normSort) {
-                    case "likes" -> likes * 100 + r.playsCount();
-                    case "plays" -> r.playsCount() * 100 + likes;
-                    default -> (likes * 3) + r.playsCount();
-                };
-            }).reversed().thenComparing(PublishedReleaseRecord::createdAt, Comparator.reverseOrder()));
+            Comparator<PublishedReleaseRecord> cmp = switch (normSort) {
+                case "likes" -> Comparator.comparingInt((PublishedReleaseRecord r) -> likesCache.getOrDefault(r.shareSlug(), 0))
+                        .thenComparingInt(PublishedReleaseRecord::playsCount);
+                case "plays" -> Comparator.comparingInt(PublishedReleaseRecord::playsCount)
+                        .thenComparingInt(r -> likesCache.getOrDefault(r.shareSlug(), 0));
+                default -> Comparator.comparingInt((PublishedReleaseRecord r) ->
+                        likesCache.getOrDefault(r.shareSlug(), 0) * 3 + r.playsCount());
+            };
+            out.sort(cmp.reversed().thenComparing(PublishedReleaseRecord::createdAt, Comparator.reverseOrder()));
         }
         return out;
     }

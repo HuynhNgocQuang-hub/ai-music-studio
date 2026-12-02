@@ -385,6 +385,10 @@ export default function StudioPage() {
     if (!routeId || (!collabCodeFromUrl && routeId === latestProjectRef.current.project_id)) {
       return;
     }
+    setUndoStack([]);
+    setRedoStack([]);
+    setLastOverdubClipId(null);
+    setChordsDirty(false);
     let active = true;
     void (async () => {
       if (collabCodeFromUrl) {
@@ -563,6 +567,14 @@ export default function StudioPage() {
     }
     return () => {
       unsub();
+      overdubCancelledRef.current = true;
+      if (overdubRecorderRef.current && overdubRecorderRef.current.state !== 'inactive') {
+        try {
+          overdubRecorderRef.current.stop();
+        } catch {
+          // Ignore stop errors on unmount
+        }
+      }
       sseCleanupRef.current?.();
       sseCleanupRef.current = null;
       if (autoFollowTimerRef.current) {
@@ -1214,7 +1226,12 @@ export default function StudioPage() {
     }
   };
 
-  const handleSuggestLyrics = async (sectionOverride = 'Chorus', startBarHint?: number) => {
+  const handleSuggestLyrics = async (
+    sectionOverride = 'Chorus',
+    startBarHint?: number,
+    topicOverride?: string,
+    languageOverride?: string
+  ): Promise<number> => {
     setLyricLoading(true);
     try {
       let targetPid = latestProjectRef.current.project_id;
@@ -1224,28 +1241,40 @@ export default function StudioPage() {
       } catch {
         // Proceed and let suggestLyrics report connection/API status
       }
+      const curState = latestProjectRef.current;
+      const matchedSection = (curState.song_structure.sections || []).find(
+        (s) => s.name.toLowerCase() === sectionOverride.toLowerCase()
+      );
+      const secStart = Math.max(1, startBarHint ?? matchedSection?.start_bar ?? 1);
+      const secBars = Math.max(1, matchedSection?.bars ?? 8);
+      const totalSongBars = Math.max(secStart, curState.song_structure.total_bars || 60);
+      const secEnd = Math.min(totalSongBars, secStart + secBars - 1);
+
       const res = await suggestLyrics({
         project_id: targetPid,
-        language: project.lyrics.language || 'vi',
-        topic: lyricTopic || project.config.user_prompt || 'Tình yêu & hy vọng',
+        language: languageOverride || curState.lyrics.language || 'vi',
+        topic: topicOverride || lyricTopic || curState.config.user_prompt || 'Tình yêu & hy vọng',
         section: sectionOverride,
       });
-      const alignedLines =
-        startBarHint !== undefined
-          ? res.lines.map((line, idx) => ({
-              ...line,
-              section: sectionOverride,
-              bar: startBarHint + idx * 2,
-            }))
-          : res.lines;
 
-      mutateWithUndo((prev) => {
-        if (startBarHint === undefined) {
-          return {
-            ...prev,
-            lyrics: { ...prev.lyrics, lines: alignedLines },
-          };
-        }
+      const lineCount = Math.max(1, res.lines.length);
+      const alignedLines = res.lines.map((line, idx) => {
+        const rawBar = Number(line.bar || 1);
+        const mappedBar =
+          rawBar >= secStart && rawBar <= secEnd
+            ? rawBar
+            : Math.min(
+                secEnd,
+                secStart + Math.floor((idx * Math.max(1, secEnd - secStart + 1)) / lineCount)
+              );
+        return {
+          ...line,
+          section: sectionOverride,
+          bar: mappedBar,
+        };
+      });
+
+      const nextState = mutateWithUndo((prev) => {
         const preserved = (prev.lyrics.lines || []).filter(
           (l) => !l.section || l.section.toLowerCase() !== sectionOverride.toLowerCase()
         );
@@ -1257,13 +1286,12 @@ export default function StudioPage() {
           },
         };
       });
-      setStudioNotice(
-        startBarHint !== undefined
-          ? `Đã gợi ý lời đoạn ${sectionOverride} (từ Bar ${startBarHint}).`
-          : 'Đã gợi ý lời bài hát mới.'
-      );
+      await saveNow(true, nextState, collabCodeFromUrl).catch(() => {});
+      setStudioNotice(`Đã gợi ý lời đoạn ${sectionOverride} (Bar ${secStart}–${secEnd}).`);
+      return alignedLines.length;
     } catch (err) {
       setStudioNotice(err instanceof ApiError ? err.detail : 'Lỗi gợi ý lời bài hát.');
+      return 0;
     } finally {
       setLyricLoading(false);
     }
@@ -1708,7 +1736,9 @@ export default function StudioPage() {
           ...prev,
           lyrics: {
             ...prev.lyrics,
-            lines: shouldAppend ? [...prev.lyrics.lines, ...incoming] : incoming,
+            lines: (shouldAppend ? [...prev.lyrics.lines, ...incoming] : incoming)
+              .slice()
+              .sort((a, b) => a.bar - b.bar),
           },
         }));
         await saveNow(true, nextState);
@@ -1740,22 +1770,14 @@ export default function StudioPage() {
       return { notice: 'Đã mở bảng Cộng tác Realtime & Phiên bản.', revertable: false };
     }
     if (act.action === 'suggest_lyrics') {
-      const res = await suggestLyrics({
-        project_id: current.project_id,
-        language: typeof payload.language === 'string' ? payload.language : current.lyrics.language || 'vi',
-        topic: typeof payload.topic === 'string' ? payload.topic : lyricTopic || 'Ký ức & Hy vọng',
-        section: typeof payload.section === 'string' ? payload.section : 'Chorus',
-      });
-      const nextLyricsState = mutateWithUndo((prev) => ({
-        ...prev,
-        lyrics: { ...prev.lyrics, lines: res.lines },
-      }));
-      await saveNow(true, nextLyricsState);
+      const targetSec = typeof payload.section === 'string' ? payload.section : 'Chorus';
+      const targetTopic = typeof payload.topic === 'string' ? payload.topic : lyricTopic || 'Ký ức & Hy vọng';
+      const targetLang = typeof payload.language === 'string' ? payload.language : current.lyrics.language || 'vi';
+      const count = await handleSuggestLyrics(targetSec, undefined, targetTopic, targetLang);
       setStudioMode('pro');
       setDockOpen(true);
       setActiveTab('lyrics');
-      setStudioNotice(`AI Copilot đã gợi ý lời (${res.lines.length} câu) & cập nhật vào tab Lyrics.`);
-      return { notice: `Đã gợi ý ${res.lines.length} câu lời mới.`, revertable: true };
+      return { notice: `Đã gợi ý ${count} câu lời mới (${targetSec}).`, revertable: true };
     }
     if (act.action === 'regenerate_track') {
       const targetTrack = typeof payload.target_track === 'string' ? payload.target_track : 'drums';
@@ -2067,7 +2089,13 @@ export default function StudioPage() {
         engine.pause();
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
         if (blob.size < 256) return;
-        const wavBlob = await encodeBlobToWav(blob);
+        let wavBlob: Blob;
+        try {
+          wavBlob = await encodeBlobToWav(blob);
+        } catch {
+          setStudioNotice('Không thể giải mã audio từ Micro (WAV encode failed).');
+          return;
+        }
         setStudioNotice(`Đang đồng bộ Overdub tại Bar ${anchorBar} (${compensatedOffsetMs}ms) & chạy Fit Check...`);
         try {
           const saved = await saveNow(true, undefined, collabCodeFromUrl);
@@ -3240,13 +3268,17 @@ export default function StudioPage() {
                           name="inspectorInstrument"
                           value={inspectedTrack.instrument || ''}
                           onChange={(e) =>
-                            mutateWithUndo((p) => ({
-                              ...p,
-                              tracks: {
-                                ...p.tracks,
-                                [inspectedTrackId]: { ...inspectedTrack, instrument: e.target.value },
-                              },
-                            }))
+                            mutateWithUndo((p) => {
+                              const prevTrack = p.tracks[inspectedTrackId];
+                              if (!prevTrack) return p;
+                              return {
+                                ...p,
+                                tracks: {
+                                  ...p.tracks,
+                                  [inspectedTrackId]: { ...prevTrack, instrument: e.target.value },
+                                },
+                              };
+                            })
                           }
                           className="w-full rounded border border-white/15 bg-[#0b0d11] px-2 py-1.5 text-xs text-white"
                         >
@@ -3948,7 +3980,7 @@ export default function StudioPage() {
                                 lines: [
                                   ...p.lyrics.lines,
                                   { section: matchSection, bar: nextBar, text: '' },
-                                ],
+                                ].sort((a, b) => a.bar - b.bar),
                               },
                             }));
                           }}

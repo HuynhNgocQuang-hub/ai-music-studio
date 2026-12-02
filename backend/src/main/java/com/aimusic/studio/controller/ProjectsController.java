@@ -281,10 +281,6 @@ public class ProjectsController {
                     "All tracks are muted; unmute at least one track before exporting.");
         }
 
-        if (quotaService != null) {
-            quotaService.consumeExportQuota(AuthContextHolder.get(), AuthContextHolder.getActorQuotaKey(), 0L);
-        }
-
         String format = req.getFormat().toLowerCase(Locale.ROOT);
         String title = (req.getTitle() != null && !req.getTitle().isBlank())
                 ? req.getTitle().trim() : project.getTitle();
@@ -306,6 +302,9 @@ public class ProjectsController {
                         title, artist, req.getAlbum(), genre, false
                 )
         );
+        if (quotaService != null) {
+            quotaService.consumeExportQuota(AuthContextHolder.get(), AuthContextHolder.getActorQuotaKey(), 0L);
+        }
         return buildExportResponse(projectId, format, exported.audioBytes());
     }
 
@@ -344,14 +343,21 @@ public class ProjectsController {
             throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,
                     "Uploaded .aimusic archive exceeds maximum allowed size.");
         }
-        ProjectState imported = audioFallback.importAimusicBundle(file.getBytes(), store, overwrite);
-        Optional<ProjectState> existing = projectAccess.findOrRehydrate(imported.getProjectId());
-        if (existing.isPresent()) {
-            projectAccess.requireWriteAccess(existing.get(),
-                    "Cannot overwrite another creator's existing project during .aimusic import.");
-        }
-        projectAccess.bindOwnerOnSave(imported, existing);
-        store.saveProject(imported);
+        ProjectState imported = audioFallback.importAimusicBundle(
+                file.getBytes(),
+                store,
+                overwrite,
+                pid -> projectAccess.findOrRehydrate(pid).isPresent(),
+                candidate -> {
+                    Optional<ProjectState> existing = projectAccess.findOrRehydrate(candidate.getProjectId());
+                    if (existing.isPresent()) {
+                        projectAccess.requireWriteAccess(existing.get(),
+                                "Cannot overwrite another creator's existing project during .aimusic import.");
+                    }
+                    candidate.setOwnerId(null);
+                    projectAccess.bindOwnerOnSave(candidate, existing);
+                }
+        );
         projectAccess.mirrorToCloud(imported, null);
         return imported;
     }

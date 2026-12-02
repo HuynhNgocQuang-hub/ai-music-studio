@@ -294,11 +294,11 @@ public class LlmAdapter {
             if (hasKey(Provider.GEMINI) && selected != Provider.MOCK) {
                 selected = Provider.GEMINI;
             } else {
-                return new ToolLlmResponse(selected, "mock-audio-fallback", "", List.of(), true);
+                return new ToolLlmResponse(Provider.MOCK, "mock-audio-fallback", "", List.of(), true);
             }
         }
         LlmProviderClient client = clients.get(selected);
-        if (selected == Provider.MOCK || client == null) {
+        if (selected == Provider.MOCK || client == null || LlmContextHolder.shouldSkipExternalLlm()) {
             return new ToolLlmResponse(Provider.MOCK, "mock-music-v1", "", List.of(), true);
         }
         try {
@@ -306,8 +306,10 @@ public class LlmAdapter {
                     history, prompt, systemPrompt, audioBytes, audioMime, toolDeclarations, apiKeyFor(selected), properties);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
+            LlmContextHolder.markExternalLlmFailure();
             log.warn("LLM tool call via {} interrupted; falling back to mock.", selected.value());
         } catch (Exception ex) {
+            LlmContextHolder.markExternalLlmFailure();
             log.warn("LLM tool call via {} failed ({}); falling back to mock.", selected.value(), ex.getMessage());
         }
         return new ToolLlmResponse(Provider.MOCK, "mock-music-v1", "", List.of(), true);

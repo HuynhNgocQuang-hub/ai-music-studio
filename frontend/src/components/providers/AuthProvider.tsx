@@ -118,6 +118,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     setAuthenticated(false);
     setUser(GUEST_USER);
+    setQuota(null);
+    setCloud(null);
     await refreshAuth();
   }, [refreshAuth]);
 

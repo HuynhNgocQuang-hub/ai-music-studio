@@ -177,6 +177,9 @@ export default function PianoRollEditor({
   const gridWidthPx = totalBeats * pxPerBeat;
   const bpm = Math.max(40, project.analysis.bpm || 100);
 
+  const currentTimeRef = useRef(transport.currentTimeSec);
+  currentTimeRef.current = transport.currentTimeSec;
+
   const handleWebMidiNote = useCallback(
     (pitch: number, velocity: number) => {
       onAuditionNote(pitch, selectedTrack);
@@ -184,7 +187,7 @@ export default function PianoRollEditor({
       window.setTimeout(() => setActiveKeyPitch((curr) => (curr === pitch ? null : curr)), 160);
       if (midiRecArmed) {
         const beatPos = Number(
-          Math.max(0, Math.min(totalBeats - snapStep, Math.round(((transport.currentTimeSec * bpm) / 60) / snapStep) * snapStep)).toFixed(3)
+          Math.max(0, Math.min(totalBeats - snapStep, Math.round(((currentTimeRef.current * bpm) / 60) / snapStep) * snapStep)).toFixed(3)
         );
         const velClamped = Math.max(24, Math.min(127, velocity));
         onMutateWithUndo((prev) => ({
@@ -202,7 +205,7 @@ export default function PianoRollEditor({
         }));
       }
     },
-    [bpm, midiRecArmed, onAuditionNote, onMutateWithUndo, selectedTrack, snapStep, totalBeats, transport.currentTimeSec]
+    [bpm, midiRecArmed, onAuditionNote, onMutateWithUndo, selectedTrack, snapStep, totalBeats]
   );
 
   const webMidi = useWebMidi({ enabled: true, onNoteOn: handleWebMidiNote });

@@ -488,6 +488,7 @@ public class StudioController {
 
         ProjectState state = loadProjectState(projectId, null);
         projectAccess.requireWriteAccess(state, "Cannot synthesize vocals onto another creator's private project.");
+        store.pushUndo(projectId, state);
         LlmContextHolder.set(LlmContextHolder.extractFromRequest(request));
         try {
             AudioClip clip = vocalSynthesisService.synthesizeSingleSectionClip(state, text, startBar, voice, style);

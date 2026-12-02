@@ -933,7 +933,7 @@ public class JavaAudioFallbackService {
     public String toWorkerRenderMode(String mode) {
         String norm = normalizePreviewMode(mode);
         return switch (norm) {
-            case "raw" -> "preserve";
+            case "raw" -> "raw";
             case "dry", "dry_beat" -> "dry_beat";
             case "autotune", "autotune_beat" -> "autotune_beat";
             case "preserve" -> "preserve";
@@ -1038,6 +1038,19 @@ public class JavaAudioFallbackService {
         }
     }
 
+    private static boolean isCanonicalVocalSource(String s, com.aimusic.studio.model.AudioAssets assets) {
+        if (s == null || s.isBlank()
+                || "raw_input_ref".equals(s)
+                || "dry_denoised_ref".equals(s)
+                || "tuned_vocal_ref".equals(s)) {
+            return true;
+        }
+        if (assets == null) return false;
+        return s.equals(assets.getRawInputRef())
+                || s.equals(assets.getDryDenoisedRef())
+                || s.equals(assets.getTunedVocalRef());
+    }
+
     private void setVocalClipSource(TrackState vocalTrack, String targetSource) {
         if (vocalTrack == null) return;
         vocalTrack.setMute(false);
@@ -1045,10 +1058,8 @@ public class JavaAudioFallbackService {
         for (AudioClip clip : vocalTrack.getClips()) {
             if (clip == null) continue;
             String s = clip.getSource();
-            if (s == null || s.isBlank()
-                    || "raw_input_ref".equals(s)
-                    || "dry_denoised_ref".equals(s)
-                    || "tuned_vocal_ref".equals(s)) {
+            if (isCanonicalVocalSource(s, null)
+                    || (s != null && (s.startsWith("mem://raw/") || s.startsWith("mem://processed/")))) {
                 clip.setSource(targetSource);
             }
         }
@@ -1229,10 +1240,8 @@ public class JavaAudioFallbackService {
 
     private byte[] resolveClipBytes(String src, ProjectState project, ProjectStateStore store, String mode) {
         String norm = normalizePreviewMode(mode);
-        boolean isStandardVocalSrc = src == null || src.isBlank()
-                || "raw_input_ref".equals(src)
-                || "dry_denoised_ref".equals(src)
-                || "tuned_vocal_ref".equals(src);
+        var assets = project.getAudioAssets();
+        boolean isStandardVocalSrc = isCanonicalVocalSource(src, assets);
         if (isStandardVocalSrc) {
             String pref = resolvePreferredAudioRef(project, norm);
             if (pref != null) {
@@ -1240,7 +1249,6 @@ public class JavaAudioFallbackService {
                 if (b.isPresent()) return b.get();
             }
         }
-        var assets = project.getAudioAssets();
         if (assets != null) {
             if ("dry_denoised_ref".equals(src) && assets.getDryDenoisedRef() != null) {
                 return store.getAudioBytes(assets.getDryDenoisedRef()).orElse(null);
@@ -1596,9 +1604,13 @@ public class JavaAudioFallbackService {
                 } catch (InterruptedException ignored) {
                 }
             });
-            p.getOutputStream().write(wavInput);
-            p.getOutputStream().close();
-            byte[] encoded = p.getInputStream().readAllBytes();
+            try (var os = p.getOutputStream()) {
+                os.write(wavInput);
+            }
+            byte[] encoded;
+            try (var is = p.getInputStream()) {
+                encoded = is.readAllBytes();
+            }
             boolean finished = p.waitFor(5, TimeUnit.SECONDS);
             int code = finished ? p.exitValue() : -1;
             if (finished && code == 0 && encoded.length > 0) {
@@ -1856,6 +1868,16 @@ public class JavaAudioFallbackService {
     }
 
     public ProjectState importAimusicBundle(byte[] bundleBytes, ProjectStateStore store, boolean overwrite) {
+        return importAimusicBundle(bundleBytes, store, overwrite, null, null);
+    }
+
+    public ProjectState importAimusicBundle(
+            byte[] bundleBytes,
+            ProjectStateStore store,
+            boolean overwrite,
+            java.util.function.Predicate<String> existsChecker,
+            java.util.function.Consumer<ProjectState> preSaveGuard
+    ) {
         if (bundleBytes == null || bundleBytes.length == 0) {
             throw new AudioValidationException("Invalid .aimusic archive: empty file", HttpStatus.BAD_REQUEST);
         }
@@ -1896,7 +1918,10 @@ public class JavaAudioFallbackService {
             ProjectState project = objectMapper.readValue(projectJson, ProjectState.class);
             String origPid = sanitizeProjectId(project.getProjectId());
             String pid = origPid;
-            if (!overwrite && store.getProject(pid).isPresent()) {
+            boolean exists = existsChecker != null
+                    ? existsChecker.test(origPid)
+                    : store.getProject(pid).isPresent();
+            if (!overwrite && exists) {
                 String suffix = java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 6);
                 pid = origPid + "_imp_" + suffix;
                 String baseTitle = project.getTitle();
@@ -1909,6 +1934,9 @@ public class JavaAudioFallbackService {
                 }
             }
             project.setProjectId(pid);
+            if (preSaveGuard != null) {
+                preSaveGuard.accept(project);
+            }
 
             boolean drySameAsRaw = false;
             if (entries.containsKey("manifest.json")) {
@@ -2063,7 +2091,11 @@ public class JavaAudioFallbackService {
             }
             AnalyzeResult analyzed = analyzeAudio(audioBytes, bpm, key, scale);
             notes = analyzed.rawMelodyMidi();
-        } catch (Exception ignored) {
+        } catch (AudioValidationException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new AudioValidationException("Unable to decode audio for overdub check: " + ex.getMessage(),
+                    HttpStatus.BAD_REQUEST);
         }
 
         double peakDb = Math.round(20.0 * Math.log10(Math.max(peakNorm, 1e-6)) * 100.0) / 100.0;

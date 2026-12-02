@@ -1045,8 +1045,7 @@ export class MultiTrackAudioEngine {
         const src = ctx.createBufferSource();
         src.buffer = fullBuf;
         src.loop = false;
-        const { gain } = this.getOrCreateChannelNodes('vocal');
-        src.connect(gain);
+        src.connect(this.masterGain!);
         const playDur = Math.max(0.01, Math.min(fullBuf.duration, playbackEndSec) - offsetSec);
         src.start(scheduleAnchor, offsetSec, playDur);
         this.activeSources.push(src);

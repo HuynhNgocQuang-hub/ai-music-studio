@@ -313,7 +313,9 @@ public class ComposerAgent {
             // Contrasting harmonic color for Bridge (subdominant/mediant/dominant lift)
             defaultOrder = isMinor ? new int[]{3, 5, 2, 4} : new int[]{3, 4, 2, 5};
         } else if (mood.toLowerCase(Locale.ROOT).contains("sad") || genre.toLowerCase(Locale.ROOT).contains("ballad")) {
-            defaultOrder = triads.size() >= 6 ? new int[]{5, 3, 0, 4} : new int[]{0};
+            defaultOrder = triads.size() >= 7 && isMinor
+                    ? new int[]{0, 5, 2, 6}
+                    : (triads.size() >= 6 ? new int[]{5, 3, 0, 4} : new int[]{0});
         } else {
             defaultOrder = triads.size() >= 6 ? new int[]{0, 4, 5, 3} : new int[]{0};
         }

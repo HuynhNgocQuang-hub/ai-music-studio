@@ -417,7 +417,10 @@ export async function suggestLyrics(payload: LyricsSuggestRequest): Promise<Lyri
   });
 }
 
-export async function chatWithCoach(payload: CoachChatRequest): Promise<CoachChatResponse> {
+export async function chatWithCoach(
+  payload: CoachChatRequest,
+  signal?: AbortSignal
+): Promise<CoachChatResponse> {
   const cleanHistory = payload.history.map(({ role, content, timestamp }) => ({
     role,
     content,
@@ -425,6 +428,7 @@ export async function chatWithCoach(payload: CoachChatRequest): Promise<CoachCha
   }));
   return requestJson<CoachChatResponse>('/api/coach/chat', {
     method: 'POST',
+    signal,
     body: JSON.stringify({
       ...payload,
       history: cleanHistory,
@@ -463,7 +467,7 @@ export async function streamCoachChat(
   });
 
   if (!response.ok || !response.body) {
-    const fallback = await chatWithCoach(payload);
+    const fallback = await chatWithCoach(payload, handlers.signal);
     handlers.onChunk(fallback.reply);
     handlers.onActions?.({ provider: fallback.provider, suggested_actions: fallback.suggested_actions });
     handlers.onDone?.(fallback);

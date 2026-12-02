@@ -163,6 +163,9 @@ const GEMINI_VOICES = [
   // Mic refs
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const micChunksRef = useRef<Blob[]>([]);
+  const micAudioCtxRef = useRef<AudioContext | null>(null);
+  const isStartingRecordRef = useRef(false);
+  const unmountedRef = useRef(false);
   const recordTimerRef = useRef<number | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const analyserRafRef = useRef<number | null>(null);
@@ -214,7 +217,9 @@ const GEMINI_VOICES = [
       (initial.tracks.drums?.notes?.length ?? 0) > 0 ||
       (initial.tracks.harmony?.notes?.length ?? 0) > 0;
     const hasAudio = Boolean(initial.audio_assets.raw_input_ref || initial.audio_assets.dry_denoised_ref);
-    if (!hasAudio && initial.config.generation_mode !== 'beat_prompt' && (hasExistingArr || initial.source === 'saved')) {
+    if (hasAudio) {
+      void engine.syncFromProject(initial);
+    } else if (initial.config.generation_mode !== 'beat_prompt' && (hasExistingArr || initial.source === 'saved')) {
       engine.stop();
       resetProject();
     }
@@ -224,10 +229,16 @@ const GEMINI_VOICES = [
 
   // Cleanup mic & SSE on unmount
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
+      isStartingRecordRef.current = false;
       if (recordTimerRef.current) clearInterval(recordTimerRef.current);
       if (analyserRafRef.current) cancelAnimationFrame(analyserRafRef.current);
       micStreamRef.current?.getTracks().forEach((t) => t.stop());
+      if (micAudioCtxRef.current && micAudioCtxRef.current.state !== 'closed') {
+        void micAudioCtxRef.current.close().catch(() => {});
+      }
       sseCleanupRef.current?.();
     };
   }, []);
@@ -397,10 +408,14 @@ const GEMINI_VOICES = [
 
   const startRecording = async () => {
     setStepError(null);
+    if (isStartingRecordRef.current || isRecording || countInBeat !== null) {
+      return;
+    }
     if (!navigator.mediaDevices?.getUserMedia) {
       setStepError('Trình duyệt không hỗ trợ ghi âm Microphone. Vui lòng chuyển sang tab Upload File.');
       return;
     }
+    isStartingRecordRef.current = true;
 
     try {
       let stream: MediaStream;
@@ -411,17 +426,23 @@ const GEMINI_VOICES = [
       } catch {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       }
+      if (unmountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       micStreamRef.current = stream;
       void refreshMicDevices();
 
       // Setup live VU meter
       const audioCtx = new AudioContext();
+      micAudioCtxRef.current = audioCtx;
       const source = audioCtx.createMediaStreamSource(stream);
       const analyser = audioCtx.createAnalyser();
       analyser.fftSize = 256;
       source.connect(analyser);
       const dataArray = new Uint8Array(analyser.frequencyBinCount);
       const updateVu = () => {
+        if (unmountedRef.current) return;
         if (!isRecordingPausedRef.current) {
           analyser.getByteFrequencyData(dataArray);
           const avg = dataArray.reduce((a, b) => a + b, 0) / dataArray.length;
@@ -437,11 +458,21 @@ const GEMINI_VOICES = [
       if (countInEnabled) {
         const beatMs = (60 / (project.analysis.bpm || 100)) * 1000;
         for (let b = 1; b <= 4; b++) {
+          if (unmountedRef.current) {
+            stream.getTracks().forEach((t) => t.stop());
+            void audioCtx.close().catch(() => {});
+            return;
+          }
           setCountInBeat(b);
           engine.playClick(b === 1);
           await new Promise((r) => setTimeout(r, beatMs));
         }
         setCountInBeat(null);
+      }
+      if (unmountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        void audioCtx.close().catch(() => {});
+        return;
       }
 
       const recorder = new MediaRecorder(stream);
@@ -484,6 +515,8 @@ const GEMINI_VOICES = [
       setStepError(
         'Trình duyệt từ chối quyền Microphone. Hãy cấp quyền Micro trên thanh địa chỉ hoặc chuyển sang tab Upload File.'
       );
+    } finally {
+      isStartingRecordRef.current = false;
     }
   };
 

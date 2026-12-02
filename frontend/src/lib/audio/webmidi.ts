@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
-export interface WebMidiStatus {
+interface WebMidiStatus {
   supported: boolean;
   connected: boolean;
   deviceNames: string[];
@@ -20,6 +20,8 @@ export function useWebMidi({
 
   const [deviceNames, setDeviceNames] = useState<string[]>([]);
   const [lastNote, setLastNote] = useState<{ pitch: number; velocity: number } | null>(null);
+  const onNoteOnRef = useRef(onNoteOn);
+  onNoteOnRef.current = onNoteOn;
 
   useEffect(() => {
     if (!enabled || !supported) return;
@@ -28,8 +30,6 @@ export function useWebMidi({
       inputs: { values: () => Iterable<{ id: string; name?: string | null; onmidimessage: ((ev: { data: Uint8Array }) => void) | null }> };
       onstatechange: (() => void) | null;
     } | null = null;
-
-    const onNoteRef = onNoteOn;
 
     const bindInputs = () => {
       if (!midiAccess || cancelled) return;
@@ -44,7 +44,7 @@ export function useWebMidi({
           const velocity = data[2];
           if (status === 0x90 && velocity > 0) {
             setLastNote({ pitch, velocity });
-            onNoteRef?.(pitch, velocity);
+            onNoteOnRef.current?.(pitch, velocity);
           }
         };
       }
@@ -78,7 +78,7 @@ export function useWebMidi({
         }
       }
     };
-  }, [enabled, supported, onNoteOn]);
+  }, [enabled, supported]);
 
   return {
     supported,
