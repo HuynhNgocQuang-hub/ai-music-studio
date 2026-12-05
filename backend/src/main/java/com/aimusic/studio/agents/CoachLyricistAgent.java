@@ -368,6 +368,8 @@ public class CoachLyricistAgent {
             case "separate_stems" -> "Tách Stem Vocal & Beat từ audio gốc";
             case "set_automation" -> "Vẽ Automation " + args.getOrDefault("parameter", "volume") + " track " + args.getOrDefault("track_id", "vocal");
             case "save_checkpoint" -> "Lưu Version Checkpoint";
+            case "humanize_track" -> "Humanize & Swing track " + args.getOrDefault("track_id", "harmony");
+            case "transform_midi" -> "Biến tấu MIDI (" + args.getOrDefault("operation", "revoice") + ") trên " + args.getOrDefault("track_id", "harmony");
             case "open_publish_modal" -> "Mở bảng Publish Demo";
             case "open_collab_drawer" -> "Mở Phòng Cộng Tác Live";
             case "test_health" -> "Kiểm tra API Key & Hệ thống";
@@ -842,6 +844,12 @@ public class CoachLyricistAgent {
         if ("apply_drum_groove".equals(act) && p != null) {
             return "apply_drum_groove:" + p.getOrDefault("style", "");
         }
+        if ("humanize_track".equals(act) && p != null) {
+            return "humanize_track:" + p.getOrDefault("track_id", "harmony");
+        }
+        if ("transform_midi".equals(act) && p != null) {
+            return "transform_midi:" + p.getOrDefault("track_id", "harmony") + ":" + p.getOrDefault("operation", "");
+        }
         if ("export_project".equals(act) && p != null) {
             return "export_project:" + p.getOrDefault("format", "");
         }
@@ -874,6 +882,18 @@ public class CoachLyricistAgent {
             toolDecl("apply_drum_groove", "Load a drum pattern preset matching current time signature and bars",
                     Map.of("style", Map.of("type", "STRING", "description", "pop|trap|lofi|edm|clear")),
                     List.of("style")),
+            toolDecl("humanize_track", "Apply micro-timing humanization, velocity variation, and swing groove to an unlocked MIDI track",
+                    Map.of(
+                            "track_id", Map.of("type", "STRING", "description", "drums|bass|harmony|lead"),
+                            "swing_pct", Map.of("type", "NUMBER", "description", "0 to 75"),
+                            "velocity_jitter", Map.of("type", "INTEGER", "description", "0 to 25")
+                    ), List.of("track_id")),
+            toolDecl("transform_midi", "Transform an unlocked MIDI track: revoice chords (drop2|open|octave_up|octave_down), arpeggiate chords (up|down|up_down|broken_chill), or add section turnaround drum_fill",
+                    Map.of(
+                            "track_id", Map.of("type", "STRING", "description", "drums|bass|harmony|lead"),
+                            "operation", Map.of("type", "STRING", "description", "revoice|arpeggiate|drum_fill"),
+                            "pattern", Map.of("type", "STRING", "description", "drop2|open|octave_up|octave_down|up|down|up_down|broken_chill")
+                    ), List.of("track_id", "operation")),
             toolDecl("edit_structure_and_dynamics", "Adjust time signature (4/4, 3/4, 6/8), total_bars (4-64), section energy (0.1-1.0), add or delete a section",
                     Map.of(
                             "time_signature", Map.of("type", "STRING", "description", "4/4|3/4|6/8"),

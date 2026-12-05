@@ -229,6 +229,15 @@ public class ArrangerAgent {
             built.setReverbSend(existingMeta != null ? existingMeta.getReverbSend() : 0.0);
             built.setDelaySend(existingMeta != null ? existingMeta.getDelaySend() : 0.0);
             built.setInstrument(instName);
+            if (notes != null && !notes.isEmpty()) {
+                String gLower = genre != null ? genre.toLowerCase(Locale.ROOT) : "";
+                boolean isLofi = gLower.contains("lofi") || gLower.contains("lo-fi");
+                boolean isExpressive = isChillGenre(genre) || gLower.contains("r&b");
+                double swingPct = isLofi ? 22.0 : (isExpressive ? 8.0 : 0.0);
+                double timingJitter = isLofi ? 0.015 : (isExpressive ? 0.010 : 0.004);
+                int velJitter = isLofi ? 6 : (isExpressive ? 5 : 4);
+                notes = MidiHumanizer.humanize(notes, swingPct, timingJitter, velJitter, Math.abs(trackName.hashCode() * 31L + totalBars));
+            }
             built.setNotes(notes);
             if (existingMeta != null && existingMeta.getAutomation() != null) {
                 built.setAutomation(copyAutomation(existingMeta.getAutomation()));
@@ -558,6 +567,9 @@ public class ArrangerAgent {
                     }
                 }
             }
+        }
+        if (!isSparse && totalBars >= 4) {
+            notes = MidiHumanizer.addSectionTurnaroundFills(notes, sections, beatsPerBar, genre);
         }
         return notes;
     }

@@ -396,6 +396,35 @@ export async function uploadSoundFont(file: File): Promise<SoundFontUploadRespon
   });
 }
 
+export interface MidiTransformResponse {
+  project_id: string;
+  track_id: string;
+  operation: string;
+  note_count: number;
+  summary: string;
+  project_state: ProjectState;
+}
+
+export async function midiTransformProject(payload: {
+  project_id: string;
+  track_id: string;
+  operation: 'humanize' | 'swing' | 'arpeggiate' | 'revoice' | 'drum_fill';
+  swing_pct?: number;
+  timing_ms?: number;
+  velocity_range?: number;
+  arp_pattern?: string;
+  voicing_style?: string;
+}): Promise<MidiTransformResponse> {
+  const raw = await requestJson<MidiTransformResponse>('/api/studio/midi-transform', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return {
+    ...raw,
+    project_state: hydrateProjectTitle(raw.project_state),
+  };
+}
+
 export async function autoMixProject(projectId: string): Promise<AutoMixResponse> {
   const raw = await requestJson<AutoMixResponse | (ProjectState & { summary?: string; mix_notes?: string[] })>(
     '/api/studio/auto-mix',

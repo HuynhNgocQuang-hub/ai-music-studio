@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Copy, Eraser, Play, Sparkles } from 'lucide-react';
+import { Copy, Eraser, Play, Sparkles, Wand2 } from 'lucide-react';
+import { applyDrumTurnaroundFills, humanizeMidiNotes } from '@/lib/music/midiTransforms';
 import { generateDrumPattern, getBeatsPerBar, type DrumGrooveStyle } from '@/lib/music/presets';
 import type { TransportSnapshot } from '@/lib/audio/player';
 import type { MidiNote, ProjectState } from '@/types/project';
@@ -227,6 +228,61 @@ export default function StepSequencer({
               {label}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => {
+              if (project.tracks.drums?.locked) {
+                onNotice('Track Drums đang bị khóa (Locked). Hãy mở khóa trước khi thêm Drum Fill.');
+                return;
+              }
+              const next = applyDrumTurnaroundFills(
+                drumNotes,
+                project.song_structure.sections || [],
+                beatsPerBar,
+                project.config.genre || 'Pop'
+              );
+              onMutateWithUndo((prev) => ({
+                ...prev,
+                tracks: {
+                  ...prev.tracks,
+                  drums: { ...prev.tracks.drums, notes: next },
+                },
+              }));
+              onNotice('Đã thêm Drum Turnaround Fill cuối mỗi đoạn chuyển section.');
+            }}
+            title="Thêm câu báo trống (Drum Fill) cuối các đoạn chuyển section"
+            className="flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/20"
+          >
+            <Wand2 className="h-3 w-3" /> + Fill
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (project.tracks.drums?.locked) {
+                onNotice('Track Drums đang bị khóa (Locked). Hãy mở khóa trước khi Humanize.');
+                return;
+              }
+              if (!drumNotes.length) return;
+              const next = humanizeMidiNotes(drumNotes, {
+                swingPct: 24,
+                timingJitterBeats: 0.012,
+                velocityJitter: 7,
+                seed: Date.now(),
+              });
+              onMutateWithUndo((prev) => ({
+                ...prev,
+                tracks: {
+                  ...prev.tracks,
+                  drums: { ...prev.tracks.drums, notes: next },
+                },
+              }));
+              onNotice('Đã Humanize & Swing 24% cho Drums.');
+            }}
+            title="Làm mềm lực đánh và thêm Swing 24% cho trống"
+            className="rounded border border-violet-500/35 bg-violet-500/10 px-2 py-0.5 text-[10px] font-semibold text-violet-200 hover:bg-violet-500/20"
+          >
+            Swing 24%
+          </button>
           <button
             type="button"
             onClick={handleCopyBarToAll}

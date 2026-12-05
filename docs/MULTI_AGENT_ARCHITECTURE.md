@@ -310,8 +310,12 @@ Vì ứng dụng chạy cho **cá nhân trên máy có dung lượng đĩa hạn
   * **Per-Track Soft Locking & Live Room Chat (`CollabRoomService.java`, `CollabWebSocketHandler.java`, `useStudioCollab.ts`):** Bật/tắt khóa mềm từng track (`track_lock`), chặn trùng khóa giữa các peer và **tự động mở khóa khi peer rớt kết nối WebSocket**, kèm khung chat realtime trong phòng (`room_chat`, `chat_history` 50 tin gần nhất).
   * **Remix Attribution Lineage (`ProjectState.java`, `PublishShareController.java`, `SharePage.tsx`):** Tự gắn `remixed_from` (`share_slug`, `title`, `artist`, `owner_id`) khi người dùng bấm **`Remix trong Studio`** và hiển thị huy hiệu dẫn link tới bản gốc trên `/share/:slug`.
 
+* **Phase 11A — Pro Beat & Arrangement Engine (Humanize/Swing, Chord Voicing/Arp & Section Drum Fills — `DONE`):**
+  * **`MidiHumanizer.java` & `ArrangerAgent.java`:** Bổ sung Humanize/Swing theo thể loại, chuyển thế bấm **Drop-2 / Open / Octave Voicing**, **Chord Arpeggiator (`up`, `down`, `up_down`, `broken_chill`)**, và tự động chèn **Section Turnaround Drum Fills** cuối các đoạn chuyển section.
+  * **Studio & Copilot Integration:** Endpoint `POST /api/studio/midi-transform`, các nút `Humanize`, `Voicing`, `Arp` trong `PianoRollEditor.tsx`, `+ Fill` & `Swing 24%` trong `StepSequencer.tsx`, và 2 Copilot tools mới (`humanize_track`, `transform_midi` -> **29 Native Tool Actions**).
+
 ---
 
-## 9. Trạng thái Hoàn thiện & Định hướng Mở rộng Tương lai (Phase 1–10 Complete)
+## 9. Trạng thái Hoàn thiện & Định hướng Mở rộng Tương lai (Phase 1–11A Complete)
 
 Hệ thống đã hoàn thành trọn vẹn lộ trình từ MVP Local Studio (Phase 1), Hybrid Cloud Multi-User DAW (Phase 8), Cộng tác Realtime (Phase 9) đến Mạng xã hội Producer, Trending Showcase, Target LUFS, Version Checkpoints, Per-Track Lock & Remix Lineage (Phase 10A/10B). Các nâng cấp Enterprise mở rộng tiếp theo nếu triển khai thương mại đa vùng gồm kết nối OAuth2 Client Secret thực tế trên domain production, CDN phân phối audio toàn cầu, và CRDT/WebRTC phân giải xung đột chi tiết từng nốt MIDI ở quy mô phòng lớn.

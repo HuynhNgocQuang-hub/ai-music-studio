@@ -20,6 +20,14 @@ import {
   getBeatsPerBar,
   type DrumGrooveStyle,
 } from '@/lib/music/presets';
+import {
+  applyDrumTurnaroundFills,
+  generateArpeggioFromChords,
+  humanizeMidiNotes,
+  revoiceChordNotes,
+  type ArpPattern,
+  type ChordVoicingStyle,
+} from '@/lib/music/midiTransforms';
 import { buildAutoClonedProject, isForeignReadOnlyProject } from '@/lib/music/projectOwnership';
 import { useAuth } from '@/components/providers/AuthProvider';
 import {
@@ -547,6 +555,57 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
                   instrument: style === 'trap' ? 'electronic_808' : style === 'lofi' ? 'lofi_kit' : 'acoustic_kit',
                   notes,
                 },
+            },
+          };
+        }
+
+        if (act.action === 'humanize_track') {
+          const tid = String(payload.track_id || 'harmony').toLowerCase();
+          const tr = prev.tracks[tid];
+          if (!tr || tr.type !== 'midi' || tr.locked || !tr.notes?.length) return prev;
+          const swingPct = typeof payload.swing_pct === 'number' ? payload.swing_pct : 22;
+          const velocityJitter = typeof payload.velocity_jitter === 'number' ? payload.velocity_jitter : 8;
+          return {
+            ...prev,
+            tracks: {
+              ...prev.tracks,
+              [tid]: {
+                ...tr,
+                notes: humanizeMidiNotes(tr.notes, { swingPct, timingJitterBeats: 0.014, velocityJitter, seed: Date.now() }),
+              },
+            },
+          };
+        }
+
+        if (act.action === 'transform_midi') {
+          const tid = String(payload.track_id || 'harmony').toLowerCase();
+          const tr = prev.tracks[tid];
+          if (!tr || tr.type !== 'midi' || tr.locked) return prev;
+          const op = String(payload.operation || 'revoice').toLowerCase();
+          const pattern = String(payload.pattern || '');
+          const beatsPerBar = getBeatsPerBar(prev.analysis.time_signature);
+          const totalBars = Math.max(1, prev.song_structure.total_bars || 8);
+          let nextNotes = tr.notes || [];
+          if (op === 'arpeggiate') {
+            const arpPat: ArpPattern =
+              pattern === 'up' || pattern === 'down' || pattern === 'up_down' || pattern === 'broken_chill'
+                ? pattern
+                : 'broken_chill';
+            nextNotes = generateArpeggioFromChords(prev.song_structure.chords || [], totalBars, beatsPerBar, arpPat, 0.5);
+          } else if (op === 'drum_fill') {
+            nextNotes = applyDrumTurnaroundFills(nextNotes, prev.song_structure.sections || [], beatsPerBar, prev.config.genre || 'Pop');
+          } else {
+            const vStyle: ChordVoicingStyle =
+              pattern === 'open' || pattern === 'octave_up' || pattern === 'octave_down' || pattern === 'drop2'
+                ? pattern
+                : 'drop2';
+            nextNotes = revoiceChordNotes(nextNotes, vStyle);
+          }
+          return {
+            ...prev,
+            tracks: {
+              ...prev.tracks,
+              [tid]: { ...tr, notes: nextNotes },
             },
           };
         }

@@ -264,6 +264,7 @@ test.describe('R1, R2 (@live-gemini) & R3 Full Acceptance Suite', () => {
   });
 
   test('R2: Google Gemini live co-creation, TTS vocal synthesis, and full-song generation @live-gemini', async () => {
+    test.setTimeout(180_000);
     test.skip(!hasLiveGeminiKey(), 'Requires real GEMINI_API_KEY in .env');
 
     const backendUrl = getBackendUrl();

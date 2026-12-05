@@ -9,12 +9,20 @@ import {
   Minus,
   Pencil,
   Plus,
+  Sparkles,
   Trash2,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import type { TransportSnapshot } from '@/lib/audio/player';
 import { useWebMidi } from '@/lib/audio/webmidi';
+import {
+  generateArpeggioFromChords,
+  humanizeMidiNotes,
+  revoiceChordNotes,
+  type ArpPattern,
+  type ChordVoicingStyle,
+} from '@/lib/music/midiTransforms';
 import { getBeatsPerBar } from '@/lib/music/presets';
 import type { MidiNote, ProjectState } from '@/types/project';
 
@@ -556,6 +564,73 @@ export default function PianoRollEditor({
             <Magnet className="h-3 w-3" />
             <span>Quantize</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (!notes.length) return;
+              const next = humanizeMidiNotes(notes, {
+                swingPct: 22,
+                timingJitterBeats: 0.014,
+                velocityJitter: 8,
+                seed: Date.now(),
+              });
+              updateTrackNotes(next);
+              onNotice(`Đã Humanize & Swing 22% cho track ${selectedTrack}.`);
+            }}
+            title="Làm mềm nhịp (Humanize & Swing 22%)"
+            className="flex items-center gap-1 rounded border border-violet-500/35 bg-violet-500/10 px-2 py-0.5 text-[10px] font-medium text-violet-200 hover:bg-violet-500/20"
+          >
+            <Sparkles className="h-3 w-3" />
+            <span>Humanize</span>
+          </button>
+
+          {(selectedTrack === 'harmony' || selectedTrack === 'lead') && (
+            <>
+              <select
+                aria-label="Chuyển thế bấm hợp âm (Voicing)"
+                value=""
+                onChange={(e) => {
+                  const style = e.target.value as ChordVoicingStyle;
+                  if (!style || !notes.length) return;
+                  updateTrackNotes(revoiceChordNotes(notes, style));
+                  onNotice(`Đã chuyển thế bấm ${style} cho track ${selectedTrack}.`);
+                }}
+                className="rounded border border-white/10 bg-[#121419] px-1.5 py-0.5 text-[10px] text-slate-200"
+              >
+                <option value="">Voicing...</option>
+                <option value="drop2">Drop-2</option>
+                <option value="open">Open Voicing</option>
+                <option value="octave_up">+1 Octave</option>
+                <option value="octave_down">-1 Octave</option>
+              </select>
+
+              <select
+                aria-label="Rải hợp âm (Arpeggiator)"
+                value=""
+                onChange={(e) => {
+                  const pattern = e.target.value as ArpPattern;
+                  if (!pattern) return;
+                  const generated = generateArpeggioFromChords(
+                    project.song_structure.chords || [],
+                    totalBars,
+                    beatsPerBar,
+                    pattern,
+                    0.5
+                  );
+                  updateTrackNotes(generated);
+                  onNotice(`Đã tạo Arpeggio (${pattern}) theo hợp âm trên ${selectedTrack}.`);
+                }}
+                className="rounded border border-white/10 bg-[#121419] px-1.5 py-0.5 text-[10px] text-slate-200"
+              >
+                <option value="">Arp...</option>
+                <option value="broken_chill">Chill Broken</option>
+                <option value="up_down">Up-Down</option>
+                <option value="up">Up</option>
+                <option value="down">Down</option>
+              </select>
+            </>
+          )}
 
           <button
             type="button"

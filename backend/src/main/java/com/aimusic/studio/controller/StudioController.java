@@ -539,6 +539,84 @@ public class StudioController {
         }
     }
 
+    @PostMapping("/api/studio/midi-transform")
+    public Map<String, Object> transformMidiTrack(@RequestBody Map<String, Object> req) {
+        String projectId = req != null && req.get("project_id") != null ? String.valueOf(req.get("project_id")).trim() : "";
+        String trackId = req != null && req.get("track_id") != null ? String.valueOf(req.get("track_id")).trim().toLowerCase(java.util.Locale.ROOT) : "harmony";
+        String operation = req != null && req.get("operation") != null ? String.valueOf(req.get("operation")).trim().toLowerCase(java.util.Locale.ROOT) : "humanize";
+        if (projectId.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
+        }
+
+        Optional<ProjectState> existingOpt = projectAccess.findOrRehydrate(projectId);
+        ProjectState state = existingOpt.orElseThrow(() -> new ResponseStatusException(
+                HttpStatus.NOT_FOUND, "Project '" + projectId + "' not found."));
+        projectAccess.requireWriteAccess(state, "Cannot modify another creator's project.");
+
+        TrackState track = state.getTracks() != null ? state.getTracks().get(trackId) : null;
+        if (track == null || !"midi".equalsIgnoreCase(track.getType())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Track '" + trackId + "' is not an editable MIDI track.");
+        }
+        if (track.isLocked()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Track '" + trackId + "' is locked.");
+        }
+
+        double swingPct = req.get("swing_pct") instanceof Number n ? n.doubleValue() : ("swing".equals(operation) ? 35.0 : 18.0);
+        double timingMs = req.get("timing_ms") instanceof Number n ? n.doubleValue() : 12.0;
+        int velJitter = req.get("velocity_range") instanceof Number n ? n.intValue() : 8;
+        String arpPattern = req.get("arp_pattern") instanceof String s ? s : "up_down";
+        String voicingStyle = req.get("voicing_style") instanceof String s ? s : "drop2";
+
+        double bpm = state.getAnalysis() != null && state.getAnalysis().getBpm() > 0 ? state.getAnalysis().getBpm() : 100.0;
+        double timingBeats = Math.max(0.0, (timingMs / 1000.0) * (bpm / 60.0));
+        int beatsPerBar = com.aimusic.studio.agents.MusicTheory.beatsPerBarFromTs(
+                state.getAnalysis() != null ? state.getAnalysis().getTimeSignature() : "4/4");
+        int totalBars = state.getSongStructure() != null ? Math.max(1, state.getSongStructure().getTotalBars()) : 8;
+
+        java.util.List<com.aimusic.studio.model.MidiNote> nextNotes;
+        String summary;
+        switch (operation) {
+            case "arpeggiate" -> {
+                java.util.List<com.aimusic.studio.model.ChordEvent> chords = state.getSongStructure() != null
+                        ? state.getSongStructure().getChords() : java.util.List.of();
+                nextNotes = com.aimusic.studio.agents.MidiHumanizer.arpeggiateChords(chords, totalBars, beatsPerBar, arpPattern, 0.5);
+                summary = "Đã tạo Arpeggio (" + arpPattern + ") cho track " + trackId + ".";
+            }
+            case "revoice" -> {
+                nextNotes = com.aimusic.studio.agents.MidiHumanizer.revoiceChords(track.getNotes(), voicingStyle);
+                summary = "Đã chuyển thế bấm hợp âm (" + voicingStyle + ") cho track " + trackId + ".";
+            }
+            case "drum_fill" -> {
+                java.util.List<com.aimusic.studio.model.SongSection> secs = state.getSongStructure() != null
+                        ? state.getSongStructure().getSections() : java.util.List.of();
+                String genre = state.getConfig() != null ? state.getConfig().getGenre() : "Pop";
+                nextNotes = com.aimusic.studio.agents.MidiHumanizer.addSectionTurnaroundFills(track.getNotes(), secs, beatsPerBar, genre);
+                summary = "Đã thêm Drum Turnaround Fill chuyển đoạn cho track " + trackId + ".";
+            }
+            case "humanize", "swing" -> {
+                long seed = System.currentTimeMillis() ^ trackId.hashCode();
+                nextNotes = com.aimusic.studio.agents.MidiHumanizer.humanize(track.getNotes(), swingPct, timingBeats, velJitter, seed);
+                summary = String.format(java.util.Locale.ROOT, "Đã Humanize & Swing %.0f%% cho track %s.", swingPct, trackId);
+            }
+            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported midi-transform operation: " + operation);
+        }
+
+        existingOpt.ifPresent(prev -> store.pushUndo(projectId, prev));
+        track.setNotes(new java.util.ArrayList<>(nextNotes));
+        state.setVersion(state.getVersion() + 1);
+        ProjectState saved = store.saveProject(state);
+        projectAccess.mirrorToCloud(saved, null);
+
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("project_id", projectId);
+        out.put("track_id", trackId);
+        out.put("operation", operation);
+        out.put("note_count", nextNotes.size());
+        out.put("summary", summary);
+        out.put("project_state", saved);
+        return out;
+    }
+
     private String preferredVocalSourceSlot(ProjectState state) {
         AudioAssets assets = state.getAudioAssets();
         boolean autotuneEnabled = state.getAutotuneSettings() == null || state.getAutotuneSettings().isEnabled();
