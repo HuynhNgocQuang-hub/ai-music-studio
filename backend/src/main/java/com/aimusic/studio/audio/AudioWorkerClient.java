@@ -206,7 +206,8 @@ public class AudioWorkerClient {
                     .POST(HttpRequest.BodyPublishers.ofString(json))
                     .build();
             HttpResponse<byte[]> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray());
-            if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
+            if (resp.statusCode() >= 200 && resp.statusCode() < 300
+                    && resp.body() != null && resp.body().length > 0) {
                 return Optional.of(resp.body());
             }
             log.warn("audio-worker {} returned HTTP {}: {}",

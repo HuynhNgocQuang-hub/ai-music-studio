@@ -98,6 +98,10 @@ export default function StepSequencer({
   };
 
   const handleApplyGroove = (style: DrumGrooveStyle, label: string) => {
+    if (project.tracks.drums?.locked) {
+      onNotice('Track Drums đang bị khóa (Locked). Hãy mở khóa trước khi thay đổi pattern.');
+      return;
+    }
     const generated = generateDrumPattern(style, totalBars, beatsPerBar);
     onMutateWithUndo((prev) => ({
       ...prev,
@@ -110,6 +114,10 @@ export default function StepSequencer({
   };
 
   const handleCopyBarToAll = () => {
+    if (project.tracks.drums?.locked) {
+      onNotice('Track Drums đang bị khóa (Locked). Hãy mở khóa trước khi nhân bản.');
+      return;
+    }
     const currentBarNotes = drumNotes.filter(
       (n) => n.start_beat >= barStartBeat - 0.01 && n.start_beat < barStartBeat + beatsPerBar - 0.01
     );
@@ -134,6 +142,10 @@ export default function StepSequencer({
   };
 
   const handleClearBar = () => {
+    if (project.tracks.drums?.locked) {
+      onNotice('Track Drums đang bị khóa (Locked). Hãy mở khóa trước khi xóa bar.');
+      return;
+    }
     onMutateWithUndo((prev) => {
       const curr = prev.tracks.drums?.notes || [];
       const filtered = curr.filter(
@@ -151,6 +163,10 @@ export default function StepSequencer({
   };
 
   const handleClearAllBars = () => {
+    if (project.tracks.drums?.locked) {
+      onNotice('Track Drums đang bị khóa (Locked). Hãy mở khóa trước khi xóa toàn bộ.');
+      return;
+    }
     if (!drumNotes.length) return;
     onMutateWithUndo((prev) => ({
       ...prev,
@@ -253,6 +269,8 @@ export default function StepSequencer({
             <button
               key={barNum}
               type="button"
+              aria-label={`Chọn Bar ${barNum}`}
+              aria-pressed={activeBar === barNum}
               onClick={() => setActiveBar(barNum)}
               className={`relative shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold transition ${activeBar === barNum
                   ? 'bg-amber-500 text-slate-950'

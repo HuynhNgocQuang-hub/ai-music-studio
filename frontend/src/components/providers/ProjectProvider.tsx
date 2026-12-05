@@ -127,8 +127,10 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
       syncBackend = false,
       collabCodeOverride?: string | null
     ): Promise<ProjectState> => {
-      const seq = ++saveSeqRef.current;
-      setAutoSaveStatus('saving');
+      const seq = syncBackend ? ++saveSeqRef.current : saveSeqRef.current;
+      if (syncBackend) {
+        setAutoSaveStatus('saving');
+      }
 
       const performAutoCloneAndSync = async (sourceState: ProjectState, ownerId: string): Promise<ProjectState> => {
         const oldId = sourceState.project_id;
@@ -209,9 +211,8 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
             }
             throw err;
           }
-        } else if (seq === saveSeqRef.current) {
+        } else if (syncPromiseRef.current === null && seq === saveSeqRef.current) {
           setSyncError(null);
-          isDirtyRef.current = false;
           setAutoSaveStatus('saved');
         }
         return state;
@@ -296,6 +297,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
   );
 
   const resetProject = useCallback(() => {
+    saveSeqRef.current += 1;
     const fresh = createDefaultProjectState();
     isDirtyRef.current = false;
     latestProjectRef.current = fresh;
@@ -311,19 +313,20 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
       overrideState?: ProjectState,
       collabCodeOverride?: string | null
     ): Promise<ProjectState> => {
-      if (overrideState) {
-        latestProjectRef.current = overrideState;
+      const targetState = overrideState;
+      if (targetState) {
+        latestProjectRef.current = targetState;
       }
       if (!syncToBackend) {
-        return persistDraft(latestProjectRef.current, false, collabCodeOverride);
+        return persistDraft(targetState ?? latestProjectRef.current, false, collabCodeOverride);
       }
       if (syncPromiseRef.current) {
         const prevResult = await syncPromiseRef.current.catch(() => null);
-        if (!overrideState && !isDirtyRef.current && prevResult) {
+        if (!targetState && !isDirtyRef.current && prevResult) {
           return prevResult;
         }
       }
-      const p = persistDraft(latestProjectRef.current, true, collabCodeOverride);
+      const p = persistDraft(targetState ?? latestProjectRef.current, true, collabCodeOverride);
       syncPromiseRef.current = p;
       try {
         return await p;
@@ -345,6 +348,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const acceptRestoreDraft = useCallback((draft: StoredDraft) => {
+    saveSeqRef.current += 1;
     isDirtyRef.current = Boolean(draft.dirty);
     latestProjectRef.current = draft.state;
     setProjectState(draft.state);

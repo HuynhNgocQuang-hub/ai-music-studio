@@ -32,6 +32,9 @@ def has_custom_soundfont() -> bool:
     return bool(CUSTOM_SOUNDFONT_PATH and os.path.exists(CUSTOM_SOUNDFONT_PATH) and os.path.getsize(CUSTOM_SOUNDFONT_PATH) > 1024)
 
 
+_SOUNDFONT_LOCK = threading.Lock()
+
+
 def save_custom_soundfont(sf2_bytes: bytes) -> str:
     """Validate RIFF/sfbk SoundFont bytes and persist atomically to CUSTOM_SOUNDFONT_PATH."""
     if len(sf2_bytes) < 64 or sf2_bytes[:4] != b"RIFF" or sf2_bytes[8:12] != b"sfbk":
@@ -39,10 +42,11 @@ def save_custom_soundfont(sf2_bytes: bytes) -> str:
     parent = os.path.dirname(CUSTOM_SOUNDFONT_PATH)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    tmp_path = f"{CUSTOM_SOUNDFONT_PATH}.tmp"
-    with open(tmp_path, "wb") as fh:
-        fh.write(sf2_bytes)
-    os.replace(tmp_path, CUSTOM_SOUNDFONT_PATH)
+    with _SOUNDFONT_LOCK:
+        tmp_path = f"{CUSTOM_SOUNDFONT_PATH}.tmp"
+        with open(tmp_path, "wb") as fh:
+            fh.write(sf2_bytes)
+        os.replace(tmp_path, CUSTOM_SOUNDFONT_PATH)
     return CUSTOM_SOUNDFONT_PATH
 
 INSTRUMENT_PROGRAMS: dict[str, int] = {

@@ -25,8 +25,12 @@ export default function CollabVersionsTab({
 
   const handleSaveVersion = async (e: React.FormEvent) => {
     e.preventDefault();
-    await onSaveCheckpoint(versionLabel.trim() || undefined);
-    setVersionLabel('');
+    try {
+      await onSaveCheckpoint(versionLabel.trim() || undefined);
+      setVersionLabel('');
+    } catch {
+      // Keep checkpoint label if save fails
+    }
   };
 
   return (

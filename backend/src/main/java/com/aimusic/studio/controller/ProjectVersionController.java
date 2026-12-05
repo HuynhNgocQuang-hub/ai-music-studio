@@ -145,7 +145,9 @@ public class ProjectVersionController {
         restored.setVisibility(current.getVisibility());
         restored.setShareSlug(current.getShareSlug());
         restored.setPublishedAt(current.getPublishedAt());
+        restored.setVersion(Math.max(current.getVersion() + 1, restored.getVersion()));
 
+        store.pushUndo(projectId, current);
         ProjectState saved = store.saveProject(restored);
         projectAccess.mirrorToCloud(saved, null);
 

@@ -89,6 +89,7 @@ export default function QuickStudioView({
                 <button
                   key={id}
                   type="button"
+                  aria-pressed={transport.abMode === id}
                   onClick={() => onSetABMode(id)}
                   className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
                     transport.abMode === id
@@ -101,7 +102,7 @@ export default function QuickStudioView({
               ))}
             </div>
           </div>
-          <div className="relative h-14 overflow-hidden rounded-xl border border-white/10 bg-[#0b0d11] px-2 py-1">
+          <div className="relative h-14 overflow-hidden rounded-xl border border-white/10 bg-[#0b0d11] px-2 py-1 focus-within:ring-2 focus-within:ring-amber-400">
             <WaveformClipCanvas
               peaks={waveformPeaks}
               seed={`${project.project_id}:quick:${transport.abMode}`}
@@ -134,6 +135,7 @@ export default function QuickStudioView({
                 <button
                   key={g}
                   type="button"
+                  aria-pressed={project.config.genre === g}
                   onClick={() =>
                     onMutateWithUndo((p) => ({ ...p, config: { ...p.config, genre: g } }))
                   }
@@ -152,6 +154,7 @@ export default function QuickStudioView({
                 <button
                   key={m}
                   type="button"
+                  aria-pressed={project.config.mood === m}
                   onClick={() =>
                     onMutateWithUndo((p) => ({ ...p, config: { ...p.config, mood: m } }))
                   }

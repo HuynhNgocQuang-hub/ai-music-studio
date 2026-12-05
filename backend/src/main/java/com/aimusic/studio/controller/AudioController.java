@@ -563,12 +563,41 @@ public class AudioController {
                 || !ref.matches("^mem://[A-Za-z0-9_./-]+$")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid audio asset reference.");
         }
+        String assetPid = extractProjectIdFromAudioRef(ref);
+        if (assetPid != null) {
+            projectAccess.findOrRehydrate(assetPid).ifPresent(p ->
+                    projectAccess.requireReadAccess(p, "You do not have permission to access this audio asset."));
+        }
         byte[] data = store.getAudioBytes(ref)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "Audio asset '" + ref + "' not found."));
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType("audio/wav"))
                 .body(data);
+    }
+
+    private static String extractProjectIdFromAudioRef(String ref) {
+        if (ref.startsWith("mem://clips/")) {
+            String rest = ref.substring("mem://clips/".length());
+            int slash = rest.indexOf('/');
+            return slash > 0 ? rest.substring(0, slash) : null;
+        }
+        if (ref.startsWith("mem://raw/")) {
+            String file = ref.substring("mem://raw/".length());
+            int dot = file.lastIndexOf('.');
+            return dot > 0 ? file.substring(0, dot) : null;
+        }
+        if (ref.startsWith("mem://processed/")) {
+            String file = ref.substring("mem://processed/".length());
+            int idx = file.lastIndexOf('_');
+            return idx > 0 ? file.substring(0, idx) : null;
+        }
+        if (ref.startsWith("mem://stems/")) {
+            String file = ref.substring("mem://stems/".length());
+            int idx = file.lastIndexOf('_');
+            return idx > 0 ? file.substring(0, idx) : null;
+        }
+        return null;
     }
 
     @GetMapping("/preview/{projectId}")

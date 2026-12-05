@@ -144,9 +144,17 @@ public class StudioController {
         LlmContextHolder.LlmOverrides llmOverrides = LlmContextHolder.extractFromRequest(request);
 
         SseEmitter emitter = new SseEmitter(60_000L);
+        java.util.concurrent.atomic.AtomicBoolean emitterClosed = new java.util.concurrent.atomic.AtomicBoolean(false);
+        emitter.onCompletion(() -> emitterClosed.set(true));
+        emitter.onTimeout(() -> {
+            emitterClosed.set(true);
+            emitter.complete();
+        });
+        emitter.onError(err -> emitterClosed.set(true));
         chatStreamExecutor.execute(() -> {
             LlmContextHolder.set(llmOverrides);
             try {
+                if (emitterClosed.get()) return;
                 emitter.send(SseEmitter.event().name("status")
                         .data(Map.of("stage", "analyzing", "text", "Đang đọc trạng thái Mix, Hợp âm & Audio...")));
 
@@ -154,29 +162,40 @@ public class StudioController {
                         state, req.getMessage(), req.getHistory(), req.getMode(),
                         req.getRoute(), req.getContext(), attachedAudio, "audio/wav");
 
+                if (emitterClosed.get()) return;
                 String reply = full.getReply() != null ? full.getReply() : "";
                 String[] tokens = reply.split("(?<=\\s)");
                 StringBuilder batch = new StringBuilder();
                 for (int i = 0; i < tokens.length; i++) {
                     batch.append(tokens[i]);
                     if ((i + 1) % 3 == 0 || i == tokens.length - 1) {
+                        if (emitterClosed.get()) return;
                         emitter.send(SseEmitter.event().name("chunk")
                                 .data(Map.of("text", batch.toString())));
                         batch.setLength(0);
                     }
                 }
+                if (emitterClosed.get()) return;
                 emitter.send(SseEmitter.event().name("actions")
                         .data(Map.of(
                                 "provider", full.getProvider() != null ? full.getProvider() : "mock",
-                                "suggested_actions", full.getSuggestedActions())));
-                emitter.send(SseEmitter.event().name("done").data(full));
-                emitter.complete();
+                                "suggested_actions", full.getSuggestedActions() != null ? full.getSuggestedActions() : java.util.List.of())));
+                if (!emitterClosed.get()) {
+                    emitter.send(SseEmitter.event().name("done").data(full));
+                    emitter.complete();
+                }
+            } catch (IllegalStateException | IOException ignored) {
+                emitterClosed.set(true);
             } catch (Exception ex) {
-                try {
-                    emitter.send(SseEmitter.event().name("error")
-                            .data(Map.of("message", ex.getMessage() != null ? ex.getMessage() : "Chatbot stream error.")));
-                } catch (IOException ignored) {}
-                emitter.complete();
+                if (!emitterClosed.get()) {
+                    try {
+                        emitter.send(SseEmitter.event().name("error")
+                                .data(Map.of("message", ex.getMessage() != null ? ex.getMessage() : "Chatbot stream error.")));
+                    } catch (IllegalStateException | IOException ignored) {}
+                    try {
+                        emitter.complete();
+                    } catch (IllegalStateException ignored) {}
+                }
             } finally {
                 LlmContextHolder.clear();
             }
@@ -318,8 +337,6 @@ public class StudioController {
             state = existingOpt.orElseThrow(() -> new ResponseStatusException(
                     HttpStatus.NOT_FOUND, "Project '" + projectId + "' not found."));
         }
-        existingOpt.ifPresent(prev -> store.pushUndo(projectId, prev));
-
         double bpm = state.getAnalysis() != null && state.getAnalysis().getBpm() > 0
                 ? state.getAnalysis().getBpm() : 120.0;
 
@@ -327,6 +344,7 @@ public class StudioController {
         if (defaultVocalBytes == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Project has no vocal audio to auto-trim.");
         }
+        existingOpt.ifPresent(prev -> store.pushUndo(projectId, prev));
 
         TrackState vocalTrack = state.getTracks().computeIfAbsent("vocal", k -> TrackState.audioTrack(0.95, 0.0));
         if (vocalTrack.getClips() == null) {
@@ -406,7 +424,6 @@ public class StudioController {
         ProjectState state = existingOpt.orElseThrow(() -> new ResponseStatusException(
                 HttpStatus.NOT_FOUND, "Project '" + projectId + "' not found."));
         projectAccess.requireWriteAccess(state, "Cannot modify another creator's project.");
-        existingOpt.ifPresent(prev -> store.pushUndo(projectId, prev));
 
         String explicitRef = req.get("source_ref") != null ? req.get("source_ref").toString().trim() : null;
         byte[] sourceBytes = resolveVocalBytes(state, explicitRef);
@@ -436,6 +453,7 @@ public class StudioController {
             durationSec = fb.durationSec();
         }
 
+        existingOpt.ifPresent(prev -> store.pushUndo(projectId, prev));
         String vocalRef = "mem://stems/" + projectId + "_vocal.wav";
         String beatRef = "mem://stems/" + projectId + "_beat.wav";
         store.saveAudioBytes(vocalRef, vocalWav);
@@ -507,8 +525,12 @@ public class StudioController {
             return out;
         } catch (ResponseStatusException rse) {
             throw rse;
-        } catch (IllegalStateException | IllegalArgumentException ex) {
+        } catch (IllegalArgumentException ex) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, ex.getMessage());
+        } catch (IllegalStateException ex) {
+            String msg = ex.getMessage() != null ? ex.getMessage() : "";
+            boolean missingKey = msg.contains("GEMINI_API_KEY") || msg.toLowerCase(java.util.Locale.ROOT).contains("not configured");
+            throw new ResponseStatusException(missingKey ? HttpStatus.BAD_REQUEST : HttpStatus.BAD_GATEWAY, msg);
         } catch (Exception ex) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
                     ex.getMessage() != null ? ex.getMessage() : "Gemini vocal synthesis failed.");

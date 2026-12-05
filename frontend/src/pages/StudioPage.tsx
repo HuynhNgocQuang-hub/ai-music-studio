@@ -226,9 +226,13 @@ export default function StudioPage() {
   });
   const [selectedTrack, setSelectedTrack] = useState<'drums' | 'bass' | 'harmony' | 'lead'>('harmony');
 
-  // Undo / Redo (up to 20 snapshots)
+  // Undo / Redo (up to 50 snapshots)
   const [undoStack, setUndoStack] = useState<ProjectState[]>([]);
   const [redoStack, setRedoStack] = useState<ProjectState[]>([]);
+  const undoStackRef = useRef<ProjectState[]>(undoStack);
+  const redoStackRef = useRef<ProjectState[]>(redoStack);
+  undoStackRef.current = undoStack;
+  redoStackRef.current = redoStack;
 
   // Chords sync dirty flag & Loop Region
   const [chordsDirty, setChordsDirty] = useState(false);
@@ -255,6 +259,8 @@ export default function StudioPage() {
   const [collabOpen, setCollabOpen] = useState<boolean>(Boolean(collabCodeFromUrl));
   const [collabDrawerTab, setCollabDrawerTab] = useState<'collab' | 'chat_lock' | 'versions'>('collab');
   const [publishBusy, setPublishBusy] = useState(false);
+  const [publishError, setPublishError] = useState<string | null>(null);
+  const [exportBusy, setExportBusy] = useState(false);
   const [publishArtist, setPublishArtist] = useState('');
   const [publishFormat, setPublishFormat] = useState<'mp3' | 'flac' | 'wav'>('mp3');
   const [bpmDraft, setBpmDraft] = useState<string | null>(null);
@@ -266,9 +272,9 @@ export default function StudioPage() {
   const isForeignNonInvited = isForeignReadOnlyProject(project, currentUserId, collabCodeFromUrl);
   const isRoomOwner =
     !isForeignNonInvited &&
-    (!project.owner_id ||
-      project.owner_id === 'guest' ||
-      (authenticated && project.owner_id === user.user_id));
+    (project.owner_id === 'guest' || !project.owner_id
+      ? !collabCodeFromUrl
+      : authenticated && project.owner_id === user.user_id);
   const currentBarNow = Math.max(
     1,
     Math.min(
@@ -704,22 +710,32 @@ export default function StudioPage() {
   };
 
   const handleUndo = useCallback(() => {
-    if (undoStack.length === 0) return;
-    const prev = undoStack[undoStack.length - 1];
-    setUndoStack((s) => s.slice(0, -1));
-    setRedoStack((s) => [...s, latestProjectRef.current]);
+    const stack = undoStackRef.current;
+    if (stack.length === 0) return;
+    const prev = stack[stack.length - 1];
+    const nextUndo = stack.slice(0, -1);
+    undoStackRef.current = nextUndo;
+    const nextRedo = [...redoStackRef.current, latestProjectRef.current];
+    redoStackRef.current = nextRedo;
+    setUndoStack(nextUndo);
+    setRedoStack(nextRedo);
     loadProjectIntoSession(prev, { dirty: true });
     void engine.syncFromProject(prev);
-  }, [undoStack, engine, loadProjectIntoSession]);
+  }, [engine, loadProjectIntoSession]);
 
   const handleRedo = useCallback(() => {
-    if (redoStack.length === 0) return;
-    const next = redoStack[redoStack.length - 1];
-    setRedoStack((s) => s.slice(0, -1));
-    setUndoStack((s) => [...s.slice(-49), latestProjectRef.current]);
+    const stack = redoStackRef.current;
+    if (stack.length === 0) return;
+    const next = stack[stack.length - 1];
+    const nextRedo = stack.slice(0, -1);
+    redoStackRef.current = nextRedo;
+    const nextUndo = [...undoStackRef.current.slice(-49), latestProjectRef.current];
+    undoStackRef.current = nextUndo;
+    setRedoStack(nextRedo);
+    setUndoStack(nextUndo);
     loadProjectIntoSession(next, { dirty: true });
     void engine.syncFromProject(next);
-  }, [redoStack, engine, loadProjectIntoSession]);
+  }, [engine, loadProjectIntoSession]);
 
   const handleManualSave = useCallback(async () => {
     const beforeId = latestProjectRef.current.project_id;
@@ -753,6 +769,9 @@ export default function StudioPage() {
         return;
       }
       if (e.code === 'Space') {
+        if (e.repeat || publishModalOpen || shortcutsOpen || isOverdubbing || countInBeatLeft !== null) {
+          return;
+        }
         e.preventDefault();
         if (engine.getSnapshot().isPlaying) {
           engine.pause();
@@ -983,7 +1002,7 @@ export default function StudioPage() {
             setRegenJobId(null);
             setRegenProgress(100);
             if (evt.project_state) {
-              setUndoStack((s) => [...s.slice(-49), current]);
+              setUndoStack((s) => [...s.slice(-49), saved]);
               setRedoStack([]);
               loadProjectIntoSession(evt.project_state, { dirty: true });
               void engine.syncFromProject(evt.project_state);
@@ -1062,10 +1081,18 @@ export default function StudioPage() {
             loadProjectIntoSession(clipRes.project_state, { dirty: false });
             await engine.syncFromProject(clipRes.project_state);
 
-            const res = await overdubFitCheck(saved.project_id, wavBlob);
-            setLatestFitCheck(res);
-            setCopilotOpen(true);
-            setStudioNotice('Đã upload bản thu Overdub và hoàn tất AI Fit Check.');
+            try {
+              const res = await overdubFitCheck(saved.project_id, wavBlob);
+              setLatestFitCheck(res);
+              setCopilotOpen(true);
+              setStudioNotice('Đã upload bản thu Overdub và hoàn tất AI Fit Check.');
+            } catch (fitErr) {
+              setStudioNotice(
+                fitErr instanceof ApiError
+                  ? `Đã lưu Overdub (Fit Check lỗi: ${fitErr.detail})`
+                  : 'Đã upload bản thu Overdub thành công.'
+              );
+            }
           } catch {
             const localClipId = `clip_overdub_${Date.now()}`;
             const localSource = `idb://overdub/${localClipId}`;
@@ -2304,6 +2331,9 @@ export default function StudioPage() {
   );
 
   const handleSaveAimusic = async () => {
+    if (exportBusy) return;
+    setExportBusy(true);
+    setStudioNotice('Đang đóng gói project (.aimusic)...');
     try {
       const saved = await saveNow(true, undefined, collabCodeFromUrl);
       const blob = await exportAimusic(saved.project_id);
@@ -2313,6 +2343,8 @@ export default function StudioPage() {
       setStudioNotice(`Đã lưu ${safeName}.aimusic`);
     } catch (err) {
       setStudioNotice(err instanceof ApiError ? err.detail : 'Lỗi lưu file .aimusic');
+    } finally {
+      setExportBusy(false);
     }
   };
 
@@ -2320,11 +2352,14 @@ export default function StudioPage() {
     kind: 'wav' | 'mp3' | 'flac' | 'stems' | 'midi',
     bitrate: '192k' | '320k' = '320k'
   ) => {
+    if (exportBusy) return;
     setExportMenuOpen(false);
     if (allTracksMuted) {
       setStudioNotice('Cảnh báo: Tất cả các track đang bị Mute. Hãy bỏ Mute ít nhất 1 track trước khi Export!');
       return;
     }
+    setExportBusy(true);
+    setStudioNotice(`Đang xuất file ${kind.toUpperCase()}...`);
     try {
       const saved = await saveNow(true, undefined, collabCodeFromUrl);
       const safeName = (saved.title || saved.project_id).replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -2342,6 +2377,7 @@ export default function StudioPage() {
             title: saved.title,
             artist: authenticated ? user.display_name : 'AI Music Studio',
             genre: saved.config.genre,
+            target_lufs: saved.mastering.target_lufs,
           }
         );
         const ext = kind === 'stems' ? 'zip' : kind;
@@ -2352,18 +2388,27 @@ export default function StudioPage() {
         kind === 'mp3'
           ? `Đã xuất file MP3 (${bitrate === '192k' ? '192kbps' : '320kbps'}) kèm ID3 tags.`
           : kind === 'flac'
-            ? 'Đã xuất file Master Lossless FLAC (-14 LUFS).'
+            ? `Đã xuất file Master Lossless FLAC (${saved.mastering.target_lufs} LUFS).`
             : `Đã xuất file ${kind.toUpperCase()} thành công.`
       );
     } catch (err) {
       setStudioNotice(err instanceof ApiError ? err.detail : `Lỗi xuất ${kind.toUpperCase()}.`);
+    } finally {
+      setExportBusy(false);
     }
   };
 
   const handlePublishDemo = async () => {
     const current = latestProjectRef.current;
+    setPublishError(null);
+    if (!isRoomOwner) {
+      setPublishError('Chỉ chủ sở hữu Project mới có quyền xuất bản Demo.');
+      return;
+    }
     if (allTracksMuted) {
-      setStudioNotice('Cảnh báo: Bỏ Mute ít nhất 1 track trước khi xuất bản Demo!');
+      const msg = 'Cảnh báo: Bỏ Mute ít nhất 1 track trước khi xuất bản Demo!';
+      setPublishError(msg);
+      setStudioNotice(msg);
       return;
     }
     setPublishBusy(true);
@@ -2388,7 +2433,9 @@ export default function StudioPage() {
       setStudioNotice(`Đã xuất bản Demo công khai: /share/${res.share_slug}`);
       void refreshAuth();
     } catch (err) {
-      setStudioNotice(err instanceof ApiError ? err.detail : 'Không thể xuất bản Demo công khai.');
+      const msg = err instanceof ApiError ? err.detail : 'Không thể xuất bản Demo công khai.';
+      setPublishError(msg);
+      setStudioNotice(msg);
     } finally {
       setPublishBusy(false);
     }
@@ -2396,6 +2443,7 @@ export default function StudioPage() {
 
   const handleUnpublishDemo = async () => {
     const current = latestProjectRef.current;
+    setPublishError(null);
     setPublishBusy(true);
     try {
       await unpublishProject(current.project_id);
@@ -2411,7 +2459,9 @@ export default function StudioPage() {
       setPublishModalOpen(false);
       setStudioNotice('Đã thu hồi liên kết Demo công khai.');
     } catch (err) {
-      setStudioNotice(err instanceof ApiError ? err.detail : 'Lỗi thu hồi liên kết chia sẻ.');
+      const msg = err instanceof ApiError ? err.detail : 'Lỗi thu hồi liên kết chia sẻ.';
+      setPublishError(msg);
+      setStudioNotice(msg);
     } finally {
       setPublishBusy(false);
     }
@@ -4243,7 +4293,11 @@ export default function StudioPage() {
             publishArtist={publishArtist}
             publishFormat={publishFormat}
             publishBusy={publishBusy}
-            onClose={() => setPublishModalOpen(false)}
+            error={publishError}
+            onClose={() => {
+              setPublishError(null);
+              setPublishModalOpen(false);
+            }}
             onChangeArtist={setPublishArtist}
             onChangeFormat={setPublishFormat}
             onChangeTargetLufs={(nextLufs) =>

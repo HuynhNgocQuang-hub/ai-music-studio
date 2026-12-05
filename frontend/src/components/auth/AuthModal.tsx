@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Cloud, Database, HardDrive, LogOut, ShieldCheck, Sparkles, UserCheck, X } from 'lucide-react';
 import { useAuth } from '@/components/providers/AuthProvider';
@@ -24,6 +24,14 @@ export default function AuthModal() {
   const [displayName, setDisplayName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (authModalOpen) {
+      setError(null);
+      setPassword('');
+      setBusy(false);
+    }
+  }, [authModalOpen]);
 
   if (!authModalOpen) return null;
 

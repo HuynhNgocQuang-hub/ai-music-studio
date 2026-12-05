@@ -1119,11 +1119,11 @@ def test_full_spectrum_copilot_stream_and_audio(api_client):
     assert audit_chat.status_code == 200, audit_chat.text
     assert len(audit_chat.json().get("suggested_actions", [])) >= 6
 
-    # 5. Oversized audio (> 10 MB) returns 413
+    # 5. Oversized audio (> 20 MB) returns 413
     too_big = api_client.post(
         "/api/coach/chat/audio",
         data={"project_id": pid, "message": "Too big"},
-        files={"file": ("big.wav", b"RIFF" + b"\x00" * (10 * 1024 * 1024 + 128), "audio/wav")},
+        files={"file": ("big.wav", b"RIFF" + b"\x00" * (20 * 1024 * 1024 + 128), "audio/wav")},
     )
     assert too_big.status_code == 413, too_big.text
 

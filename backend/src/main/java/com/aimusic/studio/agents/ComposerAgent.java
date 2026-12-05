@@ -187,6 +187,7 @@ public class ComposerAgent {
 
             String chosen = null;
             boolean isBridge = activeSection != null
+                    && activeSection.getName() != null
                     && activeSection.getName().toLowerCase(Locale.ROOT).contains("bridge");
             if (!isBridge && barIdx < llmChords.size() && (qaFeedback == null || qaFeedback.isBlank())) {
                 String cand = llmChords.get(barIdx);

@@ -35,7 +35,7 @@ import { getStorageUsageBytes } from '@/lib/storage/indexeddb';
 import type { HealthResponse, LLMProvider, LlmTestResponse, StudioLLMSettings } from '@/types/project';
 
 export default function SettingsPage() {
-  const { authenticated, user, quota, setAuthModalOpen, logout } = useAuth();
+  const { authenticated, user, quota, setAuthModalOpen, logout, refreshAuth } = useAuth();
   const { clearLocalDrafts } = useProjectSession();
   const [settings, setSettings] = useState<StudioLLMSettings>(DEFAULT_LLM_SETTINGS);
   const [showGemini, setShowGemini] = useState(false);
@@ -87,6 +87,7 @@ export default function SettingsPage() {
     setSavedToast(true);
     setTimeout(() => setSavedToast(false), 2500);
     void refreshHealth();
+    void refreshAuth();
   };
 
   const handleClearCache = async () => {
@@ -591,7 +592,11 @@ export default function SettingsPage() {
             >
               <Trash2 className="h-3 w-3" /> Dọn Cache
             </button>
-            {cacheNotice && <span className="text-emerald-400">{cacheNotice}</span>}
+            {cacheNotice && (
+              <span className={cacheNotice.startsWith('Không') || cacheNotice.startsWith('Lỗi') ? 'text-rose-400' : 'text-emerald-400'}>
+                {cacheNotice}
+              </span>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">

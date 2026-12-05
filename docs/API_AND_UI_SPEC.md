@@ -53,7 +53,7 @@ Chia thành **4 bước có thanh Stepper** cho phép quay lại bước trướ
   * Chọn **Chế độ giai điệu**: `Preserve Original` | `AI Enhance`.
   * Chọn **Đầu ra**: `Accompaniment Only` (hỗ trợ tùy chọn **thêm ô nhịp Count-in đầu & Tail cuối `add_count_in_tail`**) | `Full Song` (nếu chọn Full Song $\rightarrow$ chọn vị trí mô-típ: *Mặc định Chorus* / *Verse* / *AI đề xuất*, và bật/tắt *Lead Karaoke Guide + Gợi ý lời*).
   * Chọn **Genre**, **Mood**, nhập **Prompt** ngắn (tối đa 500 ký tự).
-  * Khi bấm **Tạo nhạc**: Hiển thị tiến trình từng Agent đang chạy (`Analyzer -> Composer -> Arranger -> QA`) qua SSE kèm đồng hồ đếm ngược timeout `60s` và nút **Hủy (Cancel)**.
+  * Khi bấm **Tạo nhạc**: Hiển thị tiến trình từng Agent đang chạy (`Analyzer -> Composer -> Arranger -> QA`) qua SSE kèm đồng hồ đếm ngược timeout `120s` và nút **Hủy (Cancel)**.
 * **Bước 4 — Nghe thử nhanh (`Quick Preview`):**
   * Nút chuyển tức thì để nghe so sánh 4 lớp: **Giọng mộc + Beat** | **Auto-Tune + Beat** | **Bản Preserve** | **Bản Enhance** (kèm nút **"Đặt làm chế độ chính & Tạo lại MIDI"** để đổi mode trực tiếp).
   * 2 hành động chính: **Tải nhanh (`MP3 320kbps / WAV`)** hoặc **Mở vào Hybrid Studio (`/studio/:id`)**.
@@ -77,8 +77,8 @@ Bố cục **4 vùng chuẩn DAW** được code-split qua `React.lazy` + `Suspe
    * **Tab 5 — `Lyrics & Karaoke`:** Đầy đủ CRUD (`+ Thêm dòng`, sửa `section` / `bar` / nội dung, nhảy nhanh `▶ b{bar}`, `Xóa dòng`) + AI Gợi ý lời & Karaoke Sync live.
 4. **Panel Phải (`AiCoachChatDrawer.tsx` — Global AI Music Copilot & Fit Check):**
    * Hoạt động đồng bộ trên **mọi màn hình** (`/`, `/create`, `/library`, `/settings`, `/studio/:id`) từ Activity Rail / Header với **4 chế độ chuyên sâu (`Producer | Hòa âm | Viết lời | Mix / Tune`)**, lưu bền vững hội thoại qua **IndexedDB `chat_threads`** (v2).
-   * Truyền trực tiếp **Live SSE Streaming** (`/api/coach/chat/stream`), hỗ trợ **Multimodal Audio Input** (nhấn đính kèm file audio `<= 10 MB`, bật **`Gửi kèm Vocal để AI nghe`**, hoặc nút Mic dùng Web Speech `vi-VN` / ghi âm WAV).
-   * Hỗ trợ **22 Native Tool Actions** (`set_track_mix`, `manage_track`, `apply_drum_groove`, `edit_structure_and_dynamics`, `update_lyrics_lines`, `suggest_lyrics`, `rearrange_chords`, `apply_autotune`, `auto_mix`, `auto_trim_vocal`, `set_mastering`, `regenerate_track`, `regenerate_song`, `update_config`, `transport_control`, `navigate_tab`, `navigate_route`, `switch_studio_mode`, `create_template`, `export_project`, `test_health`, `clear_cache`), **Holistic Project Audit** (*"AI làm được gì & Đề xuất mọi thứ"*), nút **`Áp dụng tất cả`**, và **`Hoàn tác` (1-Click Revert)** khôi phục snapshot trước khi bấm.
+   * Truyền trực tiếp **Live SSE Streaming** (`/api/coach/chat/stream`), hỗ trợ **Multimodal Audio Input** (nhấn đính kèm file audio `<= 20 MB`, bật **`Gửi kèm Vocal để AI nghe`**, hoặc nút Mic dùng Web Speech `vi-VN` / ghi âm WAV).
+   * Hỗ trợ **27 Native Tool Actions** (`set_track_mix`, `manage_track`, `apply_drum_groove`, `edit_structure_and_dynamics`, `update_lyrics_lines`, `suggest_lyrics`, `rearrange_chords`, `apply_autotune`, `auto_mix`, `auto_trim_vocal`, `set_mastering`, `regenerate_track`, `regenerate_song`, `update_config`, `transport_control`, `navigate_tab`, `navigate_route`, `switch_studio_mode`, `create_template`, `export_project`, `test_health`, `clear_cache`), **Holistic Project Audit** (*"AI làm được gì & Đề xuất mọi thứ"*), nút **`Áp dụng tất cả`**, và **`Hoàn tác` (1-Click Revert)** khôi phục snapshot trước khi bấm.
    * Hiển thị phân tích tự động mỗi khi thu đè (`Overdub`) lên beat (lệch nhịp `±ms`, chênh tông, mức Gain) kèm nút **1-Click Apply**.
 
 #### Trang C: `/library` (`LibraryPage.tsx`) & Trang Chủ `/` (`HomePage.tsx`)
@@ -124,11 +124,12 @@ Bố cục **4 vùng chuẩn DAW** được code-split qua `React.lazy` + `Suspe
 | `POST /api/studio/auto-trim-vocal` | AI cắt khoảng lặng & căn nhịp clip Vocal trong Studio | `{ project_id }` $\rightarrow$ `project_state`, `trim_start_sec`, `trim_end_sec`, `trimmed_clips` |
 | `POST /api/studio/auto-mix` | Cân bằng Gain, Pan từng track & bật Master Limiter (`<= -1.0 dBFS`) | `{ project_id }` $\rightarrow$ `project_state`, `mix_notes`, `summary` |
 | `POST /api/studio/separate-stems` | Tách audio thành 2 stem riêng (`vocal` & `accompaniment`, librosa HPSS/Mid-Side + Java DSP fallback) | `{ project_id }` $\rightarrow$ `project_state`, `vocal_stem_ref`, `beat_stem_ref`, `engine` |
+| `POST /api/studio/synthesize-vocal` | Tổng hợp vocal AI cho từng section qua Gemini TTS / Vocal Synthesis | `{ project_id, text, start_bar, voice?, style? }` $\rightarrow$ `clip`, `audio_ref`, `duration_sec`, `project_state` |
 | `POST /api/studio/overdub-fit-check` | Upload clip thu đè lên beat & chạy AI Fit Check | Trả về `timing_offset_ms`, `pitch_issues[]`, `gain_suggestion`, danh sách **1-Click Fixes** |
 | `POST /api/lyrics/suggest` | Sinh/gợi ý lời bài hát khớp đoạn & tiết tấu | `{ project_id, language, topic, section }` $\rightarrow$ `lines[]` |
-| `POST /api/coach/chat` | Trợ lý AI Music Copilot (`producer`, `arrangement`, `lyricist`, `mix`) + Mini-RAG `DawPlaybook` + **24 Tool Declarations** | `{ project_id, route, mode, message, context, project_state, history }` $\rightarrow$ `reply`, `provider`, `suggested_actions[]` |
+| `POST /api/coach/chat` | Trợ lý AI Music Copilot (`producer`, `arrangement`, `lyricist`, `mix`) + Mini-RAG `DawPlaybook` + **27 Tool Declarations** | `{ project_id, route, mode, message, context, project_state, history }` $\rightarrow$ `reply`, `provider`, `suggested_actions[]` |
 | `POST /api/coach/chat/stream` | **SSE Streaming** phản hồi Chatbot theo chunk từ trên mọi màn hình + push `suggested_actions` cuối luồng | `{ project_id, route, mode, message, context, project_state, history }` $\rightarrow$ `text/event-stream` (`chunk`, `actions`, `done`, `error`) |
-| `POST /api/coach/chat/audio` | Tiếp nhận file/mic WAV đính kèm (`<= 10 MB`, > 10 MB trả `413`) cho Gemini Multimodal hoặc Java DSP Telemetry | Multipart (`project_id`, `message`, `mode`, `route`, `file`) $\rightarrow$ `reply`, `provider`, `suggested_actions[]` |
+| `POST /api/coach/chat/audio` | Tiếp nhận file/mic WAV đính kèm (`<= 20 MB`, > 20 MB trả `413`) cho Gemini Multimodal hoặc Java DSP Telemetry | Multipart (`project_id`, `message`, `mode`, `route`, `file`) $\rightarrow$ `reply`, `provider`, `suggested_actions[]` |
 
 ### 3.4. Nhóm Persistence, Auth, Cloud Quota, Share & Export
 | Method & Endpoint | Mục đích | Payload / Output chính |

@@ -242,6 +242,10 @@ export default function PianoRollEditor({
   }, [selectedTrack]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const updateTrackNotes = (nextNotes: MidiNote[]) => {
+    if (project.tracks[selectedTrack]?.locked) {
+      onNotice(`Track ${selectedTrack} đang bị khóa (Locked). Hãy mở khóa trước khi chỉnh sửa.`);
+      return;
+    }
     onMutateWithUndo((prev) => ({
       ...prev,
       tracks: {
@@ -317,11 +321,11 @@ export default function PianoRollEditor({
           const nextNotes = currentNotes.map((n, idx) =>
             idx === targetIdx
               ? {
-                  ...n,
-                  pitch: curr.previewPitch,
-                  start_beat: curr.previewStartBeat,
-                  duration: curr.previewDuration,
-                }
+                ...n,
+                pitch: curr.previewPitch,
+                start_beat: curr.previewStartBeat,
+                duration: curr.previewDuration,
+              }
               : n
           );
           updateTrackNotes(nextNotes);
@@ -440,11 +444,10 @@ export default function PianoRollEditor({
               key={tid}
               type="button"
               onClick={() => onSelectTrack(tid)}
-              className={`rounded px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide transition ${
-                selectedTrack === tid
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'border border-white/10 bg-[#121419] text-slate-300 hover:bg-white/10'
-              }`}
+              className={`rounded px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide transition ${selectedTrack === tid
+                ? 'bg-amber-500 text-slate-950'
+                : 'border border-white/10 bg-[#121419] text-slate-300 hover:bg-white/10'
+                }`}
             >
               {tid}
             </button>
@@ -456,9 +459,8 @@ export default function PianoRollEditor({
               type="button"
               onClick={() => setEditMode('draw')}
               title="Vẽ / Chỉnh nốt (Click phải để xóa)"
-              className={`flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold ${
-                editMode === 'draw' ? 'bg-sky-500 text-slate-950' : 'text-slate-400 hover:text-white'
-              }`}
+              className={`flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold ${editMode === 'draw' ? 'bg-sky-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                }`}
             >
               <Pencil className="h-3 w-3" /> Vẽ
             </button>
@@ -466,9 +468,8 @@ export default function PianoRollEditor({
               type="button"
               onClick={() => setEditMode('erase')}
               title="Chế độ Tẩy nốt"
-              className={`flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold ${
-                editMode === 'erase' ? 'bg-rose-500 text-white' : 'text-slate-400 hover:text-white'
-              }`}
+              className={`flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold ${editMode === 'erase' ? 'bg-rose-500 text-white' : 'text-slate-400 hover:text-white'
+                }`}
             >
               <Eraser className="h-3 w-3" /> Xóa
             </button>
@@ -579,13 +580,12 @@ export default function PianoRollEditor({
                   ? `Hardware MIDI: ${webMidi.deviceNames.join(', ')}`
                   : 'WebMIDI Ready — cắm USB/MIDI Keyboard để chơi trực tiếp'
               }
-              className={`flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-semibold transition ${
-                midiRecArmed
-                  ? 'border-rose-400 bg-rose-500/25 text-rose-200'
-                  : webMidi.connected
+              className={`flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-semibold transition ${midiRecArmed
+                ? 'border-rose-400 bg-rose-500/25 text-rose-200'
+                : webMidi.connected
                   ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
                   : 'border-white/10 bg-[#121419] text-slate-400 hover:text-slate-200'
-              }`}
+                }`}
             >
               <Keyboard className="h-3 w-3" />
               <span>{webMidi.connected ? `MIDI (${webMidi.deviceNames[0].slice(0, 10)})` : 'WebMIDI'}</span>
@@ -752,13 +752,12 @@ export default function PianoRollEditor({
                       type="button"
                       onClick={() => handleKeyClick(pitch)}
                       style={{ height: `${ROW_HEIGHT}px` }}
-                      className={`flex w-full items-center justify-between border-b px-1.5 text-[10px] font-mono transition ${
-                        isActive
-                          ? 'border-amber-400 bg-amber-400 text-slate-950'
-                          : isBlack
+                      className={`flex w-full items-center justify-between border-b px-1.5 text-[10px] font-mono transition ${isActive
+                        ? 'border-amber-400 bg-amber-400 text-slate-950'
+                        : isBlack
                           ? 'border-slate-900 bg-[#14161c] text-slate-400 hover:bg-slate-800'
                           : 'border-slate-400/20 bg-slate-200/95 text-slate-900 hover:bg-white'
-                      }`}
+                        }`}
                     >
                       <span className={isC ? 'font-extrabold text-sky-700' : ''}>
                         {isC || inScale ? formatMidiPitch(pitch) : ''}
@@ -777,9 +776,8 @@ export default function PianoRollEditor({
               {/* Interactive Note Grid */}
               <div
                 onClick={handleGridClick}
-                className={`relative select-none ${
-                  editMode === 'erase' ? 'cursor-not-allowed' : 'cursor-crosshair'
-                }`}
+                className={`relative select-none ${editMode === 'erase' ? 'cursor-not-allowed' : 'cursor-crosshair'
+                  }`}
                 style={{ width: `${gridWidthPx}px`, height: `${pitches.length * ROW_HEIGHT}px` }}
               >
                 {pitches.map((pitch, rowIdx) => {
@@ -789,13 +787,12 @@ export default function PianoRollEditor({
                   return (
                     <div
                       key={pitch}
-                      className={`absolute right-0 left-0 border-b border-white/[0.04] ${
-                        inScale
-                          ? 'bg-emerald-500/[0.045]'
-                          : isBlack
+                      className={`absolute right-0 left-0 border-b border-white/[0.04] ${inScale
+                        ? 'bg-emerald-500/[0.045]'
+                        : isBlack
                           ? 'bg-[#0b0d11]'
                           : 'bg-[#12151c]'
-                      }`}
+                        }`}
                       style={{ top: `${rowIdx * ROW_HEIGHT}px`, height: `${ROW_HEIGHT}px` }}
                     />
                   );
@@ -808,13 +805,12 @@ export default function PianoRollEditor({
                   return (
                     <div
                       key={stepIdx}
-                      className={`pointer-events-none absolute top-0 bottom-0 border-l ${
-                        isBar
-                          ? 'border-white/25'
-                          : isBeat
+                      className={`pointer-events-none absolute top-0 bottom-0 border-l ${isBar
+                        ? 'border-white/25'
+                        : isBeat
                           ? 'border-white/10'
                           : 'border-white/[0.04]'
-                      }`}
+                        }`}
                       style={{ left: `${beatPos * pxPerBeat}px` }}
                     />
                   );
@@ -883,11 +879,10 @@ export default function PianoRollEditor({
                         height: `${ROW_HEIGHT - 2}px`,
                         opacity: velAlpha,
                       }}
-                      className={`group/note absolute z-10 flex cursor-grab items-center overflow-hidden rounded-[2px] border px-1 text-[9px] font-bold active:cursor-grabbing ${
-                        isSel
-                          ? 'border-white bg-white text-slate-950 ring-1 ring-amber-400'
-                          : TRACK_NOTE_CLASS[selectedTrack]
-                      }`}
+                      className={`group/note absolute z-10 flex cursor-grab items-center overflow-hidden rounded-[2px] border px-1 text-[9px] font-bold active:cursor-grabbing ${isSel
+                        ? 'border-white bg-white text-slate-950 ring-1 ring-amber-400'
+                        : TRACK_NOTE_CLASS[selectedTrack]
+                        }`}
                     >
                       <span className="truncate">{formatMidiPitch(effPitch)}</span>
                       <div
@@ -965,17 +960,13 @@ export default function PianoRollEditor({
                       if (!velDragActive) return;
                       setVelFromClientY(e.clientY, e.currentTarget.parentElement);
                     }}
-                    onClick={(e) => {
-                      setVelFromClientY(e.clientY, e.currentTarget.parentElement);
-                    }}
                     style={{ left: `${leftPx}px`, height: '100%' }}
-                    className="group/vel absolute bottom-0 flex w-2.5 items-end justify-center hover:bg-white/10"
+                    className="group/vel absolute bottom-0 flex w-2.5 touch-none items-end justify-center hover:bg-white/10"
                   >
                     <span
                       style={{ height: `${pct}%` }}
-                      className={`w-1.5 rounded-t-xs transition-all ${
-                        isSel ? 'bg-white' : TRACK_VEL_CLASS[selectedTrack]
-                      }`}
+                      className={`w-1.5 rounded-t-xs transition-all ${isSel ? 'bg-white' : TRACK_VEL_CLASS[selectedTrack]
+                        }`}
                     />
                   </button>
                 );

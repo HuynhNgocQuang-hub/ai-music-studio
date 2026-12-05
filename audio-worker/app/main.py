@@ -332,7 +332,10 @@ def internal_export(req: ExportRequest) -> Response:
             },
         )
 
-    data = export_stems_zip(stems, sample_rate=sr)
+    try:
+        data = export_stems_zip(stems, sample_rate=sr)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return Response(
         content=data,
         media_type="application/zip",

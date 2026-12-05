@@ -414,6 +414,14 @@ export default function TimelineEditor({
     onNotice(`Đã xóa toàn bộ nốt MIDI trên track ${trackId}.`);
   };
 
+  const chordByBar = useMemo(() => {
+    const map = new Map<number, ChordEvent>();
+    for (const c of project.song_structure.chords) {
+      map.set(c.bar, c);
+    }
+    return map;
+  }, [project.song_structure.chords]);
+
   const selectedClip: AudioClip | null = useMemo(() => {
     if (!selectedClipRef) return null;
     const tr = project.tracks[selectedClipRef.trackId] as AudioTrackState | undefined;
@@ -426,9 +434,13 @@ export default function TimelineEditor({
     clipId: string,
     patch: Partial<AudioClip>
   ) => {
+    if (project.tracks[trackId]?.locked) {
+      onNotice(`Track ${trackId} đang bị khóa (Locked). Hãy mở khóa trước khi chỉnh sửa clip.`);
+      return;
+    }
     onMutateWithUndo((prev) => {
       const tr = prev.tracks[trackId] as AudioTrackState | undefined;
-      if (!tr || tr.type !== 'audio') return prev;
+      if (!tr || tr.type !== 'audio' || tr.locked) return prev;
       return {
         ...prev,
         tracks: {
@@ -1411,7 +1423,7 @@ export default function TimelineEditor({
             <div className="relative h-7" style={{ width: `${laneWidthPx}px` }}>
               {Array.from({ length: totalBars }, (_, idx) => {
                 const barNum = idx + 1;
-                const ch = project.song_structure.chords.find((c) => c.bar === barNum);
+                const ch = chordByBar.get(barNum);
                 const isEditing = editingChordBar === barNum;
                 return (
                   <div

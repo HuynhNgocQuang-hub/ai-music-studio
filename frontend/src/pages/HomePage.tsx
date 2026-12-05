@@ -33,17 +33,20 @@ interface SessionEntry {
 export default function HomePage() {
   const navigate = useNavigate();
   const { authenticated, user } = useAuth();
-  const { project, loadProjectIntoSession, acceptRestoreDraft, discardDraftById } = useProjectSession();
+  const { project, loadProjectIntoSession, acceptRestoreDraft, discardDraftById, resetProject } = useProjectSession();
 
   const [recentDrafts, setRecentDrafts] = useState<StoredDraft[]>([]);
   const [remoteItems, setRemoteItems] = useState<ProjectSummary[]>([]);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useState<string | null>(null);
 
   useEffect(() => {
-    void listDrafts().then(setRecentDrafts).catch(() => { });
+    let active = true;
+    void listDrafts().then((d) => { if (active) setRecentDrafts(d); }).catch(() => {});
     void listProjects({ page: 1, limit: 8 })
-      .then((res) => setRemoteItems(res.items || []))
-      .catch(() => { });
+      .then((res) => { if (active) setRemoteItems(res.items || []); })
+      .catch(() => {});
+    return () => { active = false; };
   }, [authenticated, user.user_id]);
 
   const sessions = useMemo<SessionEntry[]>(() => {
@@ -57,7 +60,7 @@ export default function HomePage() {
         key: d.state.analysis.detected_key || 'C',
         scale: d.state.analysis.detected_scale || 'major',
         updated_at: d.updated_at,
-        isDraft: true,
+        isDraft: Boolean(d.dirty),
         fullState: d.state,
       });
     }
@@ -85,6 +88,7 @@ export default function HomePage() {
   };
 
   const handleOpenSession = async (item: SessionEntry) => {
+    setSessionError(null);
     if (item.fullState) {
       const draft = recentDrafts.find((d) => d.project_id === item.project_id);
       if (draft) {
@@ -99,27 +103,38 @@ export default function HomePage() {
       const remote = await getProject(item.project_id);
       loadProjectIntoSession(remote, { dirty: false });
       navigate(`/studio/${encodeURIComponent(item.project_id)}`);
-    } catch {
-      // Do not navigate into a stale session when remote project load fails
+    } catch (err) {
+      setSessionError(err instanceof Error ? err.message : 'Không thể mở session từ máy chủ.');
     }
   };
 
   const handleDeleteSession = async (item: SessionEntry) => {
     setConfirmDeleteId(null);
-    if (item.isDraft) {
-      await discardDraftById(item.project_id).catch(() => {});
-      setRecentDrafts((prev) => prev.filter((d) => d.project_id !== item.project_id));
+    setSessionError(null);
+    const hasRemote = remoteItems.some((r) => r.project_id === item.project_id);
+    if (hasRemote) {
+      try {
+        await deleteProject(item.project_id);
+        setRemoteItems((prev) => prev.filter((r) => r.project_id !== item.project_id));
+      } catch (err) {
+        setSessionError(err instanceof Error ? err.message : 'Không thể xóa session trên máy chủ.');
+        return;
+      }
     }
-    try {
-      await deleteProject(item.project_id);
-      setRemoteItems((prev) => prev.filter((r) => r.project_id !== item.project_id));
-    } catch {
-      // Keep remote card if backend rejects deletion (e.g., 403)
+    await discardDraftById(item.project_id).catch(() => {});
+    setRecentDrafts((prev) => prev.filter((d) => d.project_id !== item.project_id));
+    if (project.project_id === item.project_id) {
+      resetProject();
     }
   };
 
   return (
     <div className="mx-auto max-w-6xl space-y-7">
+      {sessionError && (
+        <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200" role="alert">
+          {sessionError}
+        </div>
+      )}
       {/* Logic Pro / Ableton Project Chooser Header */}
       <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-white/10 bg-[#181b22] p-6">
         <div className="space-y-1.5">

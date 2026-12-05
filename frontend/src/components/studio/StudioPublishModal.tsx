@@ -11,6 +11,7 @@ interface StudioPublishModalProps {
   publishArtist: string;
   publishFormat: 'mp3' | 'flac' | 'wav';
   publishBusy: boolean;
+  error?: string | null;
   onClose: () => void;
   onChangeArtist: (value: string) => void;
   onChangeFormat: (value: 'mp3' | 'flac' | 'wav') => void;
@@ -29,6 +30,7 @@ export default function StudioPublishModal({
   publishArtist,
   publishFormat,
   publishBusy,
+  error,
   onClose,
   onChangeArtist,
   onChangeFormat,
@@ -144,6 +146,18 @@ export default function StudioPublishModal({
             </div>
           )}
 
+          {error && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-rose-200" role="alert">
+              {error}
+            </div>
+          )}
+
+          {!isOwner && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-200">
+              Chỉ chủ sở hữu Project mới có quyền xuất bản Demo công khai.
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
             <button
               type="button"
@@ -166,7 +180,7 @@ export default function StudioPublishModal({
               )}
               <button
                 type="button"
-                disabled={publishBusy}
+                disabled={publishBusy || !isOwner}
                 onClick={() => void onPublish()}
                 className="rounded-lg bg-amber-500 px-4 py-1.5 font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
               >

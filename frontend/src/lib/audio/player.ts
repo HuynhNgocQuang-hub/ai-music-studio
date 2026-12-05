@@ -58,6 +58,7 @@ export class MultiTrackAudioEngine {
 
   private buffers: Map<string, AudioBuffer> = new Map();
   private bufferSources: Map<string, string> = new Map();
+  private slotEpochs: Map<string, number> = new Map();
   private lastProjectId: string | null = null;
   private channelGains: Map<string, GainNode> = new Map();
   private channelLowEq: Map<string, BiquadFilterNode> = new Map();
@@ -388,7 +389,7 @@ export class MultiTrackAudioEngine {
       }
       return Math.max(0, elapsed);
     }
-    return Math.min(elapsed, this.durationSec);
+    return Math.max(0, Math.min(elapsed, this.durationSec));
   }
 
   private measureMasterPeakDb(): number {
@@ -444,6 +445,8 @@ export class MultiTrackAudioEngine {
     url: string,
     cacheKey?: string
   ): Promise<AudioBuffer | null> {
+    const epoch = (this.slotEpochs.get(slotKey) ?? 0) + 1;
+    this.slotEpochs.set(slotKey, epoch);
     try {
       const ctx = this.ensureContext();
       const token = getAuthToken();
@@ -452,6 +455,9 @@ export class MultiTrackAudioEngine {
       if (!res.ok) return null;
       const arrayBuf = await res.arrayBuffer();
       const audioBuf = await ctx.decodeAudioData(arrayBuf);
+      if (this.slotEpochs.get(slotKey) !== epoch) {
+        return null;
+      }
       this.buffers.set(slotKey, audioBuf);
       this.bufferSources.set(slotKey, cacheKey || url);
       this.recomputeDuration();
@@ -466,11 +472,15 @@ export class MultiTrackAudioEngine {
     if (!slots) {
       this.buffers.clear();
       this.bufferSources.clear();
+      for (const k of this.slotEpochs.keys()) {
+        this.slotEpochs.set(k, (this.slotEpochs.get(k) ?? 0) + 1);
+      }
       return;
     }
     for (const slot of slots) {
       this.buffers.delete(slot);
       this.bufferSources.delete(slot);
+      this.slotEpochs.set(slot, (this.slotEpochs.get(slot) ?? 0) + 1);
     }
   }
 
@@ -581,7 +591,12 @@ export class MultiTrackAudioEngine {
     let reloadedForced = false;
     await Promise.all(
       refs.map(async ([slot, ref]) => {
-        if (!ref) return;
+        if (!ref) {
+          if (this.buffers.has(slot)) {
+            this.invalidateSlots([slot]);
+          }
+          return;
+        }
         const url = resolveAudioUrl(ref, pid);
         if (!url) return;
         const cacheKey = options?.revisionKey ? `${url}#${options.revisionKey}` : url;
@@ -1757,9 +1772,17 @@ export class MultiTrackAudioEngine {
     this.channelLowEq.clear();
     this.channelMidEq.clear();
     this.channelHighEq.clear();
+    this.channelFilter.clear();
     this.channelPanners.clear();
     this.channelReverbSends.clear();
     this.channelDelaySends.clear();
+    this.channelConfigs.clear();
+    this.buffers.clear();
+    this.bufferSources.clear();
+    this.masterGain = null;
+    this.limiter = null;
+    this.analyser = null;
+    this.noiseBuffer = null;
     this.reverbSendBus = null;
     this.reverbReturnGain = null;
     this.delaySendBus = null;

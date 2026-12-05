@@ -27,7 +27,7 @@ export default function CollabLockChatTab({
 
   const handleSendChat = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!chatInput.trim()) return;
+    if (!wsConnected || !chatInput.trim()) return;
     onSendRoomChat(chatInput);
     setChatInput('');
   };

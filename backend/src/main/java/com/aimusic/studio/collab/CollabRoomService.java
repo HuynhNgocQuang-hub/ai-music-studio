@@ -141,11 +141,19 @@ public class CollabRoomService {
     }
 
     public boolean closeRoom(String projectId) {
-        RoomState removed = roomsByProject.remove(projectId);
-        if (removed == null) return false;
+        RoomState removed;
+        List<PeerPresence> peersToClose;
+        synchronized (this) {
+            removed = roomsByProject.remove(projectId);
+            if (removed == null) return false;
+            peersToClose = new ArrayList<>(removed.peers.values());
+            removed.peers.clear();
+            removed.trackLocks.clear();
+            removed.chatHistory.clear();
+        }
         Map<String, Object> closePayload = Map.of("type", "room_closed", "project_id", projectId);
-        broadcastPayload(removed, closePayload, null);
-        for (PeerPresence peer : removed.peers.values()) {
+        for (PeerPresence peer : peersToClose) {
+            sendDirect(peer.wsSession, closePayload);
             try {
                 if (peer.wsSession != null && peer.wsSession.isOpen()) {
                     peer.wsSession.close(CloseStatus.NORMAL);
@@ -153,13 +161,10 @@ public class CollabRoomService {
             } catch (IOException ignored) {
             }
         }
-        removed.peers.clear();
-        removed.trackLocks.clear();
-        removed.chatHistory.clear();
         return true;
     }
 
-    public PeerPresence joinPeer(
+    public synchronized PeerPresence joinPeer(
             String projectId,
             String ownerId,
             String clientId,
@@ -169,7 +174,7 @@ public class CollabRoomService {
             WebSocketSession wsSession
     ) {
         RoomState room = openOrGetRoom(projectId, ownerId);
-        String color = PEER_COLORS[Math.abs((userId + clientId).hashCode()) % PEER_COLORS.length];
+        String color = PEER_COLORS[Math.floorMod((userId + clientId).hashCode(), PEER_COLORS.length)];
         PeerPresence peer = new PeerPresence(
                 wsSession.getId(),
                 clientId,
@@ -183,7 +188,7 @@ public class CollabRoomService {
         return peer;
     }
 
-    public Optional<RoomState> leavePeer(String projectId, String sessionId) {
+    public synchronized Optional<RoomState> leavePeer(String projectId, String sessionId) {
         RoomState room = roomsByProject.get(projectId);
         if (room == null) return Optional.empty();
         PeerPresence removed = room.peers.remove(sessionId);

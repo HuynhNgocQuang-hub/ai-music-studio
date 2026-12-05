@@ -170,6 +170,8 @@ export default function VocalSongwritingPanel({
   const [customStartBar, setCustomStartBar] = useState<number>(5);
 
   const cues = useMemo(() => computeSectionCues(project), [project]);
+  const beatsPerBar = getBeatsPerBar(project.analysis.time_signature);
+  const vocalLocked = Boolean(project.tracks.vocal?.locked);
   const totalSec = useMemo(() => {
     if (cues.length === 0) return 0;
     return cues[cues.length - 1].endSec;
@@ -220,8 +222,9 @@ export default function VocalSongwritingPanel({
             )}
             <button
               type="button"
+              disabled={vocalLocked && !isOverdubbing && countInBeatLeft === null}
               onClick={() => onStartSyncedOverdub(resolvedAnchorBar)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-bold transition ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-bold transition disabled:opacity-50 ${
                 isOverdubbing
                   ? 'bg-rose-600 text-white animate-pulse'
                   : 'bg-rose-500 text-white hover:bg-rose-400'
@@ -229,7 +232,11 @@ export default function VocalSongwritingPanel({
             >
               {isOverdubbing ? <Square className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
               <span>
-                {isOverdubbing ? 'Dừng Thu Mic' : `Thu Mic tại Bar ${resolvedAnchorBar}`}
+                {isOverdubbing
+                  ? 'Dừng Thu Mic'
+                  : countInBeatLeft !== null
+                    ? 'Hủy đếm nhịp'
+                    : `Thu Mic tại Bar ${resolvedAnchorBar}`}
               </span>
             </button>
 
@@ -237,6 +244,7 @@ export default function VocalSongwritingPanel({
               ref={vocalFileInputRef}
               type="file"
               accept="audio/*"
+              disabled={clipUploadBusy || vocalLocked}
               aria-label="Tải file vocal ngoài vào Timeline"
               className="hidden"
               onChange={(e) => {
@@ -247,7 +255,7 @@ export default function VocalSongwritingPanel({
             />
             <button
               type="button"
-              disabled={clipUploadBusy}
+              disabled={clipUploadBusy || vocalLocked}
               onClick={() => vocalFileInputRef.current?.click()}
               className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
             >
@@ -281,8 +289,8 @@ export default function VocalSongwritingPanel({
               className="w-full rounded-md border border-white/15 bg-[#0b0d11] px-2 py-1 text-[11px] text-white"
             >
               <option value={0}>0 Bar (Thu ngay)</option>
-              <option value={1}>1 Bar (Đếm 4 phách)</option>
-              <option value={2}>2 Bars (Đếm 8 phách)</option>
+              <option value={1}>1 Bar (Đếm {beatsPerBar} phách)</option>
+              <option value={2}>2 Bars (Đếm {beatsPerBar * 2} phách)</option>
             </select>
           </label>
 
@@ -387,8 +395,9 @@ export default function VocalSongwritingPanel({
                   </button>
                   <button
                     type="button"
+                    disabled={vocalLocked || isOverdubbing || countInBeatLeft !== null}
                     onClick={() => onStartSyncedOverdub(sec.start_bar)}
-                    className="inline-flex items-center gap-1 rounded border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-200 hover:bg-rose-500/25"
+                    className="inline-flex items-center gap-1 rounded border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-200 hover:bg-rose-500/25 disabled:opacity-50"
                   >
                     <Mic className="h-2.5 w-2.5" />
                     <span>Thu tại Bar {sec.start_bar}</span>
@@ -404,7 +413,7 @@ export default function VocalSongwritingPanel({
                   </button>
                   <button
                     type="button"
-                    disabled={aiSynthBusy}
+                    disabled={aiSynthBusy || vocalLocked}
                     onClick={() =>
                       onSynthesizeAiVocal(getSectionLyricsText(sec), sec.start_bar, selectedVoice)
                     }
@@ -461,7 +470,7 @@ export default function VocalSongwritingPanel({
         </label>
         <button
           type="button"
-          disabled={aiSynthBusy || !customPhrase.trim()}
+          disabled={aiSynthBusy || vocalLocked || !customPhrase.trim()}
           onClick={() => onSynthesizeAiVocal(customPhrase, customStartBar, selectedVoice)}
           className="inline-flex items-center gap-1.5 rounded-md bg-violet-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-violet-500 disabled:opacity-50"
         >

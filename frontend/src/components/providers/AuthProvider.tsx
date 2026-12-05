@@ -67,6 +67,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         clearAuthToken();
         setAuthenticated(false);
         setUser(GUEST_USER);
+        setQuota(null);
+        setCloud(null);
         try {
           const guestRes = await fetchAuthMe();
           applySession(guestRes);

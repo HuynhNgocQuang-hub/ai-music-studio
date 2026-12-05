@@ -90,16 +90,31 @@ public class AgentOrchestrator {
         public AtomicBoolean getCancelled() { return cancelled; }
         public AtomicBoolean getTimedOut() { return timedOut; }
 
-        public synchronized void publish(String eventName, Map<String, Object> payload, ObjectMapper mapper) {
+        public void publish(String eventName, Map<String, Object> payload, ObjectMapper mapper) {
             boolean terminal = TERMINAL_EVENTS.contains(eventName);
-            if (terminal && history.stream().anyMatch(e -> TERMINAL_EVENTS.contains(e.eventName()))) {
+            List<SseEmitter> targets;
+            synchronized (this) {
+                if (terminal && history.stream().anyMatch(e -> TERMINAL_EVENTS.contains(e.eventName()))) {
+                    return;
+                }
+                if ("completed".equals(eventName) && "running".equals(status)) {
+                    status = "completed";
+                }
+                SseEventRecord rec = new SseEventRecord(eventName, payload);
+                history.add(rec);
+                targets = new ArrayList<>(subscribers);
+                if (terminal) {
+                    subscribers.clear();
+                }
+            }
+            String json;
+            try {
+                json = mapper.writeValueAsString(payload);
+            } catch (Exception ex) {
                 return;
             }
-            SseEventRecord rec = new SseEventRecord(eventName, payload);
-            history.add(rec);
-            for (SseEmitter emitter : subscribers) {
+            for (SseEmitter emitter : targets) {
                 try {
-                    String json = mapper.writeValueAsString(payload);
                     emitter.send(SseEmitter.event().name(eventName).data(json));
                     if (terminal) {
                         emitter.complete();
@@ -108,22 +123,22 @@ public class AgentOrchestrator {
                     subscribers.remove(emitter);
                 }
             }
-            if (terminal) {
-                subscribers.clear();
-            }
         }
 
-        public synchronized SseEmitter subscribe(ObjectMapper mapper) {
+        public SseEmitter subscribe(ObjectMapper mapper) {
             SseEmitter emitter = new SseEmitter(120_000L);
-            List<SseEventRecord> backlog = new ArrayList<>(history);
-            boolean finished = backlog.stream().anyMatch(e -> TERMINAL_EVENTS.contains(e.eventName()))
-                    || !"running".equals(status);
-
-            if (!finished) {
-                subscribers.add(emitter);
-                emitter.onCompletion(() -> subscribers.remove(emitter));
-                emitter.onTimeout(() -> subscribers.remove(emitter));
-                emitter.onError(ex -> subscribers.remove(emitter));
+            List<SseEventRecord> backlog;
+            boolean finished;
+            synchronized (this) {
+                backlog = new ArrayList<>(history);
+                finished = backlog.stream().anyMatch(e -> TERMINAL_EVENTS.contains(e.eventName()))
+                        || !"running".equals(status);
+                if (!finished) {
+                    subscribers.add(emitter);
+                    emitter.onCompletion(() -> subscribers.remove(emitter));
+                    emitter.onTimeout(() -> subscribers.remove(emitter));
+                    emitter.onError(ex -> subscribers.remove(emitter));
+                }
             }
 
             try {

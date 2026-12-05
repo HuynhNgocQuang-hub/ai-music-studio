@@ -49,7 +49,7 @@ public class CoachLyricistAgent {
 
         if (section != null && !section.isBlank()) {
             List<SongSection> filtered = sections.stream()
-                    .filter(s -> s.getName().equalsIgnoreCase(section.trim()))
+                    .filter(s -> s.getName() != null && s.getName().equalsIgnoreCase(section.trim()))
                     .toList();
             if (!filtered.isEmpty()) {
                 sections = filtered;
@@ -91,9 +91,10 @@ public class CoachLyricistAgent {
                 if (item instanceof Map<?, ?> map) {
                     Object txtObj = map.get("text");
                     if (txtObj != null && !txtObj.toString().isBlank()) {
-                        String secName = map.get("section") != null ? map.get("section").toString() : primaryTarget.getName();
+                        String secName = map.get("section") != null ? map.get("section").toString()
+                                : (primaryTarget.getName() != null ? primaryTarget.getName() : "Main");
                         SongSection matchedSec = sections.stream()
-                                .filter(s -> s.getName().equalsIgnoreCase(secName.trim()))
+                                .filter(s -> s.getName() != null && s.getName().equalsIgnoreCase(secName.trim()))
                                 .findFirst()
                                 .orElse(primaryTarget);
                         int rawBar = 1;
@@ -121,7 +122,7 @@ public class CoachLyricistAgent {
         List<LyricLine> lines = new ArrayList<>();
 
         for (SongSection sec : sections) {
-            String secName = sec.getName();
+            String secName = sec.getName() != null ? sec.getName() : "Section";
             String lower = secName.toLowerCase(Locale.ROOT);
             if (lower.contains("intro") || lower.contains("outro")) continue;
 

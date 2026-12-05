@@ -310,9 +310,9 @@ public class ProjectsController {
                 )
         );
         if (quotaService != null) {
-            quotaService.consumeExportQuota(AuthContextHolder.get(), AuthContextHolder.getActorQuotaKey(), 0L);
+            quotaService.consumeExportQuota(AuthContextHolder.get(), AuthContextHolder.getActorQuotaKey(), exported.audioBytes().length);
         }
-        return buildExportResponse(projectId, format, exported.audioBytes());
+        return buildExportResponse(projectId, exported.resolvedFormat(), exported.audioBytes());
     }
 
     @PostMapping("/{projectId}/export/midi")

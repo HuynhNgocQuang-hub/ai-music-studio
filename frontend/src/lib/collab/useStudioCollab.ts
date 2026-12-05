@@ -75,9 +75,7 @@ export function useStudioCollab({
 
   useEffect(() => {
     roomClosedRef.current = false;
-    if (collabCodeFromUrl) {
-      setRoomCode(collabCodeFromUrl);
-    }
+    setRoomCode(collabCodeFromUrl || null);
   }, [collabCodeFromUrl, project.project_id]);
 
   const refreshVersions = useCallback(async () => {
@@ -245,6 +243,7 @@ export function useStudioCollab({
             roomClosedRef.current = true;
             setRoomCode(null);
             setWsConnected(false);
+            setPeers([]);
             setTrackLocks({});
             setLastSyncNotice('Chủ phòng đã đóng phiên cộng tác.');
           } else if (type === 'error' && typeof msg.detail === 'string') {
@@ -354,6 +353,7 @@ export function useStudioCollab({
 
   const enableInvite = useCallback(async (projectIdOverride?: string) => {
     setCollabError(null);
+    roomClosedRef.current = false;
     const targetPid = projectIdOverride || projectIdRef.current;
     try {
       const res = await enableCollabSession(targetPid);

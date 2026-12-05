@@ -102,11 +102,16 @@ public class JavaAudioFallbackService {
             if ("fmt ".equals(chunkId) && chunkSize >= 16) {
                 audioFormat = buf.getShort(chunkDataStart) & 0xFFFF;
                 channels = Math.max(1, buf.getShort(chunkDataStart + 2) & 0xFFFF);
-                sampleRate = Math.max(8000, buf.getInt(chunkDataStart + 4));
+                sampleRate = Math.max(8000, Math.min(384_000, buf.getInt(chunkDataStart + 4)));
                 bitsPerSample = buf.getShort(chunkDataStart + 14) & 0xFFFF;
+                if (dataBytes != null) {
+                    break;
+                }
             } else if ("data".equals(chunkId)) {
                 dataBytes = Arrays.copyOfRange(wavBytes, chunkDataStart, chunkDataStart + chunkSize);
-                break;
+                if (audioFormat >= 0) {
+                    break;
+                }
             }
             long nextPos = (long) chunkDataStart + chunkSize + (chunkSize % 2);
             if (nextPos <= pos || nextPos > wavBytes.length) {

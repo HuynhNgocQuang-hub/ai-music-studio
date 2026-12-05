@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, matchPath, useLocation, useNavigate } from 'react-router-dom';
 import {
   Bot,
   Cloud,
@@ -21,14 +21,16 @@ import {
 import AuthModal from '@/components/auth/AuthModal';
 import GlobalMiniPlayer from '@/components/layout/GlobalMiniPlayer';
 import { useAuth } from '@/components/providers/AuthProvider';
+import { usePlayback } from '@/components/providers/PlaybackProvider';
 import AiCoachChatDrawer from '@/components/studio/AiCoachChatDrawer';
 import { useProjectSession } from '@/components/providers/ProjectProvider';
 import { DAW_TEMPLATES, buildProjectFromTemplate } from '@/lib/music/presets';
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const { pathname } = useLocation();
+  const { pathname, search, hash } = useLocation();
   const navigate = useNavigate();
   const { authenticated, user, quota, setAuthModalOpen, logout } = useAuth();
+  const { pause: pauseMiniPlayer, isPlaying: miniPlayerPlaying } = usePlayback();
   const {
     project,
     loadProjectIntoSession,
@@ -39,29 +41,45 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setCopilotOpen,
   } = useProjectSession();
 
-  const isStudioRoute = pathname.startsWith('/studio');
+  const isRoute = (pattern: string) => Boolean(matchPath(pattern, pathname));
+  const isStudioRoute = isRoute('/studio') || isRoute('/studio/:id');
+  const isCreateRoute = isRoute('/create');
+  const isLibraryRoute = isRoute('/library');
+  const isShareRoute = isRoute('/share') || isRoute('/share/:slug');
+  const isCreatorsRoute = isRoute('/creators') || isRoute('/creators/:creatorId');
+  const isSettingsRoute = isRoute('/settings');
+  const isAuthRoute = isRoute('/login') || isRoute('/register');
+  const loginRedirectTo = isAuthRoute
+    ? `/login${search}`
+    : `/login?redirect=${encodeURIComponent(`${pathname}${search}${hash}`)}`;
+
+  useEffect(() => {
+    if (isStudioRoute && miniPlayerPlaying) {
+      pauseMiniPlayer();
+    }
+  }, [isStudioRoute, miniPlayerPlaying, pauseMiniPlayer]);
 
   useEffect(() => {
     const pageTitle =
       pathname === '/'
         ? 'Project Hub & Templates'
-        : pathname.startsWith('/create')
+        : isCreateRoute
           ? 'AI Hum & Beat Generator'
-          : pathname.startsWith('/studio')
+          : isStudioRoute
             ? `${project.title || 'Untitled Session'} — Phòng thu DAW`
-            : pathname.startsWith('/library')
+            : isLibraryRoute
               ? 'Kho Session (.aimusic)'
-              : pathname.startsWith('/share')
+              : isShareRoute
                 ? 'Cộng đồng Demo Showcase'
-                : pathname.startsWith('/creators')
+                : isCreatorsRoute
                   ? 'Bảng Producer & Theo dõi'
-                  : pathname.startsWith('/login') || pathname.startsWith('/register')
+                  : isAuthRoute
                     ? 'Tài khoản Cloud & Quota'
-                    : pathname.startsWith('/settings')
+                    : isSettingsRoute
                       ? 'Cài đặt Audio Engine & API'
                       : 'Không tìm thấy trang';
     document.title = `${pageTitle} | AI Music Studio`;
-  }, [pathname, project.title]);
+  }, [pathname, project.title, isCreateRoute, isStudioRoute, isLibraryRoute, isShareRoute, isCreatorsRoute, isAuthRoute, isSettingsRoute]);
 
   const navItems = [
     {
@@ -79,31 +97,31 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     {
       label: 'AI Hum-to-Music Wizard',
       href: '/create',
-      active: pathname.startsWith('/create'),
+      active: isCreateRoute,
       icon: Sparkles,
     },
     {
       label: 'Kho Session (.aimusic)',
       href: '/library',
-      active: pathname.startsWith('/library'),
+      active: isLibraryRoute,
       icon: FolderOpen,
     },
     {
       label: 'Cộng đồng Demo Showcase',
       href: '/share',
-      active: pathname.startsWith('/share'),
+      active: isShareRoute,
       icon: Radio,
     },
     {
       label: 'Bảng Producer & Theo dõi',
       href: '/creators',
-      active: pathname.startsWith('/creators'),
+      active: isCreatorsRoute,
       icon: Users,
     },
     {
       label: 'Audio Engine & API',
       href: '/settings',
-      active: pathname.startsWith('/settings'),
+      active: isSettingsRoute,
       icon: Settings,
     },
   ];
@@ -188,14 +206,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </button>
           ) : (
             <Link
-              to={
-                pathname.startsWith('/login') || pathname.startsWith('/register')
-                  ? '/login'
-                  : `/login?redirect=${encodeURIComponent(pathname)}`
-              }
+              to={loginRedirectTo}
               title="Đăng nhập / Đăng ký Cloud"
               aria-label="Đăng nhập / Đăng ký Cloud"
-              className={`flex h-9 w-9 items-center justify-center rounded-md border transition ${pathname.startsWith('/login') || pathname.startsWith('/register')
+              className={`flex h-9 w-9 items-center justify-center rounded-md border transition ${isAuthRoute
                 ? 'border-amber-400/60 bg-amber-500/20 text-amber-300'
                 : 'border-white/10 bg-[#1d212a] text-slate-300 hover:border-amber-400/40 hover:text-amber-200'
                 }`}
@@ -305,11 +319,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </button>
               ) : (
                 <Link
-                  to={
-                    pathname.startsWith('/login') || pathname.startsWith('/register')
-                      ? '/login'
-                      : `/login?redirect=${encodeURIComponent(pathname)}`
-                  }
+                  to={loginRedirectTo}
                   data-testid="topbar-login-link"
                   aria-label="Đăng nhập"
                   className="inline-flex shrink-0 items-center gap-1.5 rounded border border-amber-400/40 bg-amber-500/10 px-2 py-1 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 sm:px-2.5"

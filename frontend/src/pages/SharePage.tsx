@@ -28,6 +28,7 @@ import { useAuth } from '@/components/providers/AuthProvider';
 import { usePlayback } from '@/components/providers/PlaybackProvider';
 import { TrackArtwork } from '@/components/shared/TrackArtwork';
 import { useProjectSession } from '@/components/providers/ProjectProvider';
+import { cloneProjectAudioBlobs } from '@/lib/storage/indexeddb';
 import {
   ApiError,
   deleteShareComment,
@@ -76,6 +77,7 @@ export default function SharePage() {
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [commentText, setCommentText] = useState('');
   const [pinnedTimestampSec, setPinnedTimestampSec] = useState<number | null>(null);
   const [likeBusy, setLikeBusy] = useState(false);
@@ -162,6 +164,7 @@ export default function SharePage() {
 
   const handleToggleLike = async () => {
     if (!release || likeBusy) return;
+    setActionError(null);
     setLikeBusy(true);
     try {
       const res = await toggleShareLike(release.share_slug);
@@ -169,7 +172,7 @@ export default function SharePage() {
         prev ? { ...prev, liked_by_me: res.liked, likes_count: res.likes_count } : prev
       );
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : 'Không thể cập nhật lượt thích.');
+      setActionError(err instanceof ApiError ? err.detail : 'Không thể cập nhật lượt thích.');
     } finally {
       setLikeBusy(false);
     }
@@ -193,7 +196,7 @@ export default function SharePage() {
         )
       );
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : 'Không thể cập nhật trạng thái theo dõi.');
+      setActionError(err instanceof ApiError ? err.detail : 'Không thể cập nhật trạng thái theo dõi.');
     } finally {
       setFollowBusy(false);
     }
@@ -227,7 +230,7 @@ export default function SharePage() {
       setCommentText('');
       setPinnedTimestampSec(null);
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : 'Không thể đăng bình luận.');
+      setActionError(err instanceof ApiError ? err.detail : 'Không thể đăng bình luận.');
     } finally {
       setCommentBusy(false);
     }
@@ -240,7 +243,7 @@ export default function SharePage() {
       setComments((prev) => prev.filter((c) => c.id !== commentId));
       setRelease((prev) => (prev ? { ...prev, comments_count: res.comments_count } : prev));
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : 'Không có quyền xóa bình luận này.');
+      setActionError(err instanceof ApiError ? err.detail : 'Không có quyền xóa bình luận này.');
     }
   };
 
@@ -256,16 +259,19 @@ export default function SharePage() {
   };
 
   const handleRemixInStudio = async () => {
-    if (!release) return;
+    if (!release || remixing) return;
+    setActionError(null);
     setRemixing(true);
     try {
       const state = await getProject(release.project_id);
-      const remixId = `remix_${Date.now()}`;
+      const remixId = `remix_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const remixTitle = `${state.title || release.title} (Remix)`;
+      await cloneProjectAudioBlobs(release.project_id, remixId).catch(() => {});
       loadProjectIntoSession(
         {
           ...state,
           project_id: remixId,
+          version: 1,
           title: remixTitle,
           owner_id: authenticated ? user.user_id : 'guest',
           visibility: 'private',
@@ -285,7 +291,7 @@ export default function SharePage() {
       );
       navigate(`/studio/${encodeURIComponent(remixId)}`);
     } catch {
-      setError('Không thể tải project gốc để Remix. Vui lòng thử lại.');
+      setActionError('Không thể tải project gốc để Remix. Vui lòng thử lại.');
     } finally {
       setRemixing(false);
     }
@@ -293,12 +299,13 @@ export default function SharePage() {
 
   const handleUnpublishFromShare = async () => {
     if (!release) return;
+    setActionError(null);
     setUnpublishing(true);
     try {
       await unpublishProject(release.project_id);
       navigate('/share', { replace: true });
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : 'Không thể thu hồi liên kết công khai.');
+      setActionError(err instanceof ApiError ? err.detail : 'Không thể thu hồi liên kết công khai.');
     } finally {
       setUnpublishing(false);
     }
@@ -660,6 +667,11 @@ export default function SharePage() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-5">
+      {actionError && (
+        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200" role="alert">
+          {actionError}
+        </div>
+      )}
       <div className="rounded-2xl border border-white/15 bg-gradient-to-br from-[#191d26] to-[#12151b] p-6 shadow-xl">
         <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
           <TrackArtwork

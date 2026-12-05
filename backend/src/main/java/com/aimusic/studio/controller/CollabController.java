@@ -47,11 +47,21 @@ public class CollabController {
             @RequestParam(value = "collab", required = false) String collabCode
     ) {
         Optional<ProjectState> existing = projectAccess.findOrRehydrate(projectId);
+        Optional<CollabRoomService.RoomState> existingRoom = roomService.findRoom(projectId);
         boolean isInvited = roomService.isValidInvite(projectId, collabCode);
-        boolean isOwner = existing.map(this::callerIsOwner).orElse(true);
+        String callerId = AuthContextHolder.getOwnerId();
+        boolean isOwner = existing.map(this::callerIsOwner)
+                .orElseGet(() -> existingRoom.map(r -> r.ownerId != null && r.ownerId.equals(callerId)).orElse(false));
         if (!isInvited) {
             existing.ifPresent(p -> projectAccess.requireReadAccess(p,
                     "You do not have permission to view this collaboration room."));
+            if (existing.isEmpty() && existingRoom.isPresent() && !isOwner) {
+                String roomOwner = existingRoom.get().ownerId;
+                if (roomOwner != null && roomOwner.startsWith("u_")) {
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                            "You do not have permission to view this collaboration room.");
+                }
+            }
         }
         return roomService.roomSummary(projectId, isOwner || isInvited);
     }
@@ -173,7 +183,7 @@ public class CollabController {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Comment not found."));
         String callerId = AuthContextHolder.getOwnerId();
         boolean isCommentAuthor = !callerId.equals("guest") && callerId.equals(rec.authorId());
-        boolean isOwner = existing.map(this::callerIsOwner).orElse(true);
+        boolean isOwner = existing.map(this::callerIsOwner).orElse(false);
         boolean isInvitedGuestComment = roomService.isValidInvite(projectId, collabCode) && "guest".equals(rec.authorId());
         if (!isCommentAuthor && !isOwner && !isInvitedGuestComment) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Cannot delete another creator's comment.");

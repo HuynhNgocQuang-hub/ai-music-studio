@@ -208,7 +208,7 @@ def export_midi(project: ProjectState) -> bytes:
         num, den = 4, 4
 
     beat_scale = 4.0 / den
-    tempo_us = max(1, int(round(mido.bpm2tempo(bpm) * beat_scale)))
+    tempo_us = max(1, int(round(mido.bpm2tempo(bpm) * (den / 4.0))))
 
     meta_track = mido.MidiTrack()
     meta_track.append(mido.MetaMessage("track_name", name="Tempo & Meta", time=0))
@@ -246,6 +246,11 @@ def export_midi(project: ProjectState) -> bytes:
         events.sort(key=lambda item: (item[0], item[1]))
         midi_track = mido.MidiTrack()
         midi_track.append(mido.MetaMessage("track_name", name=track_name, time=0))
+        if ch != 9:
+            from app.services.renderer import INSTRUMENT_PROGRAMS
+            inst_key = (track.instrument or "").strip().lower()
+            program = int(INSTRUMENT_PROGRAMS.get(inst_key, 0))
+            midi_track.append(mido.Message("program_change", channel=ch, program=program, time=0))
         prev_tick = 0
         for abs_tick, _, msg in events:
             delta = max(0, abs_tick - prev_tick)

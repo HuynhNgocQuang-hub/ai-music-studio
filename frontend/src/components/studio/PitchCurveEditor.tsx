@@ -128,7 +128,7 @@ export default function PitchCurveEditor({
       </div>
 
       {/* Pitch Contour Strip */}
-      <div className="relative flex h-28 items-end gap-1.5 overflow-x-auto rounded-lg border border-white/[0.08] bg-[#090c11] p-2">
+      <div className="relative flex h-36 items-end gap-1.5 overflow-x-auto rounded-lg border border-white/[0.08] bg-[#090c11] p-2">
         {shown.map((note, idx) => {
           const pct = Math.max(8, Math.min(92, ((note.pitch - minPitch) / span) * 100));
           return (
@@ -137,7 +137,7 @@ export default function PitchCurveEditor({
               className="group relative flex h-full min-w-[38px] flex-1 flex-col items-center justify-end"
             >
               <div
-                style={{ bottom: `${Math.max(18, Math.min(72, pct))}%` }}
+                style={{ bottom: `${Math.max(14, Math.min(48, pct * 0.55))}%` }}
                 className="absolute inset-x-0.5 flex flex-col items-center gap-0.5 rounded border border-sky-300/60 bg-sky-500/25 px-0.5 py-0.5 shadow"
               >
                 <button

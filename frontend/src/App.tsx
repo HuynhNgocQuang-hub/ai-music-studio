@@ -40,8 +40,8 @@ export default function App() {
                     <Route path="/studio/:id" element={<StudioPage />} />
                     <Route path="/library" element={<LibraryPage />} />
                     <Route path="/settings" element={<SettingsPage />} />
-                    <Route path="/login" element={<LoginPage />} />
-                    <Route path="/register" element={<LoginPage />} />
+                    <Route path="/login" element={<LoginPage key="login" />} />
+                    <Route path="/register" element={<LoginPage key="register" />} />
                     <Route path="/share" element={<SharePage />} />
                     <Route path="/share/:slug" element={<SharePage />} />
                     <Route path="/creators" element={<CreatorProfilePage />} />

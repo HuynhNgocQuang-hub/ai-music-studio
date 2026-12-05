@@ -155,6 +155,11 @@ export default function CreateWizardPage() {
   const [jobProgress, setJobProgress] = useState(0);
   const [jobWarning, setJobWarning] = useState<string | null>(null);
   const sseCleanupRef = useRef<(() => void) | null>(null);
+  const jobIdRef = useRef<string | null>(null);
+  const isGeneratingRef = useRef(false);
+  const cancelRequestedRef = useRef(false);
+  jobIdRef.current = jobId;
+  isGeneratingRef.current = isGenerating;
 
   // Step 4: Quick Preview Export
   const [exportingFormat, setExportingFormat] = useState<'mp3' | 'wav' | null>(null);
@@ -221,6 +226,7 @@ export default function CreateWizardPage() {
       void engine.syncFromProject(initial);
     } else if (initial.config.generation_mode !== 'beat_prompt' && (hasExistingArr || initial.source === 'saved')) {
       engine.stop();
+      engine.invalidateSlots();
       resetProject();
     }
     // Only reset stale Studio session state when first opening /create
@@ -235,11 +241,24 @@ export default function CreateWizardPage() {
       isStartingRecordRef.current = false;
       if (recordTimerRef.current) clearInterval(recordTimerRef.current);
       if (analyserRafRef.current) cancelAnimationFrame(analyserRafRef.current);
+      if (mediaRecorderRef.current) {
+        mediaRecorderRef.current.onstop = null;
+        if (mediaRecorderRef.current.state !== 'inactive') {
+          try {
+            mediaRecorderRef.current.stop();
+          } catch {
+            // ignore
+          }
+        }
+      }
       micStreamRef.current?.getTracks().forEach((t) => t.stop());
       if (micAudioCtxRef.current && micAudioCtxRef.current.state !== 'closed') {
         void micAudioCtxRef.current.close().catch(() => { });
       }
       sseCleanupRef.current?.();
+      if (isGeneratingRef.current && jobIdRef.current) {
+        void cancelJob(jobIdRef.current).catch(() => { });
+      }
     };
   }, []);
 
@@ -251,6 +270,13 @@ export default function CreateWizardPage() {
       setCountdownSec((prev) => {
         if (prev <= 1) {
           clearInterval(id);
+          sseCleanupRef.current?.();
+          sseCleanupRef.current = null;
+          if (jobIdRef.current) {
+            void cancelJob(jobIdRef.current).catch(() => { });
+          }
+          setIsGenerating(false);
+          setStepError('Quá thời gian chờ (120s) khi tạo nhạc bằng AI. Vui lòng thử lại.');
           return 0;
         }
         return prev - 1;
@@ -263,15 +289,20 @@ export default function CreateWizardPage() {
     return new Promise((resolve) => {
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
+      let settled = false;
+      const done = (dur: number) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeoutId);
+        URL.revokeObjectURL(url);
+        resolve(dur);
+      };
+      const timeoutId = window.setTimeout(() => done(0), 5000);
       audio.addEventListener('loadedmetadata', () => {
         const d = Number.isFinite(audio.duration) ? audio.duration : 0;
-        URL.revokeObjectURL(url);
-        resolve(d);
+        done(d);
       });
-      audio.addEventListener('error', () => {
-        URL.revokeObjectURL(url);
-        resolve(0);
-      });
+      audio.addEventListener('error', () => done(0));
     });
   };
 
@@ -303,7 +334,16 @@ export default function CreateWizardPage() {
         await engine.loadAudioFromBlob('raw', blob);
         await saveAudioBlob(currentId, 'raw_input', blob);
 
-        const uploadRes = await uploadAudio(blob, filename, currentId, audioUploadMode);
+        let uploadRes;
+        try {
+          uploadRes = await uploadAudio(blob, filename, currentId, audioUploadMode);
+        } catch (uploadErr) {
+          if (!latestProjectRef.current.audio_assets.raw_input_ref) {
+            engine.invalidateSlots(['raw']);
+          }
+          throw uploadErr;
+        }
+        if (unmountedRef.current) return;
         const nextProjectId = uploadRes.project_id || currentId;
         if (nextProjectId !== currentId) {
           await saveAudioBlob(nextProjectId, 'raw_input', blob);
@@ -487,15 +527,19 @@ export default function CreateWizardPage() {
         setIsRecordingPaused(false);
         setVuLevel(0);
         stream.getTracks().forEach((t) => t.stop());
-        void audioCtx.close();
+        void audioCtx.close().catch(() => { });
+        if (unmountedRef.current) return;
 
         const rawBlob = new Blob(micChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
         void (async () => {
           try {
             const wavBlob = await encodeBlobToWav(rawBlob);
+            if (unmountedRef.current) return;
             await processAudioInput(wavBlob, `mic_hum_${Date.now()}.wav`);
           } catch {
-            setStepError('Không thể mã hóa bản thu Mic sang định dạng WAV.');
+            if (!unmountedRef.current) {
+              setStepError('Không thể mã hóa bản thu Mic sang định dạng WAV.');
+            }
           }
         })();
       };
@@ -752,6 +796,12 @@ export default function CreateWizardPage() {
       await engine.syncFromProject(updated, isOff ? undefined : { forceSlots: ['autotune'] });
       engine.setABMode(isOff ? 'dry' : 'autotune');
     } catch (err) {
+      updateProject((prev) => ({
+        ...prev,
+        autotune_settings: current.autotune_settings,
+        audio_assets: { ...prev.audio_assets, tuned_vocal_ref: current.audio_assets.tuned_vocal_ref },
+      }));
+      void engine.syncFromProject(current);
       setStepError(err instanceof ApiError ? err.detail : 'Lỗi áp dụng Auto-Tune.');
     } finally {
       setTuning(false);
@@ -764,22 +814,34 @@ export default function CreateWizardPage() {
     setJobWarning(null);
     setAgentLogs([]);
     setJobProgress(5);
+    setJobId(null);
+    cancelRequestedRef.current = false;
     setIsGenerating(true);
 
     try {
       const current = latestProjectRef.current;
       const saved = await saveNow(true, current);
+      if (cancelRequestedRef.current || unmountedRef.current) {
+        setIsGenerating(false);
+        return;
+      }
       const { job_id } = await startGenerateJob({
         project_id: saved.project_id,
         config: saved.config,
         project_state: saved,
       });
+      if (cancelRequestedRef.current || unmountedRef.current) {
+        void cancelJob(job_id).catch(() => { });
+        setIsGenerating(false);
+        return;
+      }
       setJobId(job_id);
 
       sseCleanupRef.current?.();
       sseCleanupRef.current = subscribeJobEvents(
         job_id,
         (evt) => {
+          if (unmountedRef.current) return;
           setAgentLogs((prev) => [...prev, evt]);
           if (typeof evt.progress === 'number') {
             setJobProgress(evt.progress);
@@ -805,43 +867,59 @@ export default function CreateWizardPage() {
             setPreviewLayer(nextLayer);
             setStep(4);
             void (async () => {
-              await engine.syncFromProject(resolvedState);
-              await Promise.all([
-                engine.loadAudioFromUrl(
-                  'preserve',
-                  getQuickPreviewUrl(resolvedState.project_id, 'preserve'),
-                  `preview:${resolvedState.project_id}:preserve:v${resolvedState.version}`
-                ),
-                engine.loadAudioFromUrl(
-                  'enhance',
-                  getQuickPreviewUrl(resolvedState.project_id, 'enhance'),
-                  `preview:${resolvedState.project_id}:enhance:v${resolvedState.version}`
-                ),
-              ]);
-              engine.setABMode(nextLayer);
+              try {
+                await engine.syncFromProject(resolvedState);
+                const [presBuf, enhBuf] = await Promise.all([
+                  engine.loadAudioFromUrl(
+                    'preserve',
+                    getQuickPreviewUrl(resolvedState.project_id, 'preserve'),
+                    `preview:${resolvedState.project_id}:preserve:v${resolvedState.version}`
+                  ),
+                  engine.loadAudioFromUrl(
+                    'enhance',
+                    getQuickPreviewUrl(resolvedState.project_id, 'enhance'),
+                    `preview:${resolvedState.project_id}:enhance:v${resolvedState.version}`
+                  ),
+                ]);
+                if (!presBuf && !enhBuf && !unmountedRef.current) {
+                  setStepError('Không thể tải bản xem trước Audio từ máy chủ.');
+                }
+                engine.setABMode(nextLayer);
+              } catch {
+                if (!unmountedRef.current) {
+                  setStepError('Lỗi đồng bộ trình phát xem trước.');
+                }
+              }
             })();
           }
         },
         () => {
+          if (unmountedRef.current) return;
           setIsGenerating(false);
           setStepError('Mất kết nối SSE với Backend trong lúc phối khí.');
         }
       );
     } catch (err) {
-      setIsGenerating(false);
-      setStepError(err instanceof ApiError ? err.detail : 'Không thể khởi chạy Multi-Agent Job.');
+      if (!unmountedRef.current) {
+        setIsGenerating(false);
+        setStepError(err instanceof ApiError ? err.detail : 'Không thể khởi chạy Multi-Agent Job.');
+      }
     }
   };
 
   const handleCancelJob = async () => {
-    if (!jobId) return;
+    cancelRequestedRef.current = true;
+    const activeJobId = jobIdRef.current;
     sseCleanupRef.current?.();
     sseCleanupRef.current = null;
-    try {
-      await cancelJob(jobId);
-    } catch {
-      // ignore
+    if (activeJobId) {
+      try {
+        await cancelJob(activeJobId);
+      } catch {
+        // ignore
+      }
     }
+    setJobId(null);
     setIsGenerating(false);
     setAgentLogs((prev) => [
       ...prev,
@@ -866,8 +944,14 @@ export default function CreateWizardPage() {
           getQuickPreviewUrl(current.project_id, layer),
           `preview:${current.project_id}:${layer}:v${current.version}`
         )
-        .then(() => {
+        .then((buf) => {
+          if (!buf) {
+            setStepError('Không thể tải lớp xem trước này từ máy chủ.');
+          }
           engine.setABMode(nextMode);
+        })
+        .catch(() => {
+          setStepError('Lỗi tải lớp xem trước Audio.');
         });
       return;
     }
@@ -921,16 +1005,28 @@ export default function CreateWizardPage() {
           const isCurrent = step === s.num;
           const isDone = step > s.num;
           const clickable =
-            s.num <= step ||
-            (s.num === 2 && (hasAudioInput || isBeatPrompt)) ||
-            (isBeatPrompt && s.num <= 3) ||
-            (hasGeneratedTracks && (hasAudioInput || isBeatPrompt) && s.num <= 4);
+            !isGenerating &&
+            (s.num <= step ||
+              (s.num === 2 && (hasAudioInput || isBeatPrompt)) ||
+              (isBeatPrompt && s.num <= 3) ||
+              (hasGeneratedTracks && (hasAudioInput || isBeatPrompt) && s.num <= 4));
           return (
             <button
               key={s.num}
               type="button"
               disabled={!clickable}
-              onClick={() => clickable && setStep(s.num)}
+              onClick={() => {
+                if (!clickable) return;
+                if (s.num !== 2) {
+                  engine.stopMetronome();
+                  setMetronomeOn(false);
+                }
+                if (step === 1 && s.num === 2 && hasAudioInput && !isBeatPrompt) {
+                  void goToStep2AndAnalyze();
+                } else {
+                  setStep(s.num);
+                }
+              }}
               className={`flex items-center gap-3 rounded-2xl border p-3.5 text-left transition ${isCurrent
                 ? 'border-amber-400/70 bg-gradient-to-br from-amber-500/20 to-orange-500/10 text-white shadow-lg shadow-black/40'
                 : isDone
@@ -1256,7 +1352,7 @@ export default function CreateWizardPage() {
                     e.stopPropagation();
                     setIsDraggingOver(false);
                     const f = e.dataTransfer?.files?.[0];
-                    if (f) void handleFileUpload(f);
+                    if (f && !uploading && !denoising) void handleFileUpload(f);
                   }}
                   className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed p-10 text-center transition ${isDraggingOver
                     ? 'border-violet-400 bg-violet-600/15'
@@ -1450,7 +1546,7 @@ export default function CreateWizardPage() {
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <input
                   id="create-bpm-input"
                   name="bpm"
@@ -1645,7 +1741,7 @@ export default function CreateWizardPage() {
                     Chọn mức độ xử lý cao độ và nghe so sánh A/B trực tiếp.
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => (transport.isPlaying ? engine.pause() : engine.play())}
@@ -1690,10 +1786,14 @@ export default function CreateWizardPage() {
             </div>
           )}
 
-          <div className="flex justify-between">
+          <div className="flex flex-wrap justify-between gap-3">
             <button
               type="button"
-              onClick={() => setStep(1)}
+              onClick={() => {
+                engine.stopMetronome();
+                setMetronomeOn(false);
+                setStep(1);
+              }}
               className="flex items-center gap-2 rounded-full border border-white/15 px-5 py-2 text-sm text-slate-300 hover:bg-white/10"
             >
               <ArrowLeft className="h-4 w-4" />
@@ -2129,7 +2229,7 @@ export default function CreateWizardPage() {
           {(isGenerating || agentLogs.length > 0) && (
             <div className="space-y-3 rounded-2xl border border-violet-500/35 bg-[#151829] p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {isGenerating ? (
                     <Loader2 className="h-4 w-4 animate-spin text-violet-400" />
                   ) : (
@@ -2178,7 +2278,7 @@ export default function CreateWizardPage() {
             </div>
           )}
 
-          <div className="flex justify-between">
+          <div className="flex flex-wrap justify-between gap-3">
             <button
               type="button"
               disabled={isGenerating}

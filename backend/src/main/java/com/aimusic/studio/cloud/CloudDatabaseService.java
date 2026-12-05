@@ -453,8 +453,9 @@ public class CloudDatabaseService {
         Optional<PublishedReleaseRecord> existingBySlug = findReleaseBySlug(rec.shareSlug());
         if (existingBySlug.isPresent()) {
             PublishedReleaseRecord prev = existingBySlug.get();
-            if (!prev.projectId().equals(rec.projectId())
-                    || (prev.ownerId() != null && !prev.ownerId().equals(rec.ownerId()))) {
+            boolean sameProject = prev.projectId().equals(rec.projectId());
+            boolean ownerAllowed = prev.ownerId() == null || "guest".equals(prev.ownerId()) || prev.ownerId().equals(rec.ownerId());
+            if (!sameProject || !ownerAllowed) {
                 throw new org.springframework.web.server.ResponseStatusException(
                         org.springframework.http.HttpStatus.CONFLICT,
                         "Share slug '" + rec.shareSlug() + "' is already in use by another project."

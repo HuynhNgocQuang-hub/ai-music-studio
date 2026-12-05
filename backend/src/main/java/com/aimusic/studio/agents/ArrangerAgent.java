@@ -230,6 +230,9 @@ public class ArrangerAgent {
             built.setDelaySend(existingMeta != null ? existingMeta.getDelaySend() : 0.0);
             built.setInstrument(instName);
             built.setNotes(notes);
+            if (existingMeta != null && existingMeta.getAutomation() != null) {
+                built.setAutomation(copyAutomation(existingMeta.getAutomation()));
+            }
             if (isChillGenre(genre) && existingIsUnmodifiedDefault) {
                 applyChillMixDefaults(trackName, built);
             }
@@ -307,13 +310,42 @@ public class ArrangerAgent {
         t.setReverbSend(src.getReverbSend());
         t.setDelaySend(src.getDelaySend());
         t.setInstrument(src.getInstrument());
-        if (src.getClips() != null) t.setClips(new ArrayList<>(src.getClips()));
+        if (src.getClips() != null) {
+            List<AudioClip> clipsCopy = new ArrayList<>(src.getClips().size());
+            for (AudioClip c : src.getClips()) {
+                if (c == null) continue;
+                AudioClip cc = new AudioClip(c.getId(), c.getSource(), c.getStartBar(), c.getTrimStartSec());
+                cc.setTrimEndSec(c.getTrimEndSec());
+                cc.setFadeInMs(c.getFadeInMs());
+                cc.setFadeOutMs(c.getFadeOutMs());
+                cc.setOffsetMs(c.getOffsetMs());
+                clipsCopy.add(cc);
+            }
+            t.setClips(clipsCopy);
+        }
         if (src.getNotes() != null) {
             List<MidiNote> notesCopy = new ArrayList<>(src.getNotes().size());
             for (MidiNote n : src.getNotes()) notesCopy.add(n.copy());
             t.setNotes(notesCopy);
         }
+        if (src.getAutomation() != null) {
+            t.setAutomation(copyAutomation(src.getAutomation()));
+        }
         return t;
+    }
+
+    private Map<String, List<Map<String, Double>>> copyAutomation(Map<String, List<Map<String, Double>>> src) {
+        Map<String, List<Map<String, Double>>> copy = new LinkedHashMap<>();
+        for (Map.Entry<String, List<Map<String, Double>>> entry : src.entrySet()) {
+            List<Map<String, Double>> pts = new ArrayList<>();
+            if (entry.getValue() != null) {
+                for (Map<String, Double> pt : entry.getValue()) {
+                    if (pt != null) pts.add(new LinkedHashMap<>(pt));
+                }
+            }
+            copy.put(entry.getKey(), pts);
+        }
+        return copy;
     }
 
     private Map<String, String> selectInstruments(String genre) {

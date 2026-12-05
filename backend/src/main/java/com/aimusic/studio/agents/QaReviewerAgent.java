@@ -169,10 +169,10 @@ public class QaReviewerAgent {
                 score -= 0.25;
             } else {
                 double maxVerse = sections.stream()
-                        .filter(s -> s.getName().toLowerCase(Locale.ROOT).contains("verse"))
+                        .filter(s -> s.getName() != null && s.getName().toLowerCase(Locale.ROOT).contains("verse"))
                         .mapToDouble(SongSection::getEnergy).max().orElse(-1.0);
                 double maxChorus = sections.stream()
-                        .filter(s -> s.getName().toLowerCase(Locale.ROOT).contains("chorus"))
+                        .filter(s -> s.getName() != null && s.getName().toLowerCase(Locale.ROOT).contains("chorus"))
                         .mapToDouble(SongSection::getEnergy).max().orElse(-1.0);
                 if (maxVerse >= 0.0 && maxChorus >= 0.0 && maxChorus < maxVerse) {
                     issues.add("Chorus energy must be greater than or equal to Verse energy.");
