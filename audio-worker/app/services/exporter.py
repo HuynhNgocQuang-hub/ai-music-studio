@@ -51,7 +51,7 @@ def apply_master_limiter(
     safe_ceiling_db = min(float(ceiling_db), -1.0)
     ceiling_linear = float(10.0 ** (safe_ceiling_db / 20.0))
 
-    x = audio.astype(np.float32, copy=True)
+    x = np.nan_to_num(audio, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=True)
 
     rms = float(np.sqrt(np.mean(x**2)))
     if rms > 1e-5:
@@ -82,7 +82,8 @@ def apply_master_limiter(
 def export_wav(audio: np.ndarray, sample_rate: int = 44100) -> bytes:
     """Encode stereo or mono float32 audio into 16-bit PCM WAV bytes."""
     buf = io.BytesIO()
-    sf.write(buf, np.clip(audio, -1.0, 1.0), sample_rate, format="WAV", subtype="PCM_16")
+    clean = np.nan_to_num(audio, nan=0.0, posinf=0.0, neginf=0.0)
+    sf.write(buf, np.clip(clean, -1.0, 1.0), sample_rate, format="WAV", subtype="PCM_16")
     return buf.getvalue()
 
 
@@ -96,15 +97,21 @@ def export_mp3(
     if AudioSegment is None or shutil.which("ffmpeg") is None:
         raise RuntimeError("MP3 export requires pydub and ffmpeg to be installed.")
     norm_bitrate = "192k" if str(bitrate).strip().startswith("192") else "320k"
-    wav_bytes = export_wav(audio, sample_rate=sample_rate)
-    seg = AudioSegment.from_file(io.BytesIO(wav_bytes), format="wav")
-    out = io.BytesIO()
-    tags = {k: str(v).strip() for k, v in (metadata or {}).items() if v and str(v).strip()}
-    if tags:
-        seg.export(out, format="mp3", bitrate=norm_bitrate, tags=tags)
-    else:
-        seg.export(out, format="mp3", bitrate=norm_bitrate)
-    return out.getvalue()
+    clean = np.nan_to_num(audio, nan=0.0, posinf=0.0, neginf=0.0)
+    wav_bytes = export_wav(clean, sample_rate=sample_rate)
+    try:
+        seg = AudioSegment.from_file(io.BytesIO(wav_bytes), format="wav")
+        if sample_rate > 48000:
+            seg = seg.set_frame_rate(48000)
+        out = io.BytesIO()
+        tags = {k: str(v).strip() for k, v in (metadata or {}).items() if v and str(v).strip()}
+        if tags:
+            seg.export(out, format="mp3", bitrate=norm_bitrate, tags=tags)
+        else:
+            seg.export(out, format="mp3", bitrate=norm_bitrate)
+        return out.getvalue()
+    except Exception as exc:
+        raise RuntimeError(f"MP3 encoding failed: {exc}") from exc
 
 
 def export_flac(
@@ -113,7 +120,8 @@ def export_flac(
     metadata: dict[str, str] | None = None,
 ) -> bytes:
     """Encode float32 audio into lossless 16-bit FLAC bytes (with optional Vorbis/ID3 tags via ffmpeg)."""
-    clipped = np.clip(audio, -1.0, 1.0)
+    clean = np.nan_to_num(audio, nan=0.0, posinf=0.0, neginf=0.0)
+    clipped = np.clip(clean, -1.0, 1.0)
     tags = {k: str(v).strip() for k, v in (metadata or {}).items() if v and str(v).strip()}
     if tags and AudioSegment is not None and shutil.which("ffmpeg") is not None:
         try:
@@ -188,15 +196,19 @@ def _format_mido_key(key: str, scale: str) -> str:
 def export_midi(project: ProjectState) -> bytes:
     """Export multi-track Type 1 MIDI with Tempo, Time Signature, and Key Signature Meta Events."""
     mid = mido.MidiFile(ticks_per_beat=480)
-    bpm = float(project.analysis.bpm or 120.0)
-    tempo_us = mido.bpm2tempo(bpm)
+    bpm = max(20.0, min(300.0, float(project.analysis.bpm or 120.0)))
 
     num, den = 4, 4
     try:
         parts = project.analysis.time_signature.split("/")
-        num, den = int(parts[0]), int(parts[1])
+        num, den = max(1, int(parts[0])), int(parts[1])
+        if den not in (1, 2, 4, 8, 16, 32):
+            den = 4
     except Exception:
-        pass
+        num, den = 4, 4
+
+    beat_scale = 4.0 / den
+    tempo_us = max(1, int(round(mido.bpm2tempo(bpm) * beat_scale)))
 
     meta_track = mido.MidiTrack()
     meta_track.append(mido.MetaMessage("track_name", name="Tempo & Meta", time=0))
@@ -224,8 +236,8 @@ def export_midi(project: ProjectState) -> bytes:
         ch = channel_map.get(track_name, 0)
         events: list[tuple[int, int, mido.Message]] = []
         for n in notes:
-            start_tick = max(0, int(round(n.start_beat * mid.ticks_per_beat)))
-            dur_tick = max(1, int(round(n.duration * mid.ticks_per_beat)))
+            start_tick = max(0, int(round(n.start_beat * mid.ticks_per_beat * beat_scale)))
+            dur_tick = max(1, int(round(n.duration * mid.ticks_per_beat * beat_scale)))
             vel = int(np.clip(n.velocity, 1, 127))
             pitch = int(np.clip(n.pitch, 0, 127))
             events.append((start_tick, 1, mido.Message("note_on", channel=ch, note=pitch, velocity=vel, time=0)))

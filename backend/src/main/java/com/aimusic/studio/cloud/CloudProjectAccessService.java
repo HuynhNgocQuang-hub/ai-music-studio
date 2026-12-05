@@ -83,14 +83,17 @@ public class CloudProjectAccessService {
             } else if (payload.getOwnerId() == null || payload.getOwnerId().isBlank()) {
                 payload.setOwnerId("guest");
             }
-            if (payload.getVisibility() == null || payload.getVisibility().isBlank()) {
-                payload.setVisibility(prev.getVisibility());
-                payload.setShareSlug(prev.getShareSlug());
-                payload.setPublishedAt(prev.getPublishedAt());
-            }
+            // Always preserve publish metadata; only PublishShareController may mutate visibility/slug/publishedAt.
+            payload.setVisibility(prev.getVisibility());
+            payload.setShareSlug(prev.getShareSlug());
+            payload.setPublishedAt(prev.getPublishedAt());
         } else {
-            // Never accept spoofed cross-user owner_id when creating/forking a brand new project.
+            // Never accept spoofed cross-user owner_id or publish slug/timestamp when creating/forking a brand new project.
             payload.setOwnerId(callerOwner);
+            String reqVis = payload.getVisibility();
+            payload.setVisibility("public".equalsIgnoreCase(reqVis) ? "public" : "private");
+            payload.setShareSlug(null);
+            payload.setPublishedAt(null);
         }
     }
 

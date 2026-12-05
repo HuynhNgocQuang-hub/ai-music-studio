@@ -113,6 +113,8 @@ public class JobsController {
 
     @GetMapping(value = "/{jobId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter streamJobEvents(@PathVariable("jobId") String jobId, HttpServletResponse response) {
+        resolveJobProjectId(jobId).flatMap(projectAccess::findOrRehydrate)
+                .ifPresent(p -> projectAccess.requireReadAccess(p, "You do not have permission to view this job."));
         response.setHeader("Cache-Control", "no-cache");
         response.setHeader("X-Accel-Buffering", "no");
         return orchestrator.subscribeEvents(jobId)
@@ -121,11 +123,20 @@ public class JobsController {
 
     @PostMapping("/{jobId}/cancel")
     public Map<String, String> cancelJob(@PathVariable("jobId") String jobId) {
+        resolveJobProjectId(jobId).flatMap(projectAccess::findOrRehydrate)
+                .ifPresent(p -> projectAccess.requireWriteAccess(p, "You do not have permission to cancel this job."));
         boolean found = orchestrator.cancelJob(jobId);
         if (!found) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Job '" + jobId + "' not found");
         }
         return Map.of("job_id", jobId, "status", "cancelled");
+    }
+
+    private Optional<String> resolveJobProjectId(String jobId) {
+        return orchestrator.getJob(jobId)
+                .map(AgentOrchestrator.JobRuntime::getProjectId)
+                .or(() -> store.getJob(jobId).map(m -> m.get("project_id") instanceof String s ? s : null))
+                .filter(pid -> pid != null && !pid.isBlank());
     }
 
     private ProjectState loadProjectState(String projectId, ProjectState inlineState) {

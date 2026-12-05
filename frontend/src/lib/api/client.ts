@@ -128,11 +128,15 @@ export async function testLlmConnection(): Promise<LlmTestResponse> {
   });
 }
 
-export async function clearBackendCache(): Promise<{ status: string; cleared_assets?: number }> {
-  return requestJson<{ status: string; cleared_assets?: number }>('/api/settings/cache/clear', {
+export async function clearBackendCache(): Promise<{ status: string; cleared_keys?: number; cleared_assets?: number }> {
+  const res = await requestJson<{ status: string; cleared_keys?: number; cleared_assets?: number }>('/api/settings/cache/clear', {
     method: 'POST',
     body: JSON.stringify({}),
   });
+  return {
+    ...res,
+    cleared_assets: res.cleared_assets ?? res.cleared_keys ?? 0,
+  };
 }
 
 // ============================================================

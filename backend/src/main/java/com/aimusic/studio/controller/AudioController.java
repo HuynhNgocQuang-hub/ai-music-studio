@@ -167,7 +167,10 @@ public class AudioController {
         TrackState vocalTrack = project.getTracks().get("vocal");
         if (vocalTrack != null) {
             vocalTrack.setMute(false);
-            if (vocalTrack.getClips() == null || vocalTrack.getClips().isEmpty()) {
+            if (vocalTrack.getClips() == null) {
+                vocalTrack.setClips(new java.util.ArrayList<>());
+            }
+            if (vocalTrack.getClips().isEmpty()) {
                 vocalTrack.getClips().add(new AudioClip("clip_vocal_1", "raw_input_ref", 1.0, 0.0));
             }
         }
@@ -198,8 +201,14 @@ public class AudioController {
         if (projectId == null || projectId.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
         }
+        if (projectId == null || !projectId.matches("^[A-Za-z0-9_-]{1,80}$")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid projectId format.");
+        }
         String normTrackId = (trackId == null || trackId.isBlank())
                 ? "texture" : trackId.trim().toLowerCase(Locale.ROOT);
+        if (!normTrackId.matches("^[A-Za-z0-9_-]{1,80}$")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid trackId format.");
+        }
 
         String filename = (file.getOriginalFilename() != null && !file.getOriginalFilename().isBlank())
                 ? file.getOriginalFilename() : "clip.wav";
@@ -585,7 +594,7 @@ public class AudioController {
         projectAccess.requireReadAccess(project, "You do not have permission to preview this private cloud project.");
 
         Map<String, TrackState> tracks = project.getTracks();
-        if (tracks != null && !tracks.isEmpty() && tracks.values().stream().allMatch(TrackState::isMute)) {
+        if (tracks != null && !tracks.isEmpty() && tracks.values().stream().allMatch(t -> t == null || t.isMute())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "All tracks are muted; unmute at least one track before previewing.");
         }
@@ -604,7 +613,7 @@ public class AudioController {
         }
 
         JavaAudioFallbackService.RenderedMix mix = audioFallback.renderProjectMix(
-                project, store, normMode, true, properties.getSampleRate());
+                project, store, normMode, true, properties.getSampleRate(), false);
         byte[] wav = audioFallback.encodeWavStereo(mix.stereo(), mix.sampleRate());
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_TYPE, "audio/wav")

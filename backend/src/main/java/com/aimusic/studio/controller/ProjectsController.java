@@ -233,11 +233,18 @@ public class ProjectsController {
             }
         }
 
+        if (collabRoomService != null) {
+            collabRoomService.closeRoom(projectId);
+        }
         boolean deleted = store.deleteProject(projectId);
         Set<String> audioRefsToDelete = new LinkedHashSet<>();
         existing.ifPresent(p -> audioRefsToDelete.addAll(store.collectAudioRefs(p)));
         for (String ref : audioRefsToDelete) {
-            store.deleteAudioBytes(ref);
+            if (ref != null && (ref.contains("/" + projectId + ".")
+                    || ref.contains("/" + projectId + "_")
+                    || ref.contains("/" + projectId + "/"))) {
+                store.deleteAudioBytes(ref);
+            }
         }
 
         if (cloudDb != null) {

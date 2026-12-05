@@ -254,10 +254,12 @@ export default function LibraryPage() {
               name="aimusicFile"
               type="file"
               accept=".aimusic,.zip"
+              disabled={importing}
               className="sr-only"
               onChange={(e) => {
                 const f = e.target.files?.[0];
-                if (f) void handleImportAimusic(f);
+                e.target.value = '';
+                if (f && !importing) void handleImportAimusic(f);
               }}
             />
           </label>

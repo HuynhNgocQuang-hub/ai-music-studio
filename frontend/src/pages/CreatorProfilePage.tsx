@@ -95,7 +95,7 @@ export default function CreatorProfilePage() {
         )
       );
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : 'Không thể cập nhật trạng thái theo dõi.');
+      setProfileNotice(err instanceof ApiError ? err.detail : 'Không thể cập nhật trạng thái theo dõi.');
     } finally {
       setFollowBusy(false);
     }
@@ -106,7 +106,6 @@ export default function CreatorProfilePage() {
     if (!profile || savingProfile) return;
     setSavingProfile(true);
     setProfileNotice(null);
-    setError(null);
     try {
       const updated = await updateMyCreatorProfile({
         display_name: editName.trim(),
@@ -124,7 +123,7 @@ export default function CreatorProfilePage() {
       setProfileNotice('Đã lưu hồ sơ Producer.');
       void refreshAuth();
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : 'Không thể lưu hồ sơ Producer.');
+      setProfileNotice(err instanceof ApiError ? err.detail : 'Không thể lưu hồ sơ Producer.');
     } finally {
       setSavingProfile(false);
     }
@@ -198,7 +197,7 @@ export default function CreatorProfilePage() {
                         </h2>
                         <p className="text-[11px] uppercase tracking-wider text-slate-400">{c.role}</p>
                       </Link>
-                      {!isSelf && (
+                      {!isSelf && c.user_id !== 'guest' && (
                         <button
                           type="button"
                           disabled={followBusy}
@@ -292,7 +291,7 @@ export default function CreatorProfilePage() {
             </div>
           </div>
 
-          {!isSelf && (
+          {!isSelf && profile.user_id !== 'guest' && (
             <button
               type="button"
               disabled={followBusy}

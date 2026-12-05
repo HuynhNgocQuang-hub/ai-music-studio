@@ -47,17 +47,22 @@ export function PlaybackProvider({ children }: { children: React.ReactNode }) {
   queueRef.current = queue;
   activeSlugRef.current = activeRelease?.share_slug ?? null;
 
+  const volumeRef = useRef(volume);
+  const mutedRef = useRef(muted);
+  volumeRef.current = volume;
+  mutedRef.current = muted;
+
   const ensureAudio = useCallback((): HTMLAudioElement | null => {
     if (typeof window === 'undefined') return null;
     if (!audioRef.current) {
       const audio = new Audio();
       audio.preload = 'metadata';
-      audio.volume = volume;
-      audio.muted = muted;
+      audio.volume = volumeRef.current;
+      audio.muted = mutedRef.current;
       audioRef.current = audio;
     }
     return audioRef.current;
-  }, [muted, volume]);
+  }, []);
 
   const loadAndPlay = useCallback(
     (release: PublishedRelease, seekSec?: number) => {
@@ -164,6 +169,7 @@ export function PlaybackProvider({ children }: { children: React.ReactNode }) {
     };
 
     audio.addEventListener('loadedmetadata', onLoadedMetadata);
+    audio.addEventListener('durationchange', onLoadedMetadata);
     audio.addEventListener('timeupdate', onTimeUpdate);
     audio.addEventListener('play', onPlay);
     audio.addEventListener('pause', onPause);
@@ -172,6 +178,7 @@ export function PlaybackProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       audio.removeEventListener('loadedmetadata', onLoadedMetadata);
+      audio.removeEventListener('durationchange', onLoadedMetadata);
       audio.removeEventListener('timeupdate', onTimeUpdate);
       audio.removeEventListener('play', onPlay);
       audio.removeEventListener('pause', onPause);
@@ -198,7 +205,9 @@ export function PlaybackProvider({ children }: { children: React.ReactNode }) {
     return () => {
       if (audioRef.current) {
         audioRef.current.pause();
-        audioRef.current.src = '';
+        audioRef.current.removeAttribute('src');
+        audioRef.current.load();
+        audioRef.current = null;
       }
     };
   }, []);
@@ -265,7 +274,14 @@ export function PlaybackProvider({ children }: { children: React.ReactNode }) {
   const seekTo = useCallback((sec: number) => {
     const audio = audioRef.current;
     if (!audio) return;
-    const clamped = Math.max(0, sec);
+    const rawClamped = Math.max(0, sec);
+    const hasMeta = audio.readyState >= 1 && Number.isFinite(audio.duration) && audio.duration > 0;
+    if (!hasMeta) {
+      pendingSeekRef.current = rawClamped;
+      setCurrentTimeSec(rawClamped);
+      return;
+    }
+    const clamped = Math.min(audio.duration, rawClamped);
     audio.currentTime = clamped;
     setCurrentTimeSec(clamped);
   }, []);
@@ -299,6 +315,8 @@ export function PlaybackProvider({ children }: { children: React.ReactNode }) {
     }
     setActiveRelease(null);
     activeSlugRef.current = null;
+    pendingSeekRef.current = null;
+    setLoadingAudio(false);
     setIsPlaying(false);
     setCurrentTimeSec(0);
     setDurationSec(0);

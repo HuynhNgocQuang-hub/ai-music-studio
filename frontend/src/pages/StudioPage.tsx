@@ -803,17 +803,26 @@ export default function StudioPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleUndo, handleRedo, engine, handleManualSave, shortcutsOpen]);
 
-  // Keep loop end bar clamped to project total_bars (and restore full-song span on Undo)
+  // Keep loop start/end bars clamped to project total_bars and sync to audio engine
   const prevMaxEndRef = useRef(Math.max(2, (project.song_structure.total_bars || 8) + 1));
   useEffect(() => {
-    const maxEnd = Math.max(2, (project.song_structure.total_bars || 8) + 1);
+    const totalBars = Math.max(1, project.song_structure.total_bars || 8);
+    const maxEnd = Math.max(2, totalBars + 1);
     const prevMaxEnd = prevMaxEndRef.current;
     prevMaxEndRef.current = maxEnd;
-    setLoopEndBar((curr) => {
-      if (curr > maxEnd || curr <= loopStartBar || curr === prevMaxEnd) return maxEnd;
-      return curr;
-    });
-  }, [project.song_structure.total_bars, loopStartBar]);
+    const nextStart = Math.max(1, Math.min(loopStartBar, totalBars));
+    if (nextStart !== loopStartBar) {
+      setLoopStartBar(nextStart);
+    }
+    const nextEnd =
+      loopEndBar > maxEnd || loopEndBar <= nextStart || loopEndBar === prevMaxEnd
+        ? maxEnd
+        : loopEndBar;
+    if (nextEnd !== loopEndBar) {
+      setLoopEndBar(nextEnd);
+    }
+    engine.setLoopRegionBars(nextStart, nextEnd);
+  }, [project.song_structure.total_bars, loopStartBar, loopEndBar, engine]);
 
   // Compute Bar:Beat readout
   const beatsPerBar = getBeatsPerBar(project.analysis.time_signature);
@@ -2935,7 +2944,7 @@ export default function StudioPage() {
               <span>Export</span>
             </button>
             {exportMenuOpen && (
-              <div className="absolute left-0 z-50 mt-1.5 w-52 max-w-[calc(100vw-1.5rem)] rounded-lg border border-white/15 bg-[#1b1e25] p-1.5 shadow-2xl sm:left-auto sm:right-0">
+              <div className="absolute right-0 z-50 mt-1.5 w-52 max-w-[calc(100vw-1.5rem)] rounded-lg border border-white/15 bg-[#1b1e25] p-1.5 shadow-2xl">
                 <button
                   type="button"
                   onClick={() => {
@@ -4174,7 +4183,7 @@ export default function StudioPage() {
               wsConnected={collab.wsConnected}
               roomCode={collab.roomCode}
               isRoomOwner={isRoomOwner}
-              canCreateInvite={!collabCodeFromUrl}
+              canCreateInvite={!isForeignNonInvited && !collabCodeFromUrl}
               canMutateExisting={!isForeignNonInvited}
               peers={collab.peers}
               trackLocks={collab.trackLocks}

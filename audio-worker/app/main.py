@@ -6,8 +6,11 @@ import base64
 import importlib.util
 import json
 import os
+import re
 import shutil
 from typing import Any, Optional
+
+import soundfile as sf
 
 from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
 
@@ -71,7 +74,7 @@ def _decode_assets_b64(assets_b64: dict[str, str]) -> dict[str, bytes]:
         if not b64:
             continue
         try:
-            decoded[ref] = base64.b64decode(b64)
+            decoded[ref] = base64.b64decode(b64, validate=True)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Invalid base64 audio asset for '{ref}': {exc}") from exc
     return decoded
@@ -124,7 +127,7 @@ async def internal_denoise(
         wav_bytes,
         enable_denoise=enable_denoise,
         auto_trim=auto_trim,
-        min_keep_sec=min_keep_sec,
+        min_keep_sec=max(0.1, min(60.0, float(min_keep_sec))),
     )
     warnings.extend(meta.get("warnings") or [])
 
@@ -269,7 +272,8 @@ def internal_export(req: ExportRequest) -> Response:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    pid = req.project.project_id or "project"
+    raw_pid = req.project.project_id or "project"
+    pid = re.sub(r"[^A-Za-z0-9._-]", "_", raw_pid).strip("_") or "project"
     peak = round(peak_dbfs(mix), 2)
 
     if req.format == "wav":
@@ -348,11 +352,12 @@ async def internal_overdub_fit_check(
 ) -> OverdubFitCheckResponse:
     """Inspect vocal overdub timing, scale pitch issues, gain levels, and one-click fixes."""
     raw_bytes = await _read_upload_bounded(file)
+    safe_bpm = max(20.0, min(300.0, float(bpm)))
     try:
         result = inspect_overdub_fit(
             raw_bytes,
             filename=file.filename or "overdub.wav",
-            bpm=bpm,
+            bpm=safe_bpm,
             key=key,
             scale=scale,
         )
@@ -370,7 +375,7 @@ async def internal_separate_stems(file: UploadFile = File(...)) -> dict[str, Any
         vocal_wav, beat_wav, meta = separate_vocal_and_beat(wav_bytes)
     except AudioValidationError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    except Exception as exc:
+    except (ValueError, sf.SoundFileError) as exc:
         raise HTTPException(status_code=400, detail=f"Stem separation failed: {exc}") from exc
 
     return {

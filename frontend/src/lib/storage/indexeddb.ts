@@ -67,9 +67,23 @@ function openDatabase(): Promise<IDBDatabase> {
       }
     };
 
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
+    request.onblocked = () => reject(new Error('IndexedDB upgrade blocked by another open tab'));
     request.onerror = () => reject(request.error ?? new Error('Failed to open IndexedDB'));
   });
+}
+
+async function withDatabase<T>(fn: (db: IDBDatabase) => Promise<T>): Promise<T> {
+  const db = await openDatabase();
+  try {
+    return await fn(db);
+  } finally {
+    db.close();
+  }
 }
 
 function estimateStateBytes(state: ProjectState): number {
@@ -138,7 +152,6 @@ export async function saveDraft(
 ): Promise<StoredDraft | null> {
   if (!isBrowser()) return null;
 
-  const db = await openDatabase();
   const now = new Date().toISOString();
   const normalizedState: ProjectState = {
     ...state,
@@ -153,16 +166,18 @@ export async function saveDraft(
     size_bytes: estimateStateBytes(normalizedState),
   };
 
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(DRAFTS_STORE, 'readwrite');
-    tx.objectStore(DRAFTS_STORE).put(entry);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  return withDatabase(async (db) => {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(DRAFTS_STORE, 'readwrite');
+      tx.objectStore(DRAFTS_STORE).put(entry);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB write error'));
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+    });
 
-  await enforceRollingCap(db);
-  db.close();
-  return entry;
+    await enforceRollingCap(db);
+    return entry;
+  });
 }
 
 /**
@@ -177,22 +192,20 @@ export async function markDraftSaved(projectId: string): Promise<void> {
 
 export async function getDraft(projectId: string): Promise<StoredDraft | null> {
   if (!isBrowser()) return null;
-  const db = await openDatabase();
-  const result = await new Promise<StoredDraft | null>((resolve, reject) => {
-    const tx = db.transaction(DRAFTS_STORE, 'readonly');
-    const req = tx.objectStore(DRAFTS_STORE).get(projectId);
-    req.onsuccess = () => resolve((req.result as StoredDraft | undefined) ?? null);
-    req.onerror = () => reject(req.error);
-  });
-  db.close();
-  return result;
+  return withDatabase((db) =>
+    new Promise<StoredDraft | null>((resolve, reject) => {
+      const tx = db.transaction(DRAFTS_STORE, 'readonly');
+      const req = tx.objectStore(DRAFTS_STORE).get(projectId);
+      req.onsuccess = () => resolve((req.result as StoredDraft | undefined) ?? null);
+      req.onerror = () => reject(req.error);
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+    })
+  );
 }
 
 export async function listDrafts(): Promise<StoredDraft[]> {
   if (!isBrowser()) return [];
-  const db = await openDatabase();
-  const drafts = await getAllDraftsWithDb(db);
-  db.close();
+  const drafts = await withDatabase((db) => getAllDraftsWithDb(db));
   return drafts.sort(
     (a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
   );
@@ -208,45 +221,43 @@ export async function getLatestRestorableDraft(): Promise<StoredDraft | null> {
 
 export async function deleteDraft(projectId: string): Promise<void> {
   if (!isBrowser()) return;
-  const db = await openDatabase();
-  await deleteDraftInternal(db, projectId);
-  db.close();
+  await withDatabase((db) => deleteDraftInternal(db, projectId));
 }
 
 export async function clearAllDrafts(): Promise<void> {
   if (!isBrowser()) return;
-  const db = await openDatabase();
-  await new Promise<void>((resolve, reject) => {
-    const stores = db.objectStoreNames.contains(CHAT_STORE)
-      ? [DRAFTS_STORE, AUDIO_STORE, CHAT_STORE]
-      : [DRAFTS_STORE, AUDIO_STORE];
-    const tx = db.transaction(stores, 'readwrite');
-    tx.objectStore(DRAFTS_STORE).clear();
-    tx.objectStore(AUDIO_STORE).clear();
-    if (db.objectStoreNames.contains(CHAT_STORE)) {
-      tx.objectStore(CHAT_STORE).clear();
-    }
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-  db.close();
+  await withDatabase((db) =>
+    new Promise<void>((resolve, reject) => {
+      const stores = db.objectStoreNames.contains(CHAT_STORE)
+        ? [DRAFTS_STORE, AUDIO_STORE, CHAT_STORE]
+        : [DRAFTS_STORE, AUDIO_STORE];
+      const tx = db.transaction(stores, 'readwrite');
+      tx.objectStore(DRAFTS_STORE).clear();
+      tx.objectStore(AUDIO_STORE).clear();
+      if (db.objectStoreNames.contains(CHAT_STORE)) {
+        tx.objectStore(CHAT_STORE).clear();
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+    })
+  );
 }
 
 export async function getChatThread(threadId: string): Promise<StoredChatThread | null> {
   if (!isBrowser() || !threadId) return null;
-  const db = await openDatabase();
-  if (!db.objectStoreNames.contains(CHAT_STORE)) {
-    db.close();
-    return null;
-  }
-  const result = await new Promise<StoredChatThread | null>((resolve, reject) => {
-    const tx = db.transaction(CHAT_STORE, 'readonly');
-    const req = tx.objectStore(CHAT_STORE).get(threadId);
-    req.onsuccess = () => resolve((req.result as StoredChatThread | undefined) ?? null);
-    req.onerror = () => reject(req.error);
+  return withDatabase((db) => {
+    if (!db.objectStoreNames.contains(CHAT_STORE)) {
+      return Promise.resolve(null);
+    }
+    return new Promise<StoredChatThread | null>((resolve, reject) => {
+      const tx = db.transaction(CHAT_STORE, 'readonly');
+      const req = tx.objectStore(CHAT_STORE).get(threadId);
+      req.onsuccess = () => resolve((req.result as StoredChatThread | undefined) ?? null);
+      req.onerror = () => reject(req.error);
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+    });
   });
-  db.close();
-  return result;
 }
 
 export async function saveChatThread(
@@ -255,41 +266,41 @@ export async function saveChatThread(
   messages: CoachMessage[]
 ): Promise<void> {
   if (!isBrowser() || !threadId) return;
-  const db = await openDatabase();
-  if (!db.objectStoreNames.contains(CHAT_STORE)) {
-    db.close();
-    return;
-  }
-  const trimmed = messages.slice(-40);
-  const record: StoredChatThread = {
-    thread_id: threadId,
-    mode,
-    messages: trimmed,
-    updated_at: new Date().toISOString(),
-  };
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(CHAT_STORE, 'readwrite');
-    tx.objectStore(CHAT_STORE).put(record);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+  await withDatabase((db) => {
+    if (!db.objectStoreNames.contains(CHAT_STORE)) {
+      return Promise.resolve();
+    }
+    const trimmed = messages.slice(-40);
+    const record: StoredChatThread = {
+      thread_id: threadId,
+      mode,
+      messages: trimmed,
+      updated_at: new Date().toISOString(),
+    };
+    return new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(CHAT_STORE, 'readwrite');
+      tx.objectStore(CHAT_STORE).put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+    });
   });
-  db.close();
 }
 
 export async function deleteChatThread(threadId: string): Promise<void> {
   if (!isBrowser() || !threadId) return;
-  const db = await openDatabase();
-  if (!db.objectStoreNames.contains(CHAT_STORE)) {
-    db.close();
-    return;
-  }
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(CHAT_STORE, 'readwrite');
-    tx.objectStore(CHAT_STORE).delete(threadId);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+  await withDatabase((db) => {
+    if (!db.objectStoreNames.contains(CHAT_STORE)) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(CHAT_STORE, 'readwrite');
+      tx.objectStore(CHAT_STORE).delete(threadId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+    });
   });
-  db.close();
 }
 
 export async function saveAudioBlob(
@@ -298,7 +309,6 @@ export async function saveAudioBlob(
   blob: Blob
 ): Promise<void> {
   if (!isBrowser()) return;
-  const db = await openDatabase();
   const record: StoredAudioBlob = {
     key: `${projectId}:${slot}`,
     project_id: projectId,
@@ -308,13 +318,15 @@ export async function saveAudioBlob(
     updated_at: new Date().toISOString(),
   };
 
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(AUDIO_STORE, 'readwrite');
-    tx.objectStore(AUDIO_STORE).put(record);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-  db.close();
+  await withDatabase((db) =>
+    new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(AUDIO_STORE, 'readwrite');
+      tx.objectStore(AUDIO_STORE).put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+    })
+  );
 }
 
 export async function getAudioBlob(
@@ -322,14 +334,15 @@ export async function getAudioBlob(
   slot: StoredAudioBlob['slot']
 ): Promise<Blob | null> {
   if (!isBrowser()) return null;
-  const db = await openDatabase();
-  const result = await new Promise<StoredAudioBlob | null>((resolve, reject) => {
-    const tx = db.transaction(AUDIO_STORE, 'readonly');
-    const req = tx.objectStore(AUDIO_STORE).get(`${projectId}:${slot}`);
-    req.onsuccess = () => resolve((req.result as StoredAudioBlob | undefined) ?? null);
-    req.onerror = () => reject(req.error);
-  });
-  db.close();
+  const result = await withDatabase((db) =>
+    new Promise<StoredAudioBlob | null>((resolve, reject) => {
+      const tx = db.transaction(AUDIO_STORE, 'readonly');
+      const req = tx.objectStore(AUDIO_STORE).get(`${projectId}:${slot}`);
+      req.onsuccess = () => resolve((req.result as StoredAudioBlob | undefined) ?? null);
+      req.onerror = () => reject(req.error);
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+    })
+  );
   return result?.blob ?? null;
 }
 
@@ -338,50 +351,53 @@ export async function cloneProjectAudioBlobs(
   toProjectId: string
 ): Promise<void> {
   if (!isBrowser() || !fromProjectId || !toProjectId || fromProjectId === toProjectId) return;
-  const db = await openDatabase();
-  const records = await new Promise<StoredAudioBlob[]>((resolve, reject) => {
-    const tx = db.transaction(AUDIO_STORE, 'readonly');
-    const idx = tx.objectStore(AUDIO_STORE).index('project_id');
-    const req = idx.getAll(IDBKeyRange.only(fromProjectId));
-    req.onsuccess = () => resolve((req.result as StoredAudioBlob[]) ?? []);
-    req.onerror = () => reject(req.error);
-  });
-  if (records.length > 0) {
-    const now = new Date().toISOString();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(AUDIO_STORE, 'readwrite');
-      const store = tx.objectStore(AUDIO_STORE);
-      for (const rec of records) {
-        store.put({
-          ...rec,
-          key: `${toProjectId}:${rec.slot}`,
-          project_id: toProjectId,
-          updated_at: now,
-        });
-      }
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+  await withDatabase(async (db) => {
+    const records = await new Promise<StoredAudioBlob[]>((resolve, reject) => {
+      const tx = db.transaction(AUDIO_STORE, 'readonly');
+      const idx = tx.objectStore(AUDIO_STORE).index('project_id');
+      const req = idx.getAll(IDBKeyRange.only(fromProjectId));
+      req.onsuccess = () => resolve((req.result as StoredAudioBlob[]) ?? []);
+      req.onerror = () => reject(req.error);
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
     });
-  }
-  db.close();
+    if (records.length > 0) {
+      const now = new Date().toISOString();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(AUDIO_STORE, 'readwrite');
+        const store = tx.objectStore(AUDIO_STORE);
+        for (const rec of records) {
+          store.put({
+            ...rec,
+            key: `${toProjectId}:${rec.slot}`,
+            project_id: toProjectId,
+            updated_at: now,
+          });
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+      });
+    }
+  });
 }
 
 export async function getStorageUsageBytes(): Promise<{ draftsCount: number; totalBytes: number }> {
   if (!isBrowser()) return { draftsCount: 0, totalBytes: 0 };
-  const db = await openDatabase();
-  const drafts = await getAllDraftsWithDb(db);
-  const audioRecords = await new Promise<StoredAudioBlob[]>((resolve, reject) => {
-    const tx = db.transaction(AUDIO_STORE, 'readonly');
-    const req = tx.objectStore(AUDIO_STORE).getAll();
-    req.onsuccess = () => resolve((req.result as StoredAudioBlob[]) ?? []);
-    req.onerror = () => reject(req.error);
-  });
-  db.close();
+  return withDatabase(async (db) => {
+    const drafts = await getAllDraftsWithDb(db);
+    const audioRecords = await new Promise<StoredAudioBlob[]>((resolve, reject) => {
+      const tx = db.transaction(AUDIO_STORE, 'readonly');
+      const req = tx.objectStore(AUDIO_STORE).getAll();
+      req.onsuccess = () => resolve((req.result as StoredAudioBlob[]) ?? []);
+      req.onerror = () => reject(req.error);
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+    });
 
-  const draftBytes = drafts.reduce((sum, d) => sum + (d.size_bytes || 0), 0);
-  const audioBytes = audioRecords.reduce((sum, a) => sum + (a.blob?.size || 0), 0);
-  return {
-    draftsCount: drafts.length,
-    totalBytes: draftBytes + audioBytes,
-  };
+    const draftBytes = drafts.reduce((sum, d) => sum + (d.size_bytes || 0), 0);
+    const audioBytes = audioRecords.reduce((sum, a) => sum + (a.blob?.size || 0), 0);
+    return {
+      draftsCount: drafts.length,
+      totalBytes: draftBytes + audioBytes,
+    };
+  });
 }

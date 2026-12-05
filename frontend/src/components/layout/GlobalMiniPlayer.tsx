@@ -31,6 +31,7 @@ export default function GlobalMiniPlayer() {
     volume,
     muted,
     loadingAudio,
+    audioError,
     togglePlay,
     seekTo,
     playNext,
@@ -210,6 +211,11 @@ export default function GlobalMiniPlayer() {
             <X className="h-4 w-4" />
           </button>
         </div>
+        {audioError && (
+          <p className="w-full truncate text-[11px] text-rose-400" role="alert">
+            {audioError}
+          </p>
+        )}
       </div>
     </aside>
   );

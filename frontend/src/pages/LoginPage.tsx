@@ -26,7 +26,9 @@ export default function LoginPage() {
       ? redirectParam
       : '/';
 
-  const [tab, setTab] = useState<'login' | 'register'>('login');
+  const [tab, setTab] = useState<'login' | 'register'>(() =>
+    location.pathname === '/register' ? 'register' : 'login',
+  );
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');

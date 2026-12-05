@@ -429,16 +429,8 @@ public class GeminiProviderClient implements LlmProviderClient {
                 if (code == 404 && !RELIABLE_FALLBACK_MODEL.equalsIgnoreCase(candidate) && !lowerCand.contains("tts")) {
                     MODEL_404_REDIRECTS.put(lowerCand, RELIABLE_FALLBACK_MODEL);
                 }
-                if ((code == 503 || code == 429) && orderedModels.size() > 1) {
-                    if (MODEL_COOLDOWN_UNTIL.size() >= 64) {
-                        long nowTs = System.currentTimeMillis();
-                        MODEL_COOLDOWN_UNTIL.entrySet().removeIf(e -> e.getValue() <= nowTs);
-                        if (MODEL_COOLDOWN_UNTIL.size() >= 64) MODEL_COOLDOWN_UNTIL.clear();
-                    }
-                    MODEL_COOLDOWN_UNTIL.put(
-                            keyHash + ":" + lowerCand,
-                            System.currentTimeMillis() + TRANSIENT_COOLDOWN_MS
-                    );
+                if ((code == 503 || code == 429 || code == 500 || code == 502) && orderedModels.size() > 1) {
+                    markModelCooldown(keyHash, lowerCand);
                 }
                 if (retryable && i < orderedModels.size() - 1) {
                     log.warn("Gemini model '{}' returned HTTP {}; trying fallback model '{}'.",
@@ -449,6 +441,9 @@ public class GeminiProviderClient implements LlmProviderClient {
                         + LlmHttpUtils.extractHttpErrorDetail(objectMapper, resp.body()));
             } catch (HttpTimeoutException ex) {
                 lastErr = ex;
+                if (orderedModels.size() > 1) {
+                    markModelCooldown(keyHash, candidate.toLowerCase(Locale.ROOT));
+                }
                 if (i < orderedModels.size() - 1) {
                     log.warn("Gemini model '{}' timed out after {}s; trying fallback model '{}'.",
                             candidate, timeoutSec, orderedModels.get(i + 1));
@@ -463,6 +458,15 @@ public class GeminiProviderClient implements LlmProviderClient {
         }
         if (lastErr != null) throw lastErr;
         throw new IllegalStateException("Gemini request failed for model " + lastModel);
+    }
+
+    private static void markModelCooldown(String keyHash, String lowerModel) {
+        if (MODEL_COOLDOWN_UNTIL.size() >= 64) {
+            long nowTs = System.currentTimeMillis();
+            MODEL_COOLDOWN_UNTIL.entrySet().removeIf(e -> e.getValue() <= nowTs);
+            if (MODEL_COOLDOWN_UNTIL.size() >= 64) MODEL_COOLDOWN_UNTIL.clear();
+        }
+        MODEL_COOLDOWN_UNTIL.put(keyHash + ":" + lowerModel, System.currentTimeMillis() + TRANSIENT_COOLDOWN_MS);
     }
 
     private static List<String> prioritizeHealthyModels(List<String> models, String keyHash, long nowMs) {

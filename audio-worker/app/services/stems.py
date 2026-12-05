@@ -8,6 +8,7 @@ from typing import Any
 
 import librosa
 import numpy as np
+import soundfile as sf
 from scipy.signal import butter, sosfiltfilt
 
 from app.services.denoise import decode_wav_bytes
@@ -16,23 +17,16 @@ from app.services.exporter import apply_master_limiter, export_wav
 
 def _decode_preserve_stereo(wav_bytes: bytes) -> tuple[np.ndarray, int]:
     """Decode WAV bytes returning mono or stereo float32 array and sample rate."""
-    buf = io.BytesIO(wav_bytes)
-    with wave.open(buf, "rb") as wf:
-        sr = wf.getframerate()
-        ch = wf.getnchannels()
-        sw = wf.getsampwidth()
-        frames = wf.readframes(wf.getnframes())
-    if sw == 2:
-        raw = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
-    else:
+    try:
+        data, sr = sf.read(io.BytesIO(wav_bytes), dtype="float32", always_2d=True)
+        if data.shape[1] == 1:
+            return data[:, 0], sr
+        if data.shape[1] == 2:
+            return data, sr
+        return data.mean(axis=1), sr
+    except Exception:
         mono, mono_sr = decode_wav_bytes(wav_bytes)
         return mono, mono_sr
-    if ch == 2 and len(raw) >= 2:
-        return raw.reshape(-1, 2), sr
-    if ch > 2:
-        reshaped = raw.reshape(-1, ch)
-        return reshaped.mean(axis=1), sr
-    return raw, sr
 
 
 def separate_vocal_and_beat(wav_bytes: bytes) -> tuple[bytes, bytes, dict[str, Any]]:
@@ -80,13 +74,13 @@ def separate_vocal_and_beat(wav_bytes: bytes) -> tuple[bytes, bytes, dict[str, A
         vocal_mono = np.clip(vocal_band * 0.92, -1.0, 1.0).astype(np.float32)
         # Reconstruct instrumental/beat = percussive + residual low/air + stereo side
         residual = (mid - vocal_mono) * 0.85
-        beat_mono = np.clip(percussive * 0.45 + residual + np.abs(side) * 0.25, -1.0, 1.0).astype(np.float32)
+        beat_mono = np.clip(percussive * 0.45 + residual + side * 0.25, -1.0, 1.0).astype(np.float32)
 
     vocal_safe = apply_master_limiter(np.column_stack([vocal_mono, vocal_mono]), sample_rate=sr, ceiling_db=-1.0)
     beat_safe = apply_master_limiter(np.column_stack([beat_mono, beat_mono]), sample_rate=sr, ceiling_db=-1.0)
 
-    vocal_rms_db = round(float(20.0 * np.log10(max(1e-6, float(np.sqrt(np.mean(vocal_mono ** 2)))))), 2)
-    beat_rms_db = round(float(20.0 * np.log10(max(1e-6, float(np.sqrt(np.mean(beat_mono ** 2)))))), 2)
+    vocal_rms_db = round(float(20.0 * np.log10(max(1e-6, float(np.sqrt(np.mean(vocal_safe ** 2)))))), 2)
+    beat_rms_db = round(float(20.0 * np.log10(max(1e-6, float(np.sqrt(np.mean(beat_safe ** 2)))))), 2)
 
     return (
         export_wav(vocal_safe, sample_rate=sr),

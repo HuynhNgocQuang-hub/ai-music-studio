@@ -88,13 +88,15 @@ export class ApiError extends Error {
 
 async function throwResponseError(response: Response, allowPlainText: boolean): Promise<never> {
   let detail = `HTTP ${response.status} ${response.statusText}`;
-  try {
-    const body = (await response.json()) as { detail?: string; message?: string };
-    detail = body.detail || body.message || detail;
-  } catch {
-    if (allowPlainText) {
-      const text = await response.text().catch(() => '');
-      if (text) detail = text;
+  const rawText = await response.text().catch(() => '');
+  if (rawText) {
+    try {
+      const body = JSON.parse(rawText) as { detail?: string; message?: string };
+      detail = body.detail || body.message || detail;
+    } catch {
+      if (allowPlainText) {
+        detail = rawText.slice(0, 300);
+      }
     }
   }
   throw new ApiError(response.status, detail);
@@ -131,7 +133,7 @@ export async function requestBlob(path: string, init: RequestInit = {}): Promise
 
   const response = await fetch(url, { ...init, headers });
   if (!response.ok) {
-    await throwResponseError(response, false);
+    await throwResponseError(response, true);
   }
   return await response.blob();
 }

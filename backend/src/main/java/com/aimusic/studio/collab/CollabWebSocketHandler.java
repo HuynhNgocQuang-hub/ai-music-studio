@@ -98,7 +98,10 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
         }
 
         Optional<ProjectState> existing = projectAccess.findOrRehydrate(projectId);
-        String ownerId = existing.map(ProjectState::getOwnerId).orElse(principal.isGuest() ? "guest" : principal.userId());
+        Optional<CollabRoomService.RoomState> existingRoom = roomService.findRoom(projectId);
+        String ownerId = existing.map(ProjectState::getOwnerId)
+                .or(() -> existingRoom.map(r -> r.ownerId))
+                .orElse(principal.isGuest() ? "guest" : principal.userId());
         boolean isOwner = !principal.isGuest() && ownerId != null && ownerId.equals(principal.userId());
         boolean isGuestOwned = ownerId == null || ownerId.isBlank() || "guest".equals(ownerId);
         boolean hasInvite = roomService.isValidInvite(projectId, roomCode);
@@ -258,17 +261,16 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
                     incoming.setPublishedAt(null);
                 }
                 saved = store.saveProject(incoming);
+                projectAccess.mirrorToCloud(saved, null);
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("type", "state_sync");
+                out.put("project_id", ctx.projectId());
+                out.put("client_id", ctx.clientId());
+                out.put("display_name", ctx.displayName());
+                out.put("revision", rev);
+                out.put("state", saved);
+                roomService.broadcast(ctx.projectId(), out, session.getId());
             }
-            projectAccess.mirrorToCloud(saved, null);
-
-            Map<String, Object> out = new LinkedHashMap<>();
-            out.put("type", "state_sync");
-            out.put("project_id", ctx.projectId());
-            out.put("client_id", ctx.clientId());
-            out.put("display_name", ctx.displayName());
-            out.put("revision", rev);
-            out.put("state", saved);
-            roomService.broadcast(ctx.projectId(), out, session.getId());
         } catch (Exception ex) {
             roomService.sendDirect(session, Map.of("type", "error", "detail", "Invalid state_sync payload."));
         }

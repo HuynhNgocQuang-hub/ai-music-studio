@@ -23,5 +23,5 @@
 }
 
 :80 {
-	redir https://{host}:{env.HTTPS_PORT:8443}{uri} permanent
+	redir https://{host}:{$HTTPS_PORT:8443}{uri} temporary
 }

@@ -111,7 +111,7 @@ def _pitch_shift_frame_ola(
 
         ratio_clamped = float(np.clip(ratio, 0.707, 1.414))
         if abs(ratio_clamped - 1.0) < 0.003:
-            win_seg = orig_seg * window
+            win_seg = orig_seg * win_sq
         else:
             offsets = rel_offsets * ratio_clamped + center
             valid = (offsets >= 0) & (offsets < n_samples - 1)
@@ -135,6 +135,8 @@ def _pitch_shift_frame_ola(
                 if shaped_rms > 1e-6:
                     shaped *= min(1.8, orig_rms / shaped_rms)
                 win_seg = shaped * window
+            else:
+                win_seg = win_seg * window
 
         o_start = max(0, center - half)
         o_end = min(n_samples, center + half)
@@ -197,5 +199,5 @@ def apply_autotune(
         preserve_formant=preserve_formant,
     )
     mix = float(np.clip(effective.mix_percent / 100.0, 0.0, 1.0))
-    blended = (1.0 - mix) * samples + mix * wet
+    blended = np.nan_to_num((1.0 - mix) * samples + mix * wet, nan=0.0, posinf=0.0, neginf=0.0)
     return encode_wav_bytes(blended, sr), effective, sr

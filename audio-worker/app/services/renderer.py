@@ -213,7 +213,9 @@ def _try_fluidsynth_render(
     mt = mido.MidiTrack()
     mt.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm), time=0))
     ch = 9 if track_name == "drums" else 0
-    if ch != 9:
+    if ch == 9:
+        mt.append(mido.Message("program_change", channel=9, program=0, time=0))
+    else:
         inst_key = (track.instrument or "grand_piano").strip().lower()
         prog = INSTRUMENT_PROGRAMS.get(inst_key, 0)
         mt.append(mido.Message("program_change", channel=ch, program=prog, time=0))
@@ -393,10 +395,11 @@ def render_midi_tracks_to_audio(
     """Render all MIDI tracks to equal-length mono float32 buffers."""
     beats_per_bar = 4
     try:
-        beats_per_bar = int(time_signature.split("/")[0])
+        beats_per_bar = max(1, min(16, int(time_signature.split("/")[0])))
     except Exception:
         pass
-    total_samples = max(1, int(round(total_bars * beats_per_bar * (60.0 / max(bpm, 1.0)) * sample_rate)))
+    safe_bpm = max(20.0, min(300.0, float(bpm or 120.0)))
+    total_samples = max(1, int(round(total_bars * beats_per_bar * (60.0 / safe_bpm) * sample_rate)))
     rendered: dict[str, np.ndarray] = {}
 
     for name, track in tracks.items():
@@ -631,6 +634,7 @@ def render_project_mix(
 
         active = (not track.mute) and (not any_solo or track.solo)
         stereo = _pan_stereo(eq_mono, track.pan, track.volume * mode_gain if active else 0.0)
+        stereo = np.clip(np.nan_to_num(stereo, nan=0.0, posinf=0.0, neginf=0.0), -0.99, 0.99).astype(np.float32)
         stems[name] = stereo
         if active:
             mix += stereo
@@ -652,6 +656,7 @@ def render_project_mix(
         air = np.diff(mix, axis=0, prepend=mix[:1])
         mix = (0.92 * mix + 0.08 * np.tanh(1.5 * mix) + 0.06 * air).astype(np.float32)
 
+    mix = np.nan_to_num(mix, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
     if apply_mastering:
         mix = apply_master_limiter(
             mix,
@@ -659,5 +664,10 @@ def render_project_mix(
             ceiling_db=project.mastering.limiter_ceiling_db,
             target_lufs=project.mastering.target_lufs,
         )
+    else:
+        peak = float(np.max(np.abs(mix))) if mix.size else 0.0
+        if peak > 0.98:
+            mix = np.tanh(mix / 0.98) * 0.98
+        mix = np.clip(mix, -0.99, 0.99).astype(np.float32)
 
     return mix, stems, sample_rate

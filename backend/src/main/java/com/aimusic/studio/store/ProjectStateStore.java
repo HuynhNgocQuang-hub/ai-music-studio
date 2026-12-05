@@ -328,7 +328,7 @@ public class ProjectStateStore {
         ));
 
         int total = filtered.size();
-        int safeLimit = Math.max(1, Math.min(limit, 100));
+        int safeLimit = Math.max(1, Math.min(limit, 500));
         int totalPages = total > 0 ? Math.max(1, (int) Math.ceil((double) total / safeLimit)) : 1;
         int safePage = Math.max(1, Math.min(page, totalPages));
         int start = (safePage - 1) * safeLimit;

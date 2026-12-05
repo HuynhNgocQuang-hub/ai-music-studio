@@ -133,8 +133,22 @@ public class PublishShareController {
         quotaService.consumeExportQuota(principal, AuthContextHolder.getActorQuotaKey(), masterBytes.length + aimusicBytes.length);
 
         String shareSlug = (project.getShareSlug() != null && !project.getShareSlug().isBlank())
-                ? project.getShareSlug()
+                ? project.getShareSlug().replaceAll("[^a-z0-9-]", "-").replaceAll("-+", "-").replaceAll("^-|-$", "")
                 : buildSlug(title, projectId);
+        if (shareSlug.isBlank()) {
+            shareSlug = buildSlug(title, projectId);
+        }
+        Optional<CloudDatabaseService.PublishedReleaseRecord> existingSlug = cloudDb.findReleaseBySlug(shareSlug);
+        if (existingSlug.isPresent()) {
+            CloudDatabaseService.PublishedReleaseRecord prevRel = existingSlug.get();
+            boolean sameProject = prevRel.projectId().equals(projectId);
+            boolean sameOwner = prevRel.ownerId() == null || "guest".equals(prevRel.ownerId())
+                    || prevRel.ownerId().equals(project.getOwnerId());
+            if (!sameProject || !sameOwner) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Share slug '" + shareSlug + "' is already in use by another project.");
+            }
+        }
         String now = Instant.now().toString();
 
         String masterKey = "masters/" + shareSlug + "." + resolvedFormat;

@@ -329,7 +329,10 @@ public class StudioController {
         }
 
         TrackState vocalTrack = state.getTracks().computeIfAbsent("vocal", k -> TrackState.audioTrack(0.95, 0.0));
-        if (vocalTrack.getClips() == null || vocalTrack.getClips().isEmpty()) {
+        if (vocalTrack.getClips() == null) {
+            vocalTrack.setClips(new java.util.ArrayList<>());
+        }
+        if (vocalTrack.getClips().isEmpty()) {
             String prefSource = preferredVocalSourceSlot(state);
             AudioClip defaultClip = new AudioClip("clip_vocal_1", prefSource, 1.0, 0.0);
             vocalTrack.getClips().add(defaultClip);

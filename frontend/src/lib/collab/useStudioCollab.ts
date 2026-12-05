@@ -60,6 +60,8 @@ export function useStudioCollab({
   const [versionsBusy, setVersionsBusy] = useState(false);
   const [lastSyncNotice, setLastSyncNotice] = useState<string | null>(null);
   const [collabError, setCollabError] = useState<string | null>(null);
+  const [reconnectSeq, setReconnectSeq] = useState(0);
+  const roomClosedRef = useRef(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const syncTimerRef = useRef<number | null>(null);
@@ -72,10 +74,11 @@ export function useStudioCollab({
   projectRef.current = project;
 
   useEffect(() => {
+    roomClosedRef.current = false;
     if (collabCodeFromUrl) {
       setRoomCode(collabCodeFromUrl);
     }
-  }, [collabCodeFromUrl]);
+  }, [collabCodeFromUrl, project.project_id]);
 
   const refreshVersions = useCallback(async () => {
     if (!project.project_id) return;
@@ -136,7 +139,7 @@ export function useStudioCollab({
     };
   }, [project.project_id, collabCodeFromUrl, disableCollabFetch]);
 
-  const shouldConnectWs = !disableCollabFetch && (panelOpen || Boolean(collabCodeFromUrl) || Boolean(roomCode));
+  const shouldConnectWs = !disableCollabFetch && !roomClosedRef.current && (panelOpen || Boolean(collabCodeFromUrl) || Boolean(roomCode));
 
   useEffect(() => {
     if (!shouldConnectWs || !project.project_id) {
@@ -239,6 +242,7 @@ export function useStudioCollab({
             const bar = typeof msg.bar === 'number' ? msg.bar : 1;
             setLastSyncNotice(`${who} cue phát tại Bar ${bar}`);
           } else if (type === 'room_closed') {
+            roomClosedRef.current = true;
             setRoomCode(null);
             setWsConnected(false);
             setTrackLocks({});
@@ -251,10 +255,17 @@ export function useStudioCollab({
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (wsRef.current === ws) {
           wsRef.current = null;
           setWsConnected(false);
+          if (!disposed && !roomClosedRef.current && ev.code !== 1000 && ev.code !== 1008) {
+            window.setTimeout(() => {
+              if (!disposed && !roomClosedRef.current) {
+                setReconnectSeq((n) => n + 1);
+              }
+            }, 2500);
+          }
         }
       };
 
@@ -282,7 +293,7 @@ export function useStudioCollab({
         wsRef.current = null;
       }
     };
-  }, [shouldConnectWs, project.project_id, roomCode, collabCodeFromUrl, clientId, displayName]);
+  }, [shouldConnectWs, project.project_id, roomCode, collabCodeFromUrl, clientId, displayName, reconnectSeq]);
 
   // Send cursor / active tab telemetry
   useEffect(() => {
