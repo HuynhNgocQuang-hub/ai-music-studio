@@ -1,7 +1,7 @@
 # Tài liệu Kiến trúc Multi-Agent & Thiết kế Kỹ thuật
 ## Dự án: AI Music Studio (Hum-to-Music + Auto-Tune + DAW-lite)
 
-- **Phiên bản:** 2.6 (Phase 1–10A/10B + SOLID + Copilot v2 + Full-Song Beat + GlobalMiniPlayer & Full Web Polish Complete)
+- **Phiên bản:** 3.0 (Phase 1–11D Complete: Hybrid Cloud Pro DAW, SOLID, Copilot v2 30-Tool, Beat 60-Bar, GlobalMiniPlayer, R1–R3 Gemini Vocal Booth, 20-Agent Hardening, Phase 11A MIDI Humanizer, Phase 11B Pro FX Rack, Phase 11C `midi_delta` & WebRTC Voice Room, Phase 11D Account Security/Export/Presigned S3/OAuth2/Telemetry)
 - **Liên kết:** [REQUIREMENTS.md](./REQUIREMENTS.md) | [DESIGN_SPEC.md](./DESIGN_SPEC.md) | [SRS.md](./SRS.md) | [API_AND_UI_SPEC.md](./API_AND_UI_SPEC.md) | [TASK_BOARD.md](./TASK_BOARD.md)
 - **Phạm vi:** Ứng dụng **Hybrid Guest + Multi-User Cloud SaaS DAW** (kết hợp dùng ngay không cần đăng nhập hoặc đồng bộ JWT/PostgreSQL/MinIO S3), tối ưu lưu trữ nhẹ đĩa bằng Redis + MIDI JSON.
 - **Mục tiêu tài liệu:** Định nghĩa cách các AI Agent phối hợp với nhau, cấu trúc dữ liệu dùng chung (`Shared State`), cơ chế kết hợp **MIDI + Audio Clips**, kiến trúc tách lớp Java Spring Boot + Python DSP Worker, kiến trúc lưu trữ nhẹ đĩa, và lộ trình triển khai từ MVP đến bản hoàn chỉnh.
@@ -18,6 +18,7 @@ Trong bài toán âm nhạc, một LLM thuần túy không thể tự xử lý s
 flowchart LR
     FE["Frontend: React 19 + Vite + Web Audio + IndexedDB (:3000)"] -->|"HTTP /api/* & SSE"| BE["Core Backend: Java 21 + Spring Boot 3.x (:8000)"]
     BE -->|"Spring Data Redis / In-Memory TTL"| Redis[("Redis 7-alpine (:16379 / :6379)")]
+    BE -->|"PostgreSQL 16 / H2 + MinIO S3"| Cloud[("CloudDB & S3 Storage")]
     BE -->|"HTTP /internal/audio/*"| Worker["Audio Worker: Python FastAPI DSP (:8001, Docker)"]
     BE -->|"HTTPS (Dual LLM Adapter)"| LLM["Google Gemini API / OpenAI API"]
 ```
@@ -26,7 +27,7 @@ flowchart LR
 
 ## 2. Sơ đồ Điều phối Multi-Agent
 
-Hệ thống kết hợp 3 mô hình: **Orchestrator** (điều phối trung tâm), **Pipeline** (xử lý tuần tự từ audio thô sang nhạc hoàn chỉnh) và **Maker–Checker Loop** (kiểm duyệt hòa âm/nhịp trước khi xuất cho người dùng, tối đa 2 vòng + Timeout 60s/bước).
+Hệ thống kết hợp 3 mô hình: **Orchestrator** (điều phối trung tâm), **Pipeline** (xử lý tuần tự từ audio thô sang nhạc hoàn chỉnh) và **Maker–Checker Loop** (kiểm duyệt hòa âm/nhịp trước khi xuất cho người dùng, tối đa 2 vòng + Timeout **120s**/bước).
 
 ```mermaid
 flowchart TD
@@ -51,7 +52,7 @@ flowchart TD
 
 ### 3.1. `Orchestrator Agent` (Nhạc trưởng / Điều phối viên — `AgentOrchestrator.java`)
 * **Vai trò:** Tiếp nhận yêu cầu từ người dùng (tạo mới toàn bộ, chuyển chế độ `Preserve`/`Enhance`, bật `Auto-Tune`, hỏi `AI Coach`, hoặc chỉ `Regenerate` 1 track) và kích hoạt đúng nhánh Agent cần thiết.
-* **Quản lý Timeout & Hủy (Cancel):** Áp đặt giới hạn **tối đa 60 giây** mỗi bước tạo nhạc, hỗ trợ hủy job ngay lập tức khi người dùng bấm Cancel (`POST /api/jobs/{jobId}/cancel`), phát tiến trình qua SSE (`SseEmitter`) và lưu trạng thái vào Redis (hoặc In-Memory TTL fallback).
+* **Quản lý Timeout & Hủy (Cancel):** Áp đặt giới hạn **tối đa 120 giây** mỗi bước tạo nhạc (`JOB_TIMEOUT_SECONDS=120.0`, `SseEmitter(120_000L)`, kèm `JobBudget` fast-fail & `45s` model cooldown), hỗ trợ hủy job ngay lập tức khi người dùng bấm Cancel (`POST /api/jobs/{jobId}/cancel`), phát tiến trình qua SSE và lưu trạng thái vào Redis (hoặc In-Memory TTL fallback).
 
 ### 3.2. `Audio Denoise & Analyzer Agent` (Tiền xử lý & Phân tích Âm thanh — `audio-worker`)
 * **Input:** Raw Audio (`WAV/MP3/M4A/OGG/FLAC` từ Mic hoặc Upload).
@@ -87,17 +88,17 @@ flowchart TD
    * Chứa bản thu Vocal/Hum và (tùy chọn) các lớp âm thanh tự nhiên/atmosphere sinh từ AI Audio hoặc sample cắt ghép.
    * *Ưu điểm:* Trên Timeline Studio, người dùng thao tác **Split (cắt), Trim (kéo ngắn), Move (dịch thời gian), Fade In/Out, Loop** trên mọi clip (cả Audio Clip lẫn MIDI Clip).
 
-### 3.6. `Lyricist & Global AI Music Copilot Agent` (`CoachLyricistAgent.java` + `DawPlaybook.java`)
-* **Viết lời theo Beat:** Dựa vào `sections`, `bpm`, số nốt giai điệu và chủ đề/ngôn ngữ (`vi`/`en`/`bilingual`) để gợi ý lời bài hát khớp tiết tấu, hoặc cập nhật từng dòng cụ thể qua tool `update_lyrics_lines` / **Lyric Pad**.
-* **Global Multimodal Copilot (Mini-RAG + 22 Native Tool Calling):** Tự động truy hồi tri thức theo route/mode/câu hỏi từ **`DawPlaybook.java`** (chuẩn hóa tiếng Việt không dấu), đọc toàn bộ track/EQ/FX/Section/Mastering/Auto-Tune/Fit-Check snapshot, kiểm tra tổng thể đề xuất tối ưu toàn diện khi người dùng hỏi (*"AI làm được gì / đề xuất mọi thứ"*), nghe audio đính kèm (Gemini `inlineData` `<= 6 MB` hoặc **Java DSP Telemetry** đo RMS/Peak dBFS), và trả về **22 Tool Actions** an toàn (`set_track_mix`, `manage_track`, `apply_drum_groove`, `edit_structure_and_dynamics`, `set_mastering`, `transport_control`, `navigate_route`, `switch_studio_mode`, `create_template`, `export_project`, ...) có hỗ trợ **1-Click Revert** (`Hoàn tác`). Không bao giờ tự ý ghi đè bài nhạc khi chưa có xác nhận của người dùng.
+### 3.6. `Lyricist & Global AI Music Copilot Agent` (`CoachLyricistAgent.java` + `DawPlaybook.java` + `CoachAudioInspector.java` + `CoachMusicAdvisor.java`)
+* **Viết lời theo Beat & Gemini Vocal Synthesis:** Dựa vào `sections`, `bpm`, số nốt giai điệu và chủ đề/ngôn ngữ (`vi`/`en`/`bilingual`) để gợi ý lời bài hát khớp tiết tấu, hoặc cập nhật từng dòng cụ thể qua tool `update_lyrics_lines` / **Lyric Pad**; khi bật R2 Vocal Synthesis (`POST /api/studio/synthesize-vocal`), `VocalSynthesisService` tổng hợp giọng hát AI qua Gemini TTS/Interactions khớp từng section.
+* **Global Multimodal Copilot v2 (Mini-RAG 10 Chủ đề + Multi-Turn + 30 Native Tool Calling):** Tự động truy hồi tri thức theo route/mode/câu hỏi từ **`DawPlaybook.java`** (10 chủ đề chuẩn hóa tiếng Việt không dấu), đọc toàn bộ track/EQ/FX Rack/Section/Mastering/Auto-Tune/Fit-Check snapshot, kiểm tra tổng thể đề xuất tối ưu toàn diện khi người dùng hỏi (*"AI làm được gì / đề xuất mọi thứ"*), nghe audio đính kèm qua `/api/coach/chat/audio` (**`<= 20 MB`**) hoặc **Java DSP Telemetry** (`CoachAudioInspector`), và trả về **30 Native Tool Actions** an toàn (bao gồm `set_track_mix`, `manage_track`, `apply_drum_groove`, **Phase 11A `humanize_track` / `transform_midi`**, **Phase 11B tool #30 `set_fx_rack`**, `separate_stems`, `set_automation`, `edit_structure_and_dynamics`, `set_mastering`, `save_checkpoint`, `open_publish_modal`, `open_collab_drawer`, `transport_control`, `navigate_route`, `switch_studio_mode`, `create_template`, `export_project`, ...) có hỗ trợ **1-Click Revert** (`Hoàn tác`). Không bao giờ tự ý ghi đè bài nhạc khi chưa có xác nhận của người dùng.
 
 ### 3.7. `Producer / QA & Auto-Mastering Agent` (`QaReviewerAgent.java` + `audio-worker`)
 * **Kiểm duyệt Hòa âm (Maker–Checker):**
-  * Kiểm tra tỷ lệ nốt khớp Key/Scale, dải tần Bass không đè Vocal, độ khớp độ dài các track, và đường cong năng lượng giữa `Verse` và `Chorus`.
+  * Kiểm tra tỷ lệ nốt khớp Key/Scale, dải tần Bass không đè Vocal, độ khớp độ dài các track (`<= 256` bars), và đường cong năng lượng giữa `Verse` và `Chorus` (loại trừ `Pre-Chorus`).
   * Nếu lỗi nghiêm trọng $\rightarrow$ yêu cầu `Composer/Arranger` sửa lại (tối đa **2 vòng lặp**; nếu quá 2 vòng vẫn chưa hoàn hảo $\rightarrow$ trả về **Best-effort Fallback** kèm cảnh báo nhẹ).
-* **AI Auto-Mix & Anti-Clipping:**
-  * Tính toán tự động mức Gain từng track và tự động cắt nhẹ vùng **2.2 kHz (`-2.5 dB`, Q `1.1`)** trên `harmony`/`lead` khi có vocal hoạt động để giọng mộc/Auto-Tune không bị nhạc nền át (`FR-STU-12`).
-  * Áp dụng **Master Limiter** (`pedalboard` / FFmpeg tại `audio-worker`, hoặc `JavaAudioFallbackService`) giữ đỉnh tín hiệu đầu ra $\le -1.0\text{ dBFS}$ (`-14 LUFS`) và xuất `MP3` chọn được bitrate **`320kbps`** hoặc **`192kbps`**.
+* **AI Auto-Mix, Pro Audio FX Rack & Anti-Clipping:**
+  * Tính toán tự động mức Gain từng track, cắt nhẹ vùng **2.2 kHz (`-2.5 dB`, Q `1.1`)** trên `harmony`/`lead` khi có vocal hoạt động (`FR-STU-12`), và áp dụng **Phase 11B Pro Audio FX Rack** (Channel Compressor, Stereo Width M/S, Sidechain Ducking theo Drums, Saturation Drive + Master Warmth/Width/Glue).
+  * Áp dụng **Master Limiter** (`pedalboard` / FFmpeg tại `audio-worker`, hoặc `JavaAudioFallbackService`) giữ đỉnh tín hiệu đầu ra $\le -1.0\text{ dBFS}$ với **Target LUFS `-9 | -14 | -16`** (mặc định `-14.0 LUFS`) và xuất `WAV`, `FLAC Lossless`, `Stems .zip` hoặc `MP3` chọn bitrate **`320kbps`** / **`192kbps`** kèm ID3 tags.
 * **Vocal Overdub & AI Fit Check (Kiểm tra bản thu đè lên Beat):**
   * Khi người dùng thu hát đè trực tiếp lên nền Beat đang phát (có bù trễ mic), Spring Boot gọi `POST /internal/audio/overdub-fit-check` trên `audio-worker` đo độ lệch nhịp (`timing_offset_ms`), độ phô cao độ (`pitch_issues`) và cân bằng âm lượng.
   * Trả về danh sách **Đề xuất chỉnh sửa kèm 1-Click Fix** (VD: dịch vị trí clip `±ms`, bật Auto-Tune sửa nốt cuối câu, hoặc cân Gain).
@@ -112,8 +113,8 @@ Vì ứng dụng chạy cho **cá nhân trên máy có dung lượng đĩa hạn
 1. **Tầng 1 — Browser `IndexedDB` Auto-Save (Chống quên lưu):**
    * Frontend tự động lưu ngầm mỗi **5–10 giây** (hoặc ngay sau mỗi thao tác sửa/thu) toàn bộ `ProjectState` JSON và bản thu âm vào `IndexedDB` của trình duyệt.
    * Áp dụng cơ chế **Rolling Cap (giữ tối đa 5 dự án gần nhất)** để tránh phình dung lượng. Khi tắt web mở lại sẽ hiện hộp thoại **"Khôi phục dự án gần nhất"** và đồng bộ ngược lại vào Spring Boot / Redis (`PUT /api/projects/{id}/sync`).
-2. **Tầng 2 — Redis (In-Memory + TTL tự hết hạn) + In-Memory Fallback:**
-   * Spring Boot lưu `ProjectState`, lịch sử Undo (tối đa 20 bước), Job status và cache audio bytes tạm trong Redis (`Spring Data Redis`) với TTL tự dọn; tự động fallback về `ConcurrentHashMap` TTL nếu Redis chưa chạy.
+2. **Tầng 2 — Redis (In-Memory + TTL tự hết hạn) + PostgreSQL/H2 & MinIO S3:**
+   * Spring Boot lưu `ProjectState`, lịch sử Undo (tối đa **50 bước**, `DEFAULT_MAX_UNDO = 50`), Job status và cache audio bytes tạm trong Redis (`Spring Data Redis`) với TTL tự dọn; tự động fallback về `ConcurrentHashMap` TTL nếu Redis chưa chạy, và sao lưu bền vững vào `CloudDatabaseService` (`PostgreSQL 16` / `H2`) + `ObjectStorageService` (`MinIO S3 SigV4 + Presigned URLs` / Local Fallback).
 3. **File Dự án Di động `.aimusic` + MIDI-First:**
    * Các track nhạc cụ lưu thuần túy dưới dạng **MIDI JSON (vài KB)**, render audio theo nhu cầu. Khi cần cất giữ lâu dài, bấm **Save `.aimusic`** để Spring Boot xuất 1 gói ZIP gọn nhẹ (`manifest.json`, `project.json`, `audio/*`), không lưu hàng loạt WAV stems rác trên ổ cứng.
 
@@ -178,19 +179,23 @@ Vì ứng dụng chạy cho **cá nhân trên máy có dung lượng đĩa hạn
     "vocal": {
       "type": "audio", "locked": false, "mute": false, "solo": false, "volume": 0.9, "pan": 0.0,
       "low_db": 0.0, "mid_db": 0.0, "high_db": 0.0, "reverb_send": 0.25, "delay_send": 0.15,
+      "comp_threshold_db": -18.0, "comp_ratio": 2.5, "stereo_width": 1.0, "sidechain_duck": 0.0, "saturation": 0.1,
       "clips": [
         { "id": "clip_v1", "source": "tuned_vocal_ref", "start_bar": 13, "trim_start_sec": 0.2, "fade_in_ms": 20 }
       ]
     },
-    "drums": { "type": "midi", "locked": false, "low_db": 0.0, "mid_db": 0.0, "high_db": 0.0, "reverb_send": 0.0, "delay_send": 0.0, "instrument": "acoustic_kit", "notes": [] },
-    "bass": { "type": "midi", "locked": false, "low_db": 0.0, "mid_db": 0.0, "high_db": 0.0, "reverb_send": 0.0, "delay_send": 0.0, "instrument": "finger_bass", "notes": [] },
-    "harmony": { "type": "midi", "locked": false, "low_db": 0.0, "mid_db": 0.0, "high_db": 0.0, "reverb_send": 0.0, "delay_send": 0.0, "instrument": "grand_piano", "notes": [] },
-    "lead": { "type": "midi", "locked": false, "low_db": 0.0, "mid_db": 0.0, "high_db": 0.0, "reverb_send": 0.2, "delay_send": 0.1, "instrument": "electric_piano", "notes": [] }
+    "drums": { "type": "midi", "locked": false, "low_db": 0.0, "mid_db": 0.0, "high_db": 0.0, "reverb_send": 0.0, "delay_send": 0.0, "comp_threshold_db": -18.0, "comp_ratio": 1.0, "stereo_width": 1.0, "sidechain_duck": 0.0, "saturation": 0.0, "instrument": "acoustic_kit", "notes": [] },
+    "bass": { "type": "midi", "locked": false, "low_db": 0.0, "mid_db": 0.0, "high_db": 0.0, "reverb_send": 0.0, "delay_send": 0.0, "comp_threshold_db": -18.0, "comp_ratio": 1.0, "stereo_width": 1.0, "sidechain_duck": 0.25, "saturation": 0.0, "instrument": "finger_bass", "notes": [] },
+    "harmony": { "type": "midi", "locked": false, "low_db": 0.0, "mid_db": 0.0, "high_db": 0.0, "reverb_send": 0.0, "delay_send": 0.0, "comp_threshold_db": -18.0, "comp_ratio": 1.0, "stereo_width": 1.15, "sidechain_duck": 0.0, "saturation": 0.0, "instrument": "grand_piano", "notes": [] },
+    "lead": { "type": "midi", "locked": false, "low_db": 0.0, "mid_db": 0.0, "high_db": 0.0, "reverb_send": 0.2, "delay_send": 0.1, "comp_threshold_db": -18.0, "comp_ratio": 1.0, "stereo_width": 1.0, "sidechain_duck": 0.0, "saturation": 0.0, "instrument": "electric_piano", "notes": [] }
   },
   "mastering": {
     "auto_mix_enabled": true,
     "limiter_ceiling_db": -1.0,
-    "target_lufs": -14.0
+    "target_lufs": -14.0,
+    "master_comp_amount": 0.25,
+    "master_stereo_width": 1.05,
+    "master_warmth": 0.15
   },
   "qa_status": {
     "approved": true,
@@ -221,11 +226,11 @@ Vì ứng dụng chạy cho **cá nhân trên máy có dung lượng đĩa hạn
 
 | Tầng hệ thống | Công nghệ sử dụng | Lý do lựa chọn |
 | :--- | :--- | :--- |
-| **Tầng chạy & Đóng gói (Infra)** | **Node.js v24** (Vite Frontend) + **Java 21 / Maven 3.9+** (Spring Boot) + **Docker Compose** (`redis:7-alpine`, `audio-worker`, `backend`) | Tách bạch API/Orchestrator mạnh mẽ trên JVM khỏi Python Audio DSP trong Docker; dễ chạy local (`mvn spring-boot:run`) hoặc trọn bộ container. |
-| **Frontend (Studio & UI)** | **React 19 + Vite + TypeScript + Tailwind CSS + `react-router-dom`** + **Web Audio API** + **`IndexedDB`** | Khởi động/build siêu nhanh với Vite, proxy `/api` $\rightarrow$ `:8000`, ghi âm mic WAV PCM, phát đa track đồng bộ và **Auto-Save ngầm chống mất bài**. |
-| **Core Backend & Multi-Agent** | **Java 21 + Spring Boot 3.x** (`Web`, `SseEmitter`, `Spring Data Redis`, `java.net.http.HttpClient`, `javax.sound.midi`) | Quản lý hợp đồng API, điều phối 6 Agent song song/tuần tự (timeout 60s, cancel token, max 2 vòng QA), đóng gói `.mid`/`.aimusic` và cung cấp Pure-Java Audio Fallback. |
-| **Audio DSP Microservice (`audio-worker`)** | **Python FastAPI (`uvicorn`)** trong Docker (`noisereduce`, `librosa`, `pedalboard`, `mido`, `soundfile`, `pydub`, `scipy`, `FluidSynth`, `FFmpeg`) | Thư viện DSP & MIDI audio tốt nhất trên Python, đóng gói gọn nhẹ (không cài PyTorch/TensorFlow nặng máy). |
-| **State, Undo & Cache** | **Redis (`redis:7-alpine`)** kèm TTL tự dọn + `ConcurrentHashMap` TTL fallback | Lưu `ProjectState`, Undo snapshots (20 bước) và Job state trong RAM cực nhanh, giải quyết bài toán không làm phình ổ cứng. |
+| **Tầng chạy & Đóng gói (Infra)** | **Node.js v24** (Vite Frontend) + **Java 21 / Maven 3.9+** (Spring Boot) + **Docker Compose** (**6 core services** `redis`, `postgres`, `minio`, `audio-worker`, `backend`, `caddy`; **7 services với `--profile full`** thêm `frontend`) | Tách bạch API/Orchestrator mạnh mẽ trên JVM khỏi Python Audio DSP trong Docker; dễ chạy local (`mvn spring-boot:run`) hoặc trọn bộ container. |
+| **Frontend (Studio & UI)** | **React 19 + Vite + TypeScript + Tailwind CSS + `react-router-dom`** + **Web Audio API** + **WebMIDI** + **WebRTC P2P** + **`IndexedDB`** | Khởi động/build siêu nhanh với Vite, proxy `/api` & `/ws` $\rightarrow$ `:8000`, ghi âm mic WAV PCM, phát đa track đồng bộ và **Auto-Save ngầm chống mất bài**. |
+| **Core Backend & Multi-Agent** | **Java 21 + Spring Boot 3.x** (`Web`, `WebSocket`, `SseEmitter`, `Spring Data Redis`, `JDBC`, `java.net.http.HttpClient`, `javax.sound.midi`) | Quản lý hợp đồng API, điều phối 6 Agent song song/tuần tự (timeout **120s**, cancel token, max 2 vòng QA), đóng gói `.mid`/`.aimusic` và cung cấp Pure-Java Audio Fallback. |
+| **Audio DSP Microservice (`audio-worker`)** | **Python FastAPI (`uvicorn`)** trong Docker (`noisereduce`, `librosa`, `pedalboard`, `mido`, `soundfile`, `pydub`, `scipy`, **`FluidSynth` + `FluidR3_GM.sf2` / Custom `.sf2`**, `FFmpeg`) | Thư viện DSP & MIDI audio tốt nhất trên Python, đóng gói gọn nhẹ (không cài PyTorch/TensorFlow nặng máy). |
+| **State, Undo & Cache** | **Redis (`redis:7-alpine`)** kèm TTL tự dọn + `ConcurrentHashMap` TTL fallback + **PostgreSQL 16 / H2** + **MinIO S3 (SigV4 + Presigned URLs)** | Lưu `ProjectState`, Undo snapshots (**50 bước**) và Job state trong RAM cực nhanh kèm độ bền CloudDB/S3. |
 | **LLM Providers (Cloud API)** | **Google Gemini API** + **OpenAI API** + **Deterministic Mock** (qua `LlmAdapter.java`) | Không tốn GB ổ đĩa chứa model local; linh hoạt chọn hoặc kết hợp Gemini và OpenAI qua `.env` hoặc HTTP headers từ Settings UI. |
 
 ---
@@ -281,7 +286,7 @@ Vì ứng dụng chạy cho **cá nhân trên máy có dung lượng đĩa hạn
 
 * **Phase 6A — Global Full-Spectrum AI Copilot, SSE Streaming, Mini-RAG & Multimodal Audio (DONE):**
   * **Global Copilot 5 Trang:** Nhúng `AiCoachChatDrawer` vào `AppShell.tsx` + `ProjectProvider.tsx`, thêm store **`chat_threads` (`IndexedDB v2`)** lưu hội thoại theo từng project/workspace qua F5 reload.
-  * **27 Native Tool Actions + Holistic Audit + Apply All + 1-Click Revert:** Hỗ trợ `LlmAdapter.generateWithTools` (Gemini `functionDeclarations` + OpenAI `tools` lowercase schema), điều khiển trọn vẹn cả ứng dụng từ điều hướng 5 trang (`navigate_route`), chuyển Quick/Pro (`switch_studio_mode`), phát/dừng/Undo (`transport_control`), thêm/khóa track & đổi nhạc cụ (`manage_track`), tách Stem (`separate_stems`), vẽ đường Automation (`set_automation`), nạp điệu trống (`apply_drum_groove`), Mastering LUFS (`set_mastering`), EQ/FX Mixer (`set_track_mix`), Structure/Nhịp/Dynamics (`edit_structure_and_dynamics`), sửa lời (`update_lyrics_lines`), tới khởi tạo Starter Template (`create_template`), Export (`export_project`) & Dọn Cache (`clear_cache`) kèm nút **`Hoàn tác`**.
+  * **Global Copilot 5+ Trang & 22 Native Tool Actions (Phase 6A -> nâng lên 30 Tools ở Phase 11B):** Nhúng `AiCoachChatDrawer` vào `AppShell.tsx` + `ProjectProvider.tsx`, thêm store **`chat_threads` (`IndexedDB v2`)** lưu hội thoại theo từng project/workspace qua F5 reload; hỗ trợ `LlmAdapter.generateWithTools` (Gemini `functionDeclarations` + OpenAI `tools`), Holistic Project Audit, Apply All & 1-Click Revert.
   * **SSE Streaming & Multimodal Audio/Voice:** Thêm `POST /api/coach/chat/stream` (`text/event-stream`: `chunk`/`actions`/`done`), `POST /api/coach/chat/audio` (`<= 20 MB`, `413` guard), Web Speech `vi-VN` / ghi âm WAV, toggle **`Gửi kèm Vocal để AI nghe`**, và `DawPlaybook.java` Mini-RAG + Java DSP Telemetry fallback.
 * **Phase 6B — Stem Separation, Multi-Param Web Audio Automation & A/B Chord Audition (DONE):**
   * **Stem Separation (Tách Beat/Vocal):** Module `audio-worker/app/services/stems.py` (`separate_vocal_and_beat` dùng `librosa` HPSS + Mid-Side + Bandpass & Peak Limiter `-1.0 dBFS`) kèm `JavaAudioFallbackService.separateStemsFallback` và endpoint `POST /api/studio/separate-stems` (`POST /internal/audio/separate-stems`).
@@ -310,12 +315,24 @@ Vì ứng dụng chạy cho **cá nhân trên máy có dung lượng đĩa hạn
   * **Per-Track Soft Locking & Live Room Chat (`CollabRoomService.java`, `CollabWebSocketHandler.java`, `useStudioCollab.ts`):** Bật/tắt khóa mềm từng track (`track_lock`), chặn trùng khóa giữa các peer và **tự động mở khóa khi peer rớt kết nối WebSocket**, kèm khung chat realtime trong phòng (`room_chat`, `chat_history` 50 tin gần nhất).
   * **Remix Attribution Lineage (`ProjectState.java`, `PublishShareController.java`, `SharePage.tsx`):** Tự gắn `remixed_from` (`share_slug`, `title`, `artist`, `owner_id`) khi người dùng bấm **`Remix trong Studio`** và hiển thị huy hiệu dẫn link tới bản gốc trên `/share/:slug`.
 
+* **SOLID, Copilot v2, Beat 60-Bar, GlobalMiniPlayer, R1–R3 Vocal Booth & 20-Agent Hardening (`DONE`):**
+  * **SOLID & Copilot v2:** Tách `MasterAudioExportService`, `ReleaseDtoMapper`, Strategy `LlmProviderClient`, `ProjectVersionRepository`, `CreatorSocialRepository`; nâng cấp Copilot v2 Multi-Turn (`generateConversationWithTools`), 10 chủ đề RAG (`DawPlaybook`), `CoachAudioInspector`, `CoachMusicAdvisor`, Slash `/` 12 lệnh & UI rich Markdown (`CoachMarkdown`/`CoachMessageBubble`/`CoachComposerBar`).
+  * **Beat 60-Bar, Web Complete & R1–R3 Vocal Booth:** Chế độ `beat_prompt` với `structure_preset="extended"` (60 bars / 10 sections), `GlobalMiniPlayer`, `ErrorBoundary`/`404`, Mobile Nav `< 640px`, mở khóa `FX SEND` toàn kênh, tối đa `<= 256` bars, 7 services `--profile full`; **R1 Vocal-over-Beat Booth** (`VocalSongwritingPanel`), **R2 Gemini `/v1beta/interactions` + TTS Vocal** (`POST /api/studio/synthesize-vocal`), **R3 auto-clone** & **20-Agent Hardening** (`120s` agent step timeout, OOM 60-bar preview fix, `/api/coach/chat/audio <= 20 MB`, `FluidR3_GM.sf2`).
 * **Phase 11A — Pro Beat & Arrangement Engine (Humanize/Swing, Chord Voicing/Arp & Section Drum Fills — `DONE`):**
   * **`MidiHumanizer.java` & `ArrangerAgent.java`:** Bổ sung Humanize/Swing theo thể loại, chuyển thế bấm **Drop-2 / Open / Octave Voicing**, **Chord Arpeggiator (`up`, `down`, `up_down`, `broken_chill`)**, và tự động chèn **Section Turnaround Drum Fills** cuối các đoạn chuyển section.
-  * **Studio & Copilot Integration:** Endpoint `POST /api/studio/midi-transform`, các nút `Humanize`, `Voicing`, `Arp` trong `PianoRollEditor.tsx`, `+ Fill` & `Swing 24%` trong `StepSequencer.tsx`, và 2 Copilot tools mới (`humanize_track`, `transform_midi` -> **29 Native Tool Actions**).
+  * **Studio & Copilot Integration:** Endpoint `POST /api/studio/midi-transform`, các nút `Humanize`, `Voicing`, `Arp` trong `PianoRollEditor.tsx`, `+ Fill` & `Swing` trong `StepSequencer.tsx`, và 2 Copilot tools mới (`humanize_track`, `transform_midi` $\rightarrow$ **29 Native Tool Actions**).
+* **Phase 11B — Pro Audio FX Rack & Master Bus FX (`DONE`):**
+  * **Per-Track & Master FX (`TrackState`, `MasteringSettings`, `fxHelpers.ts`):** Bổ sung `comp_threshold_db`, `comp_ratio`, `stereo_width`, `sidechain_duck`, `saturation` trên mỗi track và `master_comp_amount`, `master_stereo_width`, `master_warmth` trên Master Bus.
+  * **Đồng bộ Đa Engine & Tool #30 `set_fx_rack`:** Triển khai đồng nhất trên Web Audio (`player.ts`), Python Worker (`schemas.py`, `exporter.py`, `renderer.py`), `JavaAudioFallbackService`, `MixerChannelStrip`/`MixerMasterStrip`, `ProjectProvider` và **Copilot Tool #30 `set_fx_rack`**.
+* **Phase 11C — Collab `midi_delta` Sub-Note Sync & WebRTC Voice Room (`DONE`):**
+  * **Sub-Note `midi_delta`:** WebSocket `/ws/collab` hỗ trợ frame `midi_delta` (`upsert`/`delete`/`replace`) đồng bộ từng thay đổi nốt MIDI qua `mergeMidiDeltaNotes` (`fxHelpers.ts`).
+  * **WebRTC Voice Room (`webrtc_signal`):** Relay tín hiệu `voice_state`, `offer`, `answer`, `ice` giữa các peer qua `CollabRoomService.sendToClient` và giao diện `Voice Room (WebRTC P2P)` trên `CollabLockChatTab.tsx`.
+* **Phase 11D — Account Security, Data Export, S3 Presigned URLs, OAuth2 Readiness & `/api/health` Telemetry (`DONE`):**
+  * **Account Security & Export:** Thêm `POST /api/auth/change-password` và `GET /api/auth/export-data` trên `AuthController.java` + UI trên `SettingsPage.tsx`.
+  * **S3 Presigned URLs, OAuth2 Readiness & Telemetry:** Thêm `ObjectStorageService.createPresignedGetUrl` (`presigned_urls_supported`), cấu hình `OAUTH_GOOGLE_CLIENT_ID`/`OAUTH_GITHUB_CLIENT_ID` (`oauth_providers_configured` trên `/api/auth/*`, `/api/health` & `/login`), và `cloud.phase: "11A-11D"` trên `/api/health`.
 
 ---
 
-## 9. Trạng thái Hoàn thiện & Định hướng Mở rộng Tương lai (Phase 1–11A Complete)
+## 9. Trạng thái Hoàn thiện & Định hướng Mở rộng Tương lai (Phase 1–11D Complete)
 
-Hệ thống đã hoàn thành trọn vẹn lộ trình từ MVP Local Studio (Phase 1), Hybrid Cloud Multi-User DAW (Phase 8), Cộng tác Realtime (Phase 9) đến Mạng xã hội Producer, Trending Showcase, Target LUFS, Version Checkpoints, Per-Track Lock & Remix Lineage (Phase 10A/10B). Các nâng cấp Enterprise mở rộng tiếp theo nếu triển khai thương mại đa vùng gồm kết nối OAuth2 Client Secret thực tế trên domain production, CDN phân phối audio toàn cầu, và CRDT/WebRTC phân giải xung đột chi tiết từng nốt MIDI ở quy mô phòng lớn.
+Hệ thống đã hoàn thành trọn vẹn lộ trình từ MVP Local Studio (Phase 1), Hybrid Cloud Multi-User DAW (Phase 8), Cộng tác Realtime (Phase 9), Mạng xã hội Producer, Trending Showcase, Target LUFS, Version Checkpoints, Per-Track Lock & Remix Lineage (Phase 10A/10B), SOLID + Copilot v2 + Beat 60-Bar + R1–R3 Gemini Vocal Booth + 20-Agent Hardening, đến **Phase 11A–11D** (MIDI Humanizer, Pro Audio FX Rack, `midi_delta` & WebRTC Voice Room, Password/Data Export/Presigned S3/OAuth2 Readiness/Telemetry). Các nâng cấp Enterprise mở rộng tiếp theo nếu triển khai thương mại đa vùng gồm OAuth2 Token Exchange server-side hoàn chỉnh với callback production, CDN phân phối audio toàn cầu, thanh toán đa khu vực và CRDT phân giải xung đột ngoài phạm vi MIDI delta.

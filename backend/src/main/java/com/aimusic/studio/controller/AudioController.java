@@ -630,10 +630,11 @@ public class AudioController {
 
         String normMode = audioFallback.normalizePreviewMode(mode);
         if (audioWorkerClient.isHealthy()) {
+            ProjectState prepared = audioFallback.preparePreviewProject(project, normMode);
             String workerMode = audioFallback.toWorkerRenderMode(normMode);
-            Map<String, byte[]> assets = store.collectAudioAssets(project);
+            Map<String, byte[]> assets = store.collectAudioAssets(prepared);
             Optional<byte[]> workerWav = audioWorkerClient.renderProjectMix(
-                    project, assets, workerMode, true, properties.getSampleRate());
+                    prepared, assets, workerMode, true, properties.getSampleRate());
             if (workerWav.isPresent()) {
                 return ResponseEntity.ok()
                         .header(HttpHeaders.CONTENT_TYPE, "audio/wav")

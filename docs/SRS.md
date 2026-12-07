@@ -1,8 +1,8 @@
 # Tài liệu Đặc tả Yêu cầu Phần mềm (SRS)
 ## Dự án: AI Music Studio — Hệ thống Sáng tác & Phối khí Âm nhạc Multi-Agent
 
-- **Phiên bản:** 1.6 (Phase 1–10A/10B + Copilot v2 + Full-Song Beat + Global Mini-Player & Full Web Polish Complete)
-- **Ngày cập nhật:** 2026-11-28
+- **Phiên bản:** 2.0 (Phase 1–11D Complete: Hybrid Cloud Pro DAW, SOLID, Copilot v2 30-Tool, Beat 60-Bar, GlobalMiniPlayer, R1–R3 Gemini Vocal Booth, 20-Agent Hardening, Phase 11A MIDI Humanizer, Phase 11B Pro FX Rack, Phase 11C `midi_delta` & WebRTC Voice Room, Phase 11D Account Security/Export/Presigned S3/OAuth2/Telemetry)
+- **Ngày cập nhật:** 2026-12-07
 - **Tài liệu liên quan:** [REQUIREMENTS.md](./REQUIREMENTS.md) | [DESIGN_SPEC.md](./DESIGN_SPEC.md) | [MULTI_AGENT_ARCHITECTURE.md](./MULTI_AGENT_ARCHITECTURE.md) | [API_AND_UI_SPEC.md](./API_AND_UI_SPEC.md) | [PHASES_OVERVIEW.md](./PHASES_OVERVIEW.md)
 - **Phạm vi triển khai:** Ứng dụng **Hybrid Guest + Multi-User Cloud SaaS** — cho phép mở dùng ngay ở chế độ Guest hoặc đăng nhập JWT (`PostgreSQL/H2`, `MinIO S3`, Quota & Public Demo Share `/share/:slug`), vẫn tối ưu nhẹ ổ đĩa nhờ Redis TTL + `.aimusic` MIDI JSON.
 - **Phạm vi chức năng:** Đặc tả chi tiết các yêu cầu chức năng (FR), thành phần bắt buộc, ràng buộc kỹ thuật, luồng nghiệp vụ cho **Hum-to-Music**, **AI Denoise & Auto-Tune**, **Lyricist & AI Coach**, **Hybrid MIDI + Audio Clips** và **AI Music Studio (DAW-lite)**.
@@ -111,7 +111,7 @@ Luồng sáng tác và phối khí đa tác tử (Multi-Agent) từ giai điệu
 | Mã | Chế độ | Mô tả chi tiết |
 | :--- | :--- | :--- |
 | `FR-HUM-04` | **Accompaniment Only (Nhạc nền)** | Chỉ sinh phần đệm: Drums/Beat, Bass, Harmony/Chords (Piano/Guitar/Pad/Synth) khớp với câu ngân nga. |
-| `FR-HUM-05` | **Full Song (Bài hát hoàn chỉnh)** | Phát triển câu ngân nga (mặc định đóng vai trò **mô-típ của Chorus**, hoặc đặt ở Verse/Intro theo đề xuất của AI hoặc người dùng chọn) thành cấu trúc đầy đủ (`Intro – Verse – Chorus – Bridge – Outro`), biến tấu nhạc cụ theo cao trào từng đoạn và tùy chọn sinh thêm **Lead Melody (nhạc cụ dẫn giai điệu) + Karaoke Lyric Guide** để người dùng hát đè lên (giữ nhẹ máy; AI hát thành tiếng người để dành mở rộng sau). |
+| `FR-HUM-05` | **Full Song & Beat 60-Bar (Bài hát hoàn chỉnh)** | Phát triển câu ngân nga (mặc định đóng vai trò **mô-típ của Chorus**, hoặc đặt ở Verse/Intro theo đề xuất của AI hoặc người dùng chọn) hoặc **Prompt-to-Beat (`beat_prompt`)** thành cấu trúc `short`, `standard`, hoặc `extended` (**60 bars / 10 sections** kèm `Pre-Chorus` ×2 & `Bridge`, giới hạn tối đa toàn Studio `<= 256` bars), biến tấu nhạc cụ theo cao trào từng đoạn và tùy chọn sinh thêm **Lead Melody (nhạc cụ dẫn giai điệu) + Karaoke Lyric Guide + R2 Gemini AI Vocal Synthesis** (`POST /api/studio/synthesize-vocal`). |
 
 #### C. Tham số phong cách
 | Mã | Yêu cầu | Mô tả chi tiết |
@@ -129,7 +129,7 @@ Luồng sáng tác và phối khí đa tác tử (Multi-Agent) từ giai điệu
   * **Ràng buộc độ dài của `Accompaniment Only`:** Số ô nhịp phần nhạc nền sinh ra phải khớp chính xác số ô nhịp của đoạn đầu vào (có thể thêm tối đa 1–2 ô nhịp Intro/Outro nhẹ nếu người dùng bật tùy chọn *Count-in/Tail*).
   * **Ràng buộc cấu trúc của `Full Song`:** Bắt buộc có ít nhất 3 phần phân biệt được cao trào (`Intro`, `Verse`, `Chorus` và `Outro`); vị trí đặt mô-típ ngân nga mặc định là `Chorus` (trừ khi người dùng hoặc AI đề xuất đổi).
   * **Ràng buộc kiểm duyệt hòa âm (QA):** Mọi nốt Bass và Harmony sinh ra phải khớp Key/Scale và tiến trình hợp âm tại từng ô nhịp; không cho phép sai lệch BPM giữa các track.
-  * **Timeout & Fallback:** Mỗi bước tạo nhạc giới hạn tối đa **60 giây**; nếu vòng lặp QA quá 2 lần vẫn chưa hoàn hảo, hệ thống trả về **bản tốt nhất (Best-effort Fallback)** kèm cảnh báo nhẹ để người dùng tinh chỉnh tiếp trong Studio.
+  * **Timeout & Fallback:** Mỗi bước tạo nhạc giới hạn tối đa **120 giây** (`JOB_TIMEOUT_SECONDS=120.0`, kèm `JobBudget` fast-fail); nếu vòng lặp QA quá 2 lần vẫn chưa hoàn hảo, hệ thống trả về **bản tốt nhất (Best-effort Fallback)** kèm cảnh báo nhẹ để người dùng tinh chỉnh tiếp trong Studio.
   * **Giới hạn Text Prompt:** Độ dài tối đa **500 ký tự**; lọc bỏ các prompt yêu cầu sao chép tên nghệ sĩ/bài hát có bản quyền cụ thể (thay bằng mô tả phong cách âm nhạc tương đương).
 
 ---
@@ -141,7 +141,7 @@ Hỗ trợ viết lời theo giai điệu/nền beat và giải đáp hướng d
 | :--- | :--- | :--- |
 | `FR-LYR-01` | **AI Gợi ý / Viết lời** | Dựa vào chủ đề, tâm trạng, ngôn ngữ (Tiếng Việt / Tiếng Anh) và tiết tấu giai điệu/beat để gợi ý lời bài hát chia theo từng đoạn (`Verse`, `Chorus`...). |
 | `FR-LYR-02` | **Viết lời trên nền Beat** | Cung cấp khung soạn lời (Lyric Pad) chạy song song khi đang phát beat hoặc loop đoạn nhạc để người dùng tự viết/chỉnh lời theo nhịp. |
-| `FR-LYR-03` | **Global AI Music Copilot (24 Tools & Multimodal)** | Trợ lý AI gắn toàn cục trên cả 5 trang (`/`..`/settings`) với **4 chế độ chuyên sâu** (`Producer`, `Hòa âm`, `Viết lời`, `Mix / Tune`), **Mini-RAG `DawPlaybook`**, **SSE Token Streaming** (`/api/coach/chat/stream`), **Multimodal Audio & Voice** (`/api/coach/chat/audio` `<= 10 MB`, `Gửi kèm Vocal`, Mic WAV/Speech), **A/B nghe thử hợp âm** trực tiếp trong khung chat, **24 Tool Actions** (`set_track_mix`, `manage_track`, `apply_drum_groove`, `edit_structure_and_dynamics`, `set_automation`, `separate_stems`, `update_lyrics_lines`, `set_mastering`, `transport_control`, `navigate_route`, `switch_studio_mode`, `create_template`, `export_project`, ...), **Holistic Project Audit** (*"đề xuất mọi thứ"*), **Áp dụng tất cả**, **Hoàn tác 1 chạm**, và lưu bền vững qua `IndexedDB` (`chat_threads`). |
+| `FR-LYR-03` | **Global AI Music Copilot v2 (30 Tools & Multimodal)** | Trợ lý AI gắn toàn cục trên cả ứng dụng (`/`..`/settings`) với **4 chế độ chuyên sâu** (`Producer`, `Hòa âm`, `Viết lời`, `Mix / Tune`), **Multi-Turn Tool Conversation**, **Mini-RAG `DawPlaybook` (10 chủ đề)**, **`CoachAudioInspector` & `CoachMusicAdvisor`**, Slash `/` 12 lệnh, **SSE Token Streaming** (`/api/coach/chat/stream`), **Multimodal Audio & Voice** (`/api/coach/chat/audio` `<= 20 MB`, `Gửi kèm Vocal`, Mic WAV/Speech), **A/B nghe thử hợp âm**, **30 Native Tool Actions** (`set_track_mix`, `manage_track`, `apply_drum_groove`, **Phase 11A `humanize_track` / `transform_midi`**, **Phase 11B tool #30 `set_fx_rack`**, `edit_structure_and_dynamics`, `set_automation`, `separate_stems`, `update_lyrics_lines`, `set_mastering`, `save_checkpoint`, `open_publish_modal`, `open_collab_drawer`, `transport_control`, `navigate_route`, `switch_studio_mode`, `create_template`, `export_project`, ...), **Holistic Project Audit**, **Áp dụng tất cả**, **Hoàn tác 1 chạm**, và lưu bền vững qua `IndexedDB` (`chat_threads`). |
 
 * **Phải có gì (`FR-LYRIC`):**
   * Tab/Panel **Lyrics & AI Coach** gắn cạnh Timeline.
@@ -180,8 +180,12 @@ Không gian nghe thử, phối lại và chỉnh sửa đa lớp kết hợp gi�
 * `FR-STU-15`: **Stem Separation (Tách Beat / Vocal):** Cho phép tách bản thu hoặc file ghép thành 2 stem riêng (`vocal` & `accompaniment`) qua `POST /api/studio/separate-stems` (`librosa` HPSS/Mid-Side hoặc Java DSP fallback).
 * `FR-STU-16`: **Multi-Param Web Audio Automation & A/B Chord Audition:** Hỗ trợ chuyển đổi & vẽ đường tự động hóa **`DYN | VOL | PAN | FILT | REVERB`** (`TrackState.automation`) chạy realtime trên Web Audio (`AudioParam.linearRampToValueAtTime`), kèm nút **Nghe thử hợp âm** trước khi áp dụng.
 * `FR-STU-17`: **Visual Pitch Curve Editor & Hardware WebMIDI:** Chỉnh sửa độ lệch cao độ bán âm (semitone nudge / scale snap) trực quan trong tab **`Auto-Tune DSP`**, và kết nối bàn phím **WebMIDI** (`navigator.requestMIDIAccess`) để ghi nốt trực tiếp trên Piano Roll.
-* `FR-STU-18`: **Custom `.sf2` SoundFont Upload:** Nạp bộ tiếng `.sf2` tùy chọn (`<= 50 MB`, xác thực header `RIFF`/`sfbk`) tại `/settings` để FluidSynth render MIDI với âm sắc riêng.
-* `FR-STU-19`: **Cloud Workspace, Quota & Public Demo Publishing (Phase 8):** Hỗ trợ chế độ Hybrid **Guest + JWT Auth**, đồng bộ metadata/state lên **PostgreSQL / H2 Local**, lưu audio master & bundle `.aimusic` trên **MinIO S3 / Local Fallback**, kiểm soát hạn mức ngày (**Quota `HTTP 429`**), xuất **FLAC / MP3 kèm ID3 tags**, và chia sẻ trang Demo công khai `/share/:slug` (hỗ trợ phát audio, đếm lượt nghe & **Remix trong Studio**).
+* `FR-STU-18`: **`FluidR3_GM.sf2` & Custom `.sf2` SoundFont Upload:** Sử dụng SoundFont mặc định **`FluidR3_GM.sf2`** và hỗ trợ nạp bộ tiếng Custom `.sf2` tùy chọn (`<= 50 MB`, xác thực header `RIFF`/`sfbk`) tại `/settings` để FluidSynth render MIDI với âm sắc riêng.
+* `FR-STU-19`: **Cloud Workspace, Quota, Social Showcase & Checkpoints (Phase 8–10):** Hỗ trợ chế độ Hybrid **Guest + JWT Auth**, đồng bộ metadata/state lên **PostgreSQL / H2 Local**, lưu audio master & bundle `.aimusic` trên **MinIO S3 / Local Fallback**, kiểm soát hạn mức ngày (**Quota `HTTP 429`**), xuất **FLAC / MP3 kèm ID3 tags** với **Target LUFS `-9 | -14 | -16`**, trang Producer **`/creators/:id`** & Follow Graph, chia sẻ trang Demo công khai `/share/:slug` (Trending, Likes, Timestamp Comments, badge **`Remix từ ...`**), **Named Version Checkpoints**, **Pinned Bar Notes** & **Per-Track Lock / Room Chat**; cùng **`GlobalMiniPlayer`**, `ErrorBoundary`, `404` & **R1–R3 Vocal Booth**.
+* `FR-STU-20`: **MIDI Expressive Engine (`Phase 11A`):** Cho phép áp dụng Humanize/Swing theo thể loại, chuyển thế bấm hợp âm (**Drop-2 / Open / Octave Voicing**), **Arpeggiator (`up`, `down`, `up_down`, `broken_chill`)** và chèn **Section Turnaround Drum Fills** qua `POST /api/studio/midi-transform`, Piano Roll / Step Sequencer và Copilot (`humanize_track`, `transform_midi`).
+* `FR-STU-21`: **Pro Audio FX Rack & Master Bus FX (`Phase 11B`):** Bổ sung per-track Compressor (`comp_threshold_db` `-60..0 dB`, `comp_ratio` `1..20:1`), Stereo Width (`0..200%`), Sidechain Ducking (`0..100%` theo Drums), Saturation Drive (`0..100%`) và Master Bus (`master_warmth`, `master_comp_amount`, `master_stereo_width`) đồng bộ giữa Web Audio, Python DSP Worker, Java Fallback, Console Mixer UI & **Tool #30 `set_fx_rack`**.
+* `FR-STU-22`: **Collab Sub-Note `midi_delta` & WebRTC Voice Room (`Phase 11C`):** Mở rộng WebSocket `/ws/collab` với frame **`midi_delta`** (`upsert`/`delete`/`replace`) đồng bộ trực tiếp từng nốt MIDI và **`webrtc_signal`** (`voice_state`/`offer`/`answer`/`ice`) cho **Voice Room WebRTC P2P** ngay trong Studio Collab Drawer.
+* `FR-STU-23`: **Account Security, Data Export, S3 Presigned URLs & OAuth2 Telemetry (`Phase 11D`):** Hỗ trợ **`POST /api/auth/change-password`**, **`GET /api/auth/export-data`**, **`ObjectStorageService.createPresignedGetUrl`** (AWS SigV4), OAuth2 readiness (`OAUTH_GOOGLE_CLIENT_ID` / `OAUTH_GITHUB_CLIENT_ID` $\rightarrow$ `Live OAuth Configured` vs `Local Sandbox Mode`), và `/api/health` trả `cloud.phase: "11A-11D"`.
 
 * **Phải có gì (`FR-STUDIO`):**
   * **Header điều khiển chung:** Play/Pause, Stop, Loop Region, đồng hồ thời gian + vị trí ô nhịp (`Bar:Beat`), BPM hiện tại, Key hiện tại, nút **Undo / Redo**, công cụ **Select / Cut (Kéo cắt) / Snap Grid**, nút **Auto-Mix/Master**, nút **Export**.
@@ -192,8 +196,8 @@ Không gian nghe thử, phối lại và chỉnh sửa đa lớp kết hợp gi�
   * **Đồng bộ phát đa track:** Sai số lệch pha/nhịp giữa các track khi Play/Loop phải nhỏ hơn **10 ms**; mọi track audio & MIDI đều neo theo chung 1 mốc `Bar 1, Beat 1 (t = 0.000s)`.
   * **Khóa track khi Regenerate cục bộ:** Khi bấm *Regenerate 1 track* (VD: Bass), hệ thống **cấm** làm thay đổi dữ liệu của các track khác (`Vocal`, `Drums`, `Harmony`) trừ khi người dùng chủ động sửa Hợp âm hoặc BPM.
   * **Ràng buộc sửa Hợp âm (Chord Re-arrange):** Nếu người dùng đổi hợp âm trên Chord Timeline, hệ thống phải đánh dấu cảnh báo *"Hòa âm chưa đồng bộ"* cho đến khi người dùng bấm *Cập nhật nhạc đệm* (hoặc tự động đồng bộ các track chưa bị khóa `Lock`), đồng thời cập nhật Key cho Auto-Tune nếu đang bật `Auto-Follow`.
-  * **Ràng buộc Chống vỡ tiếng (Anti-Clipping & Mastering):** Dù người dùng kéo volume từng track lên `120%`, Master Bus khi phát và Export **bắt buộc** đi qua Limiter sao cho đỉnh tín hiệu đầu ra không vượt quá **`-1.0 dBFS`** (mục tiêu loudness quanh **`-14 LUFS`**).
-  * **Giới hạn Undo/History:** Lưu tối thiểu **50 bước lịch sử** chỉnh sửa gần nhất trong Redis/RAM (`DEFAULT_MAX_UNDO = 50`, đồng bộ Studio client Undo stack) để quay lại khi cần.
+  * **Ràng buộc Chống vỡ tiếng & Target LUFS (Anti-Clipping & Mastering):** Dù người dùng kéo volume từng track lên `120%` hoặc bật **Pro Audio FX Rack / Master Warmth & Glue**, Master Bus khi phát và Export **bắt buộc** đi qua Limiter sao cho đỉnh tín hiệu đầu ra không vượt quá **`-1.0 dBFS`** với mục tiêu **Target LUFS `-9 | -14 | -16`** (mặc định `-14.0 LUFS`).
+  * **Giới hạn Undo/History & Độ dài Bài:** Lưu tối thiểu **50 bước lịch sử** chỉnh sửa gần nhất trong Redis/RAM (`DEFAULT_MAX_UNDO = 50`, đồng bộ Studio client Undo stack) và giới hạn độ dài render tối đa **`<= 256` bars** (`HTTP 400` nếu vượt ngưỡng).
   * **Ràng buộc Export:**
     * Không cho phép xuất file nếu **tất cả các track đều đang bị Mute** (cảnh báo người dùng).
     * Xuất `Stems` phải đóng gói thành `.zip` chứa các file `.wav` có **cùng độ dài chính xác** từ `00:00` để khi kéo vào FL Studio/Ableton không bị lệch nhịp.
@@ -216,7 +220,7 @@ flowchart TD
 
     ChooseMode --> MelodyMode["Giai dieu: Preserve Original hoac AI Enhance"]
     ChooseMode --> OutputMode["Dau ra: Accompaniment Only hoac Full Song"]
-    MelodyMode --> Generate["6. Multi-Agent Phoi khi & QA (Timeout 60s, max 2 vong)"]
+    MelodyMode --> Generate["6. Multi-Agent Phoi khi & QA (Timeout 120s, max 2 vong)"]
     OutputMode --> Generate
 
     Generate --> Preview["7. Quick Preview: Nghe thu Giong moc+Beat / Auto-Tune / AI Mix"]
@@ -235,11 +239,11 @@ flowchart TD
 
 | Hạng mục | Yêu cầu cụ thể |
 | :--- | :--- |
-| **Phạm vi sử dụng, Auth & Nguồn AI (Hybrid SaaS + Dual LLM)** | Mặc định dùng ngay ở chế độ **Guest**, hoặc đăng ký/đăng nhập **HS256 JWT (`PBKDF2WithHmacSHA256` + Local OAuth Sandbox)** để cách ly dự án riêng tư (`HTTP 403`), theo dõi hạn mức **Quota (`429`)** và xuất bản công khai. Hỗ trợ cấu hình song song cả **Gemini API** và **OpenAI API** qua file `.env` hoặc Settings UI (**không** tải model LLM nặng về ổ đĩa). |
-| **Lưu trữ bền vững & Nhẹ ổ đĩa** | Áp dụng cơ chế lưu đa tầng: (1) **Browser `IndexedDB`** Auto-Save mỗi 7s; (2) **Redis** giữ hot state & Undo History (50 bước); (3) **PostgreSQL + Embedded H2 Fallback** (`CloudDatabaseService`) & **MinIO S3 + Local Fallback** (`ObjectStorageService`) lưu bền vững `.aimusic` + Master audio (`FLAC` / `MP3` ID3 / `WAV`). |
-| **Đồng bộ nhịp & thời gian (Audio-MIDI Sync)** | Mọi track audio (Vocal/Hum, bản thu đè Overdub, Audio Clip) và track MIDI sinh ra phải chung một mốc lưới nhịp (Tempo Grid) và mốc bắt đầu `t = 0`, sai số `< 10 ms`, có bù độ trễ mic khi thu đè lên beat. |
-| **Mastering & Bảo vệ tín hiệu** | Tích hợp Limiter trên Master Bus (`Peak <= -1.0 dBFS`) và AI cân bằng Gain để không vỡ tiếng khi trộn nhiều track hoặc xuất file. |
-| **Timeout, Hủy & Fallback** | Mỗi job Multi-Agent có timeout tối đa **60 giây**, hỗ trợ nút **Cancel** hủy ngang an toàn. Vòng lặp QA giới hạn tối đa **2 vòng**; nếu hết vòng vẫn chưa hoàn hảo thì trả về **Best-effort Fallback** kèm cảnh báo nhẹ. |
+| **Phạm vi sử dụng, Auth & Nguồn AI (Hybrid SaaS + Dual LLM)** | Mặc định dùng ngay ở chế độ **Guest**, hoặc đăng ký/đăng nhập **HS256 JWT (`PBKDF2WithHmacSHA256` + `change-password` + `export-data` + OAuth2 Readiness / Local OAuth Sandbox)** để cách ly dự án riêng tư (`HTTP 403`), theo dõi hạn mức **Quota (`429`)** và xuất bản công khai. Hỗ trợ cấu hình song song cả **Gemini API** và **OpenAI API** qua file `.env` hoặc Settings UI (**không** tải model LLM nặng về ổ đĩa), triển khai Docker Compose **7 services** với `--profile full`. |
+| **Lưu trữ bền vững & Nhẹ ổ đĩa** | Áp dụng cơ chế lưu đa tầng: (1) **Browser `IndexedDB`** Auto-Save mỗi 7s; (2) **Redis** giữ hot state & Undo History (**50 bước**); (3) **PostgreSQL + Embedded H2 Fallback** (`CloudDatabaseService`) & **MinIO S3 (SigV4 + Presigned URLs) + Local Fallback** (`ObjectStorageService`) lưu bền vững `.aimusic` + Master audio (`FLAC` / `MP3` ID3 / `WAV`). |
+| **Đồng bộ nhịp & thời gian (Audio-MIDI Sync)** | Mọi track audio (Vocal/Hum, bản thu đè Overdub, Audio Clip) và track MIDI sinh ra phải chung một mốc lưới nhịp (Tempo Grid) và mốc bắt đầu `t = 0`, sai số `< 10 ms`, có bù độ trễ mic khi thu đè lên beat, hỗ trợ tới `256` bars. |
+| **Mastering & Bảo vệ tín hiệu** | Tích hợp **Pro Audio FX Rack + Master FX Bus** & Limiter trên Master Bus (`Peak <= -1.0 dBFS`, **Target LUFS `-9 \| -14 \| -16`**) và AI cân bằng Gain để không vỡ tiếng khi trộn nhiều track hoặc xuất file. |
+| **Timeout, Hủy, Upload & Fallback** | Mỗi bước Multi-Agent có timeout tối đa **120 giây** (`JOB_TIMEOUT_SECONDS=120.0`), hỗ trợ nút **Cancel** hủy ngang an toàn. Vòng lặp QA giới hạn tối đa **2 vòng**; nếu hết vòng vẫn chưa hoàn hảo thì trả về **Best-effort Fallback**. Upload audio tối đa `50 MB` (`55 MB` multipart), `/api/coach/chat/audio <= 20 MB`, SoundFont mặc định `FluidR3_GM.sf2` / Custom `.sf2 <= 50 MB`. |
 
 ---
 

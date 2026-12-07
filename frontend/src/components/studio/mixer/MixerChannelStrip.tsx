@@ -1,4 +1,7 @@
+import { useState } from 'react';
+import { getAudioEngine } from '@/lib/audio/player';
 import type { AudioTrackState, MidiTrackState, ProjectState } from '@/types/project';
+import type { ChannelFxPatch } from '../ConsoleMixerPanel';
 import { CHANNEL_ACCENT, dbToSegmentCount } from './meterUtils';
 
 type ChannelTrack = AudioTrackState | MidiTrackState;
@@ -11,6 +14,7 @@ interface MixerChannelStripProps {
   isPlaying: boolean;
   onToggleTrackFlag: (trackId: string, field: 'mute' | 'solo') => void;
   onMutateWithUndo: (updater: (prev: ProjectState) => ProjectState) => void;
+  onUpdateProject?: (updater: (prev: ProjectState) => ProjectState) => void;
   onChannelEq: (
     trackId: string,
     eqPatch: { lowDb?: number; midDb?: number; highDb?: number },
@@ -21,6 +25,7 @@ interface MixerChannelStripProps {
     sendPatch: { reverbSend?: number; delaySend?: number },
     withUndo?: boolean
   ) => void;
+  onChannelFx?: (trackId: string, fxPatch: ChannelFxPatch, withUndo?: boolean) => void;
   onTrackVolumePan: (trackId: string, field: 'volume' | 'pan', value: number) => void;
 }
 
@@ -32,10 +37,13 @@ export default function MixerChannelStrip({
   isPlaying,
   onToggleTrackFlag,
   onMutateWithUndo,
+  onUpdateProject,
   onChannelEq,
   onChannelSend,
+  onChannelFx,
   onTrackVolumePan,
 }: MixerChannelStripProps) {
+  const [fxOpen, setFxOpen] = useState(false);
   const volPct = Math.round((track.volume ?? 0.85) * 100);
   const panVal = Math.round((track.pan ?? 0) * 100);
   const approxDb = volPct <= 0 ? '-∞ dB' : `${(20 * Math.log10(volPct / 100)).toFixed(1)} dB`;
@@ -50,6 +58,101 @@ export default function MixerChannelStrip({
   const revPct = Math.round((track.reverb_send ?? 0) * 100);
   const dlyPct = Math.round((track.delay_send ?? 0) * 100);
   const hasSendChange = revPct > 0 || dlyPct > 0;
+
+  const compRatio = Number((track.comp_ratio ?? 1.0).toFixed(1));
+  const satPct = Math.round((track.saturation ?? 0) * 100);
+  const widthPct = Math.round((track.stereo_width ?? 1.0) * 100);
+  const duckPct = Math.round((track.sidechain_duck ?? 0) * 100);
+  const hasFxChange =
+    compRatio > 1.05 ||
+    Math.abs((track.comp_threshold_db ?? -18) + 18) > 0.5 ||
+    satPct > 0 ||
+    widthPct !== 100 ||
+    duckPct > 0;
+
+  const applyChannelFx = (fxPatch: ChannelFxPatch, withUndo = false) => {
+    if (onChannelFx) {
+      onChannelFx(trackId, fxPatch, withUndo);
+      return;
+    }
+    const mutate = withUndo || !onUpdateProject ? onMutateWithUndo : onUpdateProject;
+    mutate((p) => {
+      const curr = p.tracks[trackId];
+      if (!curr) return p;
+      return {
+        ...p,
+        tracks: {
+          ...p.tracks,
+          [trackId]: {
+            ...curr,
+            ...fxPatch,
+          },
+        },
+      };
+    });
+    getAudioEngine().setChannelFx(trackId, {
+      compThresholdDb: fxPatch.comp_threshold_db,
+      compRatio: fxPatch.comp_ratio,
+      stereoWidth: fxPatch.stereo_width,
+      sidechainDuck: fxPatch.sidechain_duck,
+      saturation: fxPatch.saturation,
+    });
+  };
+
+  const fxSliders = [
+    {
+      id: 'comp-ratio',
+      code: 'CMP',
+      label: `Comp Ratio ${trackId}`,
+      min: 1,
+      max: 20,
+      step: 0.5,
+      value: compRatio,
+      display: `${compRatio.toFixed(1)}:1`,
+      accent: 'accent-emerald-400',
+      labelCls: 'text-emerald-300',
+      onChange: (val: number) => applyChannelFx({ comp_ratio: val }),
+    },
+    {
+      id: 'drive',
+      code: 'DRV',
+      label: `Drive ${trackId}`,
+      min: 0,
+      max: 100,
+      step: 1,
+      value: satPct,
+      display: `${satPct}%`,
+      accent: 'accent-orange-400',
+      labelCls: 'text-orange-300',
+      onChange: (val: number) => applyChannelFx({ saturation: val / 100 }),
+    },
+    {
+      id: 'width',
+      code: 'WID',
+      label: `Width ${trackId}`,
+      min: 0,
+      max: 200,
+      step: 5,
+      value: widthPct,
+      display: `${widthPct}%`,
+      accent: 'accent-cyan-400',
+      labelCls: 'text-cyan-300',
+      onChange: (val: number) => applyChannelFx({ stereo_width: val / 100 }),
+    },
+    {
+      id: 'duck',
+      code: 'DCK',
+      label: `Duck ${trackId}`,
+      min: 0,
+      max: 100,
+      step: 1,
+      value: duckPct,
+      display: `${duckPct}%`,
+      accent: 'accent-fuchsia-400',
+      labelCls: 'text-fuchsia-300',
+      onChange: (val: number) => applyChannelFx({ sidechain_duck: val / 100 }),
+    },
+  ];
 
   return (
     <div className="flex min-w-[122px] flex-1 flex-col justify-between overflow-hidden rounded-lg border border-white/10 bg-[#1b1e25] p-1.5">
@@ -216,6 +319,69 @@ export default function MixerChannelStrip({
               <span className="w-6 shrink-0 text-right tabular-nums text-slate-300">{dlyPct}%</span>
             </div>
           </div>
+
+        {/* Collapsible Per-Channel FX Rack (Comp Ratio, Drive, Width, Duck) */}
+        <div className="min-w-0 space-y-0.5 rounded border border-emerald-500/20 bg-emerald-950/15 px-1.5 py-0.5">
+          <div className="flex min-h-[20px] items-center justify-between gap-1 text-[8px] font-bold uppercase tracking-wider">
+            <button
+              type="button"
+              onClick={() => setFxOpen((v) => !v)}
+              aria-expanded={fxOpen}
+              aria-label={`FX Rack ${trackId}`}
+              className="flex min-h-[24px] flex-1 items-center gap-1 text-left text-emerald-300 hover:text-emerald-200"
+            >
+              <span>{fxOpen ? '▾' : '▸'}</span>
+              <span>FX Rack</span>
+              {hasFxChange && (
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" title="FX Active" />
+              )}
+            </button>
+            {hasFxChange && (
+              <button
+                type="button"
+                onClick={() =>
+                  applyChannelFx(
+                    {
+                      comp_threshold_db: -18,
+                      comp_ratio: 1,
+                      stereo_width: 1,
+                      sidechain_duck: 0,
+                      saturation: 0,
+                    },
+                    true
+                  )
+                }
+                className="min-h-[24px] px-1 text-[9px] text-amber-300 hover:text-amber-200"
+              >
+                Reset
+              </button>
+            )}
+          </div>
+          {fxOpen && (
+            <div className="space-y-0.5 pb-0.5">
+              {fxSliders.map((ctrl) => (
+                <div key={ctrl.id} className="flex min-w-0 items-center gap-1 font-mono text-[8px]">
+                  <span className={`w-5 shrink-0 ${ctrl.labelCls}`}>{ctrl.code}</span>
+                  <input
+                    id={`mixer-fx-${ctrl.id}-${trackId}`}
+                    name={`mixerFx_${ctrl.id}_${trackId}`}
+                    aria-label={ctrl.label}
+                    type="range"
+                    min={ctrl.min}
+                    max={ctrl.max}
+                    step={ctrl.step}
+                    value={ctrl.value}
+                    onChange={(e) => ctrl.onChange(Number(e.target.value))}
+                    className={`min-h-[24px] w-full min-w-0 flex-1 cursor-pointer ${ctrl.accent}`}
+                  />
+                  <span className="w-7 shrink-0 text-right tabular-nums text-slate-300">
+                    {ctrl.display}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
 
         {/* Pan Control */}
         <div className="min-w-0 space-y-0.5">

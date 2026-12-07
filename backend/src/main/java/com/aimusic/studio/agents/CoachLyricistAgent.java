@@ -367,6 +367,7 @@ public class CoachLyricistAgent {
             case "export_project" -> "Xuất file " + String.valueOf(args.getOrDefault("format", "mp3")).toUpperCase(Locale.ROOT);
             case "separate_stems" -> "Tách Stem Vocal & Beat từ audio gốc";
             case "set_automation" -> "Vẽ Automation " + args.getOrDefault("parameter", "volume") + " track " + args.getOrDefault("track_id", "vocal");
+            case "set_fx_rack" -> "Chỉnh FX Rack track " + args.getOrDefault("track_id", "vocal");
             case "save_checkpoint" -> "Lưu Version Checkpoint";
             case "humanize_track" -> "Humanize & Swing track " + args.getOrDefault("track_id", "harmony");
             case "transform_midi" -> "Biến tấu MIDI (" + args.getOrDefault("operation", "revoice") + ") trên " + args.getOrDefault("track_id", "harmony");
@@ -853,6 +854,9 @@ public class CoachLyricistAgent {
         if ("export_project".equals(act) && p != null) {
             return "export_project:" + p.getOrDefault("format", "");
         }
+        if ("set_fx_rack".equals(act) && p != null) {
+            return "set_fx_rack:" + p.getOrDefault("track_id", "vocal");
+        }
         return a.getId() != null ? a.getId() : act;
     }
 
@@ -984,7 +988,19 @@ public class CoachLyricistAgent {
                                             "value", Map.of("type", "NUMBER")
                                     )
                             ))
-                    ), List.of("track_id", "parameter", "points"))
+                    ), List.of("track_id", "parameter", "points")),
+            toolDecl("set_fx_rack", "Configure per-track Dynamics Compressor, Stereo Width, Kick-linked Sidechain Ducking, Saturation, and optional Master FX Rack parameters",
+                    Map.ofEntries(
+                            Map.entry("track_id", Map.of("type", "STRING", "description", "vocal|texture|drums|bass|harmony|lead")),
+                            Map.entry("comp_threshold_db", Map.of("type", "NUMBER", "description", "-60.0 to 0.0 dB")),
+                            Map.entry("comp_ratio", Map.of("type", "NUMBER", "description", "1.0 (bypass) to 20.0")),
+                            Map.entry("stereo_width", Map.of("type", "NUMBER", "description", "0.0 (mono) to 2.0 (wide)")),
+                            Map.entry("sidechain_duck", Map.of("type", "NUMBER", "description", "0.0 to 1.0")),
+                            Map.entry("saturation", Map.of("type", "NUMBER", "description", "0.0 to 1.0")),
+                            Map.entry("master_comp_amount", Map.of("type", "NUMBER", "description", "0.0 to 1.0")),
+                            Map.entry("master_stereo_width", Map.of("type", "NUMBER", "description", "0.5 to 2.0")),
+                            Map.entry("master_warmth", Map.of("type", "NUMBER", "description", "0.0 to 1.0"))
+                    ), List.of("track_id"))
     );
 
     private static Map<String, Object> toolDecl(String name, String description, Map<String, Object> properties, List<String> required) {

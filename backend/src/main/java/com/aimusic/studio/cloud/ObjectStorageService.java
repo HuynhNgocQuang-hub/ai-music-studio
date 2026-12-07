@@ -9,6 +9,7 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.io.IOException;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -85,7 +86,55 @@ public class ObjectStorageService {
         info.put("object_storage_backend", getBackendName());
         info.put("object_storage_connected", s3Connected.get());
         info.put("bucket", bucket);
+        info.put("presigned_urls_supported", isS3Connected());
         return info;
+    }
+
+    /**
+     * Convenience overload generating a presigned GET URL with a 15-minute (900s) expiry.
+     */
+    public Optional<String> createPresignedGetUrl(String key) {
+        return createPresignedGetUrl(key, 900);
+    }
+
+    /**
+     * Generates an AWS SigV4 query-parameter presigned GET URL when S3/MinIO is actively connected
+     * and non-memory fallback mode is enabled; otherwise returns empty.
+     */
+    public Optional<String> createPresignedGetUrl(String key, int expiresSeconds) {
+        if (!s3Connected.get() || memoryFallbackOnly || s3Endpoint.isEmpty() || key == null || key.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            URI endpointUri = URI.create(s3Endpoint);
+            String host = resolveHost(endpointUri);
+            if (host == null || host.isBlank()) {
+                return Optional.empty();
+            }
+            String cleanKey = sanitizeKey(key);
+            String canonicalUri = "/" + bucket + "/" + cleanKey;
+            int clampedExpires = Math.max(1, Math.min(604800, expiresSeconds));
+
+            ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
+            String amzDate = AMZ_DATE_FMT.format(now);
+            String dateStamp = DATE_STAMP_FMT.format(now);
+            String scope = dateStamp + "/us-east-1/s3/aws4_request";
+
+            String canonicalQuery = "X-Amz-Algorithm=AWS4-HMAC-SHA256"
+                    + "&X-Amz-Credential=" + urlEncodeRfc3986(accessKey + "/" + scope)
+                    + "&X-Amz-Date=" + amzDate
+                    + "&X-Amz-Expires=" + clampedExpires
+                    + "&X-Amz-SignedHeaders=host";
+
+            String canonicalRequest = "GET\n" + canonicalUri + "\n" + canonicalQuery + "\n"
+                    + "host:" + host + "\n\n" + "host\n" + "UNSIGNED-PAYLOAD";
+
+            String signature = signV4(canonicalRequest, amzDate, dateStamp, scope);
+            return Optional.of(s3Endpoint + canonicalUri + "?" + canonicalQuery + "&X-Amz-Signature=" + signature);
+        } catch (Exception ex) {
+            log.debug("Failed to generate presigned GET URL for {}: {}", key, ex.getMessage());
+            return Optional.empty();
+        }
     }
 
     public String putObject(String key, byte[] data, String contentType) {
@@ -188,9 +237,7 @@ public class ObjectStorageService {
 
     private HttpResponse<byte[]> signedS3Request(String method, String canonicalUri, byte[] body, String contentType) throws Exception {
         URI endpointUri = URI.create(s3Endpoint);
-        String host = endpointUri.getPort() > 0
-                ? endpointUri.getHost() + ":" + endpointUri.getPort()
-                : endpointUri.getHost();
+        String host = resolveHost(endpointUri);
         ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
         String amzDate = AMZ_DATE_FMT.format(now);
         String dateStamp = DATE_STAMP_FMT.format(now);
@@ -204,11 +251,7 @@ public class ObjectStorageService {
                 + canonicalHeaders + "\n" + signedHeaders + "\n" + payloadHash;
 
         String scope = dateStamp + "/us-east-1/s3/aws4_request";
-        String stringToSign = "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n"
-                + sha256Hex(canonicalRequest.getBytes(StandardCharsets.UTF_8));
-
-        byte[] signingKey = getSignatureKey(secretKey, dateStamp, "us-east-1", "s3");
-        String signature = HexFormat.of().formatHex(hmacSha256(signingKey, stringToSign));
+        String signature = signV4(canonicalRequest, amzDate, dateStamp, scope);
         String authorization = "AWS4-HMAC-SHA256 Credential=" + accessKey + "/" + scope
                 + ", SignedHeaders=" + signedHeaders + ", Signature=" + signature;
 
@@ -266,6 +309,29 @@ public class ObjectStorageService {
             throw new IllegalArgumentException("Invalid object storage key.");
         }
         return resolved;
+    }
+
+    private String signV4(String canonicalRequest, String amzDate, String dateStamp, String scope) throws Exception {
+        String stringToSign = "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n"
+                + sha256Hex(canonicalRequest.getBytes(StandardCharsets.UTF_8));
+        byte[] signingKey = getSignatureKey(secretKey, dateStamp, "us-east-1", "s3");
+        return HexFormat.of().formatHex(hmacSha256(signingKey, stringToSign));
+    }
+
+    private static String resolveHost(URI endpointUri) {
+        if (endpointUri == null || endpointUri.getHost() == null) {
+            return "";
+        }
+        return endpointUri.getPort() > 0
+                ? endpointUri.getHost() + ":" + endpointUri.getPort()
+                : endpointUri.getHost();
+    }
+
+    private static String urlEncodeRfc3986(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8)
+                .replace("+", "%20")
+                .replace("*", "%2A")
+                .replace("%7E", "~");
     }
 
     private static String sanitizeKey(String rawKey) {

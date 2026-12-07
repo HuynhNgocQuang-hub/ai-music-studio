@@ -89,6 +89,11 @@ class TrackState(_WorkerBaseModel):
     high_db: float = Field(default=0.0, ge=-12.0, le=12.0)
     reverb_send: float = Field(default=0.0, ge=0.0, le=1.0)
     delay_send: float = Field(default=0.0, ge=0.0, le=1.0)
+    comp_threshold_db: float = Field(default=-18.0, ge=-60.0, le=0.0)
+    comp_ratio: float = Field(default=1.0, ge=1.0, le=20.0)
+    stereo_width: float = Field(default=1.0, ge=0.0, le=2.0)
+    sidechain_duck: float = Field(default=0.0, ge=0.0, le=1.0)
+    saturation: float = Field(default=0.0, ge=0.0, le=1.0)
     instrument: Optional[str] = None
     clips: list[AudioClip] = Field(default_factory=list)
     notes: list[MidiNote] = Field(default_factory=list)
@@ -101,6 +106,9 @@ class MasteringSettings(_WorkerBaseModel):
     auto_mix_enabled: bool = True
     limiter_ceiling_db: float = Field(default=-1.0, le=-1.0)
     target_lufs: float = -14.0
+    master_comp_amount: float = Field(default=0.0, ge=0.0, le=1.0)
+    master_stereo_width: float = Field(default=1.0, ge=0.5, le=2.0)
+    master_warmth: float = Field(default=0.0, ge=0.0, le=1.0)
 
     @field_validator("limiter_ceiling_db")
     @classmethod

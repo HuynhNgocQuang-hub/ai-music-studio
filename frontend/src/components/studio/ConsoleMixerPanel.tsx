@@ -4,6 +4,20 @@ import MixerChannelStrip from './mixer/MixerChannelStrip';
 import MixerFxBusPanel from './mixer/MixerFxBusPanel';
 import MixerMasterStrip from './mixer/MixerMasterStrip';
 
+export interface ChannelFxPatch {
+  comp_threshold_db?: number;
+  comp_ratio?: number;
+  stereo_width?: number;
+  sidechain_duck?: number;
+  saturation?: number;
+}
+
+export interface MasterFxPatch {
+  master_comp_amount?: number;
+  master_stereo_width?: number;
+  master_warmth?: number;
+}
+
 interface ConsoleMixerPanelProps {
   project: ProjectState;
   trackKeys: string[];
@@ -24,6 +38,8 @@ interface ConsoleMixerPanelProps {
     sendPatch: { reverbSend?: number; delaySend?: number },
     withUndo?: boolean
   ) => void;
+  onChannelFx?: (trackId: string, fxPatch: ChannelFxPatch, withUndo?: boolean) => void;
+  onMasterFx?: (patch: MasterFxPatch, withUndo?: boolean) => void;
   onTrackVolumePan: (trackId: string, field: 'volume' | 'pan', value: number) => void;
   onFxBusChange: (patch: Partial<{ reverbReturn: number; delayReturn: number; bypassed: boolean }>) => void;
   onAutoMix: () => void;
@@ -41,6 +57,8 @@ export default function ConsoleMixerPanel({
   onUpdateProject,
   onChannelEq,
   onChannelSend,
+  onChannelFx,
+  onMasterFx,
   onTrackVolumePan,
   onFxBusChange,
   onAutoMix,
@@ -78,8 +96,10 @@ export default function ConsoleMixerPanel({
             isPlaying={transport.isPlaying}
             onToggleTrackFlag={onToggleTrackFlag}
             onMutateWithUndo={onMutateWithUndo}
+            onUpdateProject={onUpdateProject}
             onChannelEq={onChannelEq}
             onChannelSend={onChannelSend}
+            onChannelFx={onChannelFx}
             onTrackVolumePan={onTrackVolumePan}
           />
         );
@@ -99,6 +119,7 @@ export default function ConsoleMixerPanel({
         autoMixBusy={autoMixBusy}
         onMutateWithUndo={onMutateWithUndo}
         onUpdateProject={onUpdateProject}
+        onMasterFx={onMasterFx}
         onAutoMix={onAutoMix}
       />
     </div>

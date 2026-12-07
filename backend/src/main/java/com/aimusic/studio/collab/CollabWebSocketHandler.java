@@ -3,7 +3,9 @@ package com.aimusic.studio.collab;
 import com.aimusic.studio.cloud.CloudProjectAccessService;
 import com.aimusic.studio.cloud.JwtService;
 import com.aimusic.studio.cloud.UserPrincipal;
+import com.aimusic.studio.model.MidiNote;
 import com.aimusic.studio.model.ProjectState;
+import com.aimusic.studio.model.TrackState;
 import com.aimusic.studio.store.ProjectStateStore;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -14,9 +16,14 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 import org.springframework.web.util.UriComponentsBuilder;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -33,6 +40,14 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
     }
 
     private record SessionContext(String projectId, String clientId, String userId, String displayName, String role) {}
+
+    private record NoteKey(long startBeatsMilli, int pitch) {
+        static NoteKey of(MidiNote note) {
+            return new NoteKey(Math.round(note.getStartBeat() * 1000.0), note.getPitch());
+        }
+    }
+
+    private static final Set<String> SUPPORTED_SIGNAL_TYPES = Set.of("offer", "answer", "ice", "voice_state");
 
     private final CollabRoomService roomService;
     private final JwtService jwtService;
@@ -61,7 +76,9 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
                 "track_lock", this::handleTrackLockFrame,
                 "room_chat", this::handleRoomChatFrame,
                 "transport_cue", this::handleTransportCueFrame,
-                "state_sync", this::handleStateSyncFrame
+                "state_sync", this::handleStateSyncFrame,
+                "midi_delta", this::handleMidiDeltaFrame,
+                "webrtc_signal", this::handleWebRtcSignalFrame
         );
     }
 
@@ -254,11 +271,7 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
                     incoming.setShareSlug(prev.getShareSlug());
                     incoming.setPublishedAt(prev.getPublishedAt());
                 } else {
-                    String fallbackOwner = ctx.userId() != null && ctx.userId().startsWith("u_") ? ctx.userId() : "guest";
-                    incoming.setOwnerId(fallbackOwner);
-                    incoming.setVisibility("private");
-                    incoming.setShareSlug(null);
-                    incoming.setPublishedAt(null);
+                    initFallbackMetadata(incoming, ctx);
                 }
                 saved = store.saveProject(incoming);
                 projectAccess.mirrorToCloud(saved, null);
@@ -274,6 +287,155 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
         } catch (Exception ex) {
             roomService.sendDirect(session, Map.of("type", "error", "detail", "Invalid state_sync payload."));
         }
+    }
+
+    /**
+     * Applies sub-note MIDI deltas (upsert, delete, replace) to a single track while
+     * enforcing soft track locks, bumping room revision, persisting state, and broadcasting.
+     */
+    private void handleMidiDeltaFrame(WebSocketSession session, SessionContext ctx, Map<String, Object> msg) {
+        String trackId = trimOrNull(msg.get("track_id") instanceof String s ? s : null);
+        if (trackId == null) {
+            roomService.sendDirect(session, Map.of("type", "error", "detail", "Missing track_id for midi_delta."));
+            return;
+        }
+        String rawOp = trimOrNull(msg.get("op") instanceof String s ? s : null);
+        String op = rawOp != null ? rawOp.toLowerCase(Locale.ROOT) : "upsert";
+        if (!"upsert".equals(op) && !"delete".equals(op) && !"replace".equals(op)) {
+            roomService.sendDirect(session, Map.of("type", "error", "detail", "Unsupported midi_delta op: " + op));
+            return;
+        }
+        List<MidiNote> incomingNotes;
+        try {
+            Object notesObj = msg.get("notes");
+            incomingNotes = notesObj != null
+                    ? objectMapper.convertValue(notesObj, new TypeReference<>() {})
+                    : List.of();
+            if (incomingNotes == null) incomingNotes = List.of();
+        } catch (Exception ex) {
+            roomService.sendDirect(session, Map.of("type", "error", "detail", "Invalid midi_delta notes payload."));
+            return;
+        }
+
+        Object lock = projectSyncLocks.computeIfAbsent(ctx.projectId(), k -> new Object());
+        synchronized (lock) {
+            Optional<CollabRoomService.RoomState> roomOpt = roomService.findRoom(ctx.projectId());
+            if (roomOpt.isPresent()) {
+                CollabRoomService.TrackLockInfo trackLock = roomOpt.get().trackLocks.get(trackId);
+                if (trackLock != null && !trackLock.clientId().equals(ctx.clientId())) {
+                    roomService.sendDirect(session, Map.of(
+                            "type", "error",
+                            "detail", "Track '" + trackId + "' đang được khóa bởi " + trackLock.displayName() + "."
+                    ));
+                    return;
+                }
+            }
+
+            ProjectState state = projectAccess.findOrRehydrate(ctx.projectId()).orElseGet(() -> {
+                ProjectState created = ProjectState.createDefault(ctx.projectId(), null);
+                initFallbackMetadata(created, ctx);
+                return created;
+            });
+            Map<String, TrackState> tracks = state.getTracks();
+            if (tracks == null) {
+                tracks = ProjectState.defaultTracks();
+                state.setTracks(tracks);
+            }
+            TrackState track = tracks.computeIfAbsent(trackId, k -> TrackState.midiTrack("grand_piano", 0.85, 0.0));
+            applyMidiDelta(track, op, incomingNotes);
+
+            long rev = roomService.bumpRevision(ctx.projectId());
+            ProjectState saved = store.saveProject(state);
+            projectAccess.mirrorToCloud(saved, null);
+
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("type", "midi_delta");
+            out.put("project_id", ctx.projectId());
+            out.put("client_id", ctx.clientId());
+            out.put("display_name", ctx.displayName());
+            out.put("revision", rev);
+            out.put("track_id", trackId);
+            out.put("op", op);
+            out.put("notes", incomingNotes);
+            roomService.broadcast(ctx.projectId(), out, session.getId());
+        }
+    }
+
+    /**
+     * Relays WebRTC SDP/ICE and voice presence signaling frames either directly to
+     * target to_client_id when present in the room or broadcast to other room peers.
+     */
+    private void handleWebRtcSignalFrame(WebSocketSession session, SessionContext ctx, Map<String, Object> msg) {
+        String rawSignal = trimOrNull(msg.get("signal_type") instanceof String s ? s : null);
+        if (rawSignal == null) {
+            roomService.sendDirect(session, Map.of("type", "error", "detail", "Missing signal_type for webrtc_signal."));
+            return;
+        }
+        String signalType = rawSignal.toLowerCase(Locale.ROOT);
+        if (!SUPPORTED_SIGNAL_TYPES.contains(signalType)) {
+            roomService.sendDirect(session, Map.of("type", "error", "detail", "Unsupported webrtc_signal signal_type: " + rawSignal));
+            return;
+        }
+        String toClientId = trimOrNull(msg.get("to_client_id") instanceof String s ? s : null);
+        Object payload = msg.get("payload");
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("type", "webrtc_signal");
+        out.put("project_id", ctx.projectId());
+        out.put("client_id", ctx.clientId());
+        out.put("display_name", ctx.displayName());
+        out.put("signal_type", signalType);
+        out.put("to_client_id", toClientId);
+        out.put("payload", payload);
+
+        if (toClientId != null && roomService.sendToClient(ctx.projectId(), toClientId, out)) {
+            return;
+        }
+        roomService.broadcast(ctx.projectId(), out, session.getId());
+    }
+
+    private static void applyMidiDelta(TrackState track, String op, List<MidiNote> incomingNotes) {
+        List<MidiNote> current = track.getNotes() != null ? track.getNotes() : List.of();
+        switch (op) {
+            case "replace" -> {
+                List<MidiNote> next = new ArrayList<>(incomingNotes.size());
+                for (MidiNote n : incomingNotes) {
+                    if (n != null) next.add(n.copy());
+                }
+                track.setNotes(next);
+            }
+            case "delete" -> {
+                Set<NoteKey> toDelete = new HashSet<>();
+                for (MidiNote n : incomingNotes) {
+                    if (n != null) toDelete.add(NoteKey.of(n));
+                }
+                List<MidiNote> remaining = new ArrayList<>(current.size());
+                for (MidiNote existing : current) {
+                    if (existing != null && !toDelete.contains(NoteKey.of(existing))) {
+                        remaining.add(existing);
+                    }
+                }
+                track.setNotes(remaining);
+            }
+            default -> {
+                Map<NoteKey, MidiNote> merged = new LinkedHashMap<>();
+                for (MidiNote existing : current) {
+                    if (existing != null) merged.put(NoteKey.of(existing), existing);
+                }
+                for (MidiNote incoming : incomingNotes) {
+                    if (incoming != null) merged.put(NoteKey.of(incoming), incoming.copy());
+                }
+                track.setNotes(new ArrayList<>(merged.values()));
+            }
+        }
+    }
+
+    private static void initFallbackMetadata(ProjectState state, SessionContext ctx) {
+        String fallbackOwner = ctx.userId() != null && ctx.userId().startsWith("u_") ? ctx.userId() : "guest";
+        state.setOwnerId(fallbackOwner);
+        state.setVisibility("private");
+        state.setShareSlug(null);
+        state.setPublishedAt(null);
     }
 
     @Override

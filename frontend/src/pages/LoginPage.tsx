@@ -80,6 +80,9 @@ export default function LoginPage() {
 
   const storageMb = quota ? (quota.storage_used_bytes / (1024 * 1024)).toFixed(2) : '0.00';
   const storageLimitMb = quota ? Math.round(quota.storage_limit_bytes / (1024 * 1024)) : 100;
+  const oauthProvidersConfigured = (
+    cloud as { oauth_providers_configured?: { google?: boolean; github?: boolean } } | null
+  )?.oauth_providers_configured;
 
   return (
     <div className="mx-auto flex min-h-[calc(100vh-8rem)] max-w-md flex-col justify-center py-4">
@@ -277,26 +280,47 @@ export default function LoginPage() {
             </form>
 
             <div className="mt-4 border-t border-white/10 pt-3.5">
-              <p className="mb-2 text-[10px] text-slate-400">
-                Hoặc dùng Local OAuth Sandbox để đăng nhập thử nhanh:
+              <p className="mb-2.5 text-[10px] text-slate-400">
+                Đăng nhập nhanh qua OAuth2 hoặc Local OAuth Sandbox:
               </p>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleOAuth('google')}
-                  className="flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#1d2129] py-2 text-xs font-medium text-slate-200 hover:bg-white/10"
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-amber-400" /> Google Sandbox
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleOAuth('github')}
-                  className="flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#1d2129] py-2 text-xs font-medium text-slate-200 hover:bg-white/10"
-                >
-                  <Cloud className="h-3.5 w-3.5 text-sky-400" /> GitHub Sandbox
-                </button>
+              <div className="space-y-2">
+                {(
+                  [
+                    {
+                      id: 'google',
+                      label: oauthProvidersConfigured?.google ? 'Google OAuth' : 'Google Sandbox',
+                      configured: Boolean(oauthProvidersConfigured?.google),
+                      icon: <Sparkles className="h-3.5 w-3.5 text-amber-400" />,
+                    },
+                    {
+                      id: 'github',
+                      label: oauthProvidersConfigured?.github ? 'GitHub OAuth' : 'GitHub Sandbox',
+                      configured: Boolean(oauthProvidersConfigured?.github),
+                      icon: <Cloud className="h-3.5 w-3.5 text-sky-400" />,
+                    },
+                  ] as const
+                ).map((provider) => (
+                  <div key={provider.id} className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleOAuth(provider.id)}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#1d2129] px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-white/10 disabled:opacity-50"
+                    >
+                      {provider.icon}
+                      <span>{provider.label}</span>
+                    </button>
+                    <span
+                      className={`inline-flex shrink-0 items-center rounded-full border px-2.5 py-1 text-[10px] font-semibold ${
+                        provider.configured
+                          ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                          : 'border-white/10 bg-white/[0.04] text-slate-400'
+                      }`}
+                    >
+                      {provider.configured ? 'Live OAuth Configured' : 'Local Sandbox Mode'}
+                    </span>
+                  </div>
+                ))}
               </div>
             </div>
           </>

@@ -38,6 +38,116 @@ def peak_dbfs(audio: np.ndarray) -> float:
     return 20.0 * float(np.log10(peak))
 
 
+def compute_rms_envelope(
+    signal: np.ndarray,
+    sample_rate: int = 44100,
+    window_ms: float = 20.0,
+) -> np.ndarray:
+    """Compute causal moving-average RMS envelope in pure vectorized NumPy."""
+    n = len(signal)
+    if n == 0:
+        return np.zeros(0, dtype=np.float32)
+    win = max(1, int(round((window_ms / 1000.0) * max(1, sample_rate))))
+    win = min(win, n)
+    sq = np.square(signal.astype(np.float64))
+    if win <= 1:
+        return np.sqrt(sq).astype(np.float32)
+    csum = np.empty(n + 1, dtype=np.float64)
+    csum[0] = 0.0
+    np.cumsum(sq, out=csum[1:])
+    starts = np.maximum(0, np.arange(n) - win + 1)
+    ends = np.arange(1, n + 1)
+    counts = (ends - starts).astype(np.float64)
+    rms = np.sqrt(np.maximum(0.0, (csum[ends] - csum[starts]) / counts))
+    return rms.astype(np.float32)
+
+
+def apply_stereo_width(stereo: np.ndarray, width: float = 1.0) -> np.ndarray:
+    """Adjust M/S stereo width on an (N, 2) array (0=mono, 1=unchanged, 2=wide)."""
+    w = float(np.clip(width, 0.0, 2.0))
+    if stereo.size == 0 or stereo.ndim != 2 or stereo.shape[1] < 2 or abs(w - 1.0) < 0.01:
+        return stereo.astype(np.float32, copy=False)
+    mid = 0.5 * (stereo[:, 0] + stereo[:, 1])
+    side = 0.5 * (stereo[:, 0] - stereo[:, 1]) * w
+    out = stereo.astype(np.float32, copy=True)
+    out[:, 0] = mid + side
+    out[:, 1] = mid - side
+    return out
+
+
+def apply_soft_saturation(
+    audio: np.ndarray,
+    amount: float,
+    max_drive: float = 3.5,
+    max_wet: float = 0.65,
+) -> np.ndarray:
+    """Apply soft tanh harmonic saturation blended with dry signal."""
+    amt = float(np.clip(amount, 0.0, 1.0))
+    if amt <= 0.01 or audio.size == 0:
+        return audio
+    drive = 1.0 + amt * max_drive
+    norm = max(float(np.tanh(drive)), 1e-6)
+    sat = np.tanh(audio * drive) / norm
+    wet = max_wet * amt
+    return ((1.0 - wet) * audio + wet * sat).astype(np.float32)
+
+
+def compute_compressor_gain(
+    mono_ref: np.ndarray,
+    sample_rate: int,
+    threshold_db: float,
+    ratio: float,
+    window_ms: float = 15.0,
+) -> np.ndarray:
+    """Compute vectorized feedforward RMS compressor linear gain array (<= 1.0)."""
+    env = compute_rms_envelope(mono_ref, sample_rate=sample_rate, window_ms=window_ms)
+    env_db = 20.0 * np.log10(np.maximum(env, 1e-7))
+    over_db = np.maximum(0.0, env_db - threshold_db)
+    gr_db = over_db * (1.0 - 1.0 / max(ratio, 1.0))
+    return np.power(10.0, -gr_db / 20.0).astype(np.float32)
+
+
+def apply_master_bus_fx(
+    audio: np.ndarray,
+    sample_rate: int = 44100,
+    comp_amount: float = 0.0,
+    stereo_width: float = 1.0,
+    warmth: float = 0.0,
+) -> np.ndarray:
+    """Apply Master Bus warmth, stereo width, and glue compression before limiting."""
+    if audio.size == 0:
+        return audio.astype(np.float32)
+
+    x = np.nan_to_num(audio, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=True)
+    if x.ndim not in (1, 2):
+        return x
+
+    comp = float(np.clip(comp_amount, 0.0, 1.0))
+    width = float(np.clip(stereo_width, 0.0, 2.0))
+    warm = float(np.clip(warmth, 0.0, 1.0))
+    if comp <= 0.01 and abs(width - 1.0) < 0.01 and warm <= 0.01:
+        return x
+
+    if warm > 0.01:
+        x = apply_soft_saturation(x, warm, max_drive=2.5, max_wet=0.55)
+
+    if x.ndim == 2 and x.shape[1] >= 2 and abs(width - 1.0) >= 0.01:
+        x = apply_stereo_width(x, width)
+
+    if comp > 0.01:
+        mono_ref = x if x.ndim == 1 else np.mean(x[:, :2], axis=1)
+        gain = compute_compressor_gain(
+            mono_ref,
+            sample_rate=sample_rate,
+            threshold_db=-10.0 - comp * 8.0,
+            ratio=1.0 + comp * 5.0,
+            window_ms=30.0,
+        )
+        x = x * gain if x.ndim == 1 else x * gain[:, None]
+
+    return np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+
+
 def apply_master_limiter(
     audio: np.ndarray,
     sample_rate: int = 44100,

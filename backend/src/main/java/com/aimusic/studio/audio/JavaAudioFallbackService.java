@@ -4,6 +4,7 @@ import com.aimusic.studio.agents.MusicTheory;
 import com.aimusic.studio.config.AppProperties;
 import com.aimusic.studio.model.AudioClip;
 import com.aimusic.studio.model.AutotuneSettings;
+import com.aimusic.studio.model.MasteringSettings;
 import com.aimusic.studio.model.MidiNote;
 import com.aimusic.studio.model.ProjectState;
 import com.aimusic.studio.model.TrackState;
@@ -1131,17 +1132,35 @@ public class JavaAudioFallbackService {
         boolean hasDelaySend = false;
 
         if (tracks != null) {
+            boolean needsSidechain = tracks.values().stream()
+                    .anyMatch(t -> t != null && Double.isFinite(t.getSidechainDuck()) && t.getSidechainDuck() > 0.01);
+            String triggerTrackKey = null;
+            float[] triggerMono = null;
+            float[] duckTriggerEnv = null;
+            if (needsSidechain) {
+                Map.Entry<String, TrackState> triggerEntry = findSidechainTriggerTrack(tracks);
+                if (triggerEntry != null) {
+                    triggerTrackKey = triggerEntry.getKey();
+                    triggerMono = renderTrackMono(triggerTrackKey, triggerEntry.getValue(), effectiveProject, store,
+                            totalSamples, sampleRate, normMode, bpm, beatsPerBar);
+                    duckTriggerEnv = computeSidechainEnvelope(triggerMono, sampleRate);
+                }
+            }
+
             for (Map.Entry<String, TrackState> entry : tracks.entrySet()) {
                 String name = entry.getKey();
                 TrackState track = entry.getValue();
                 if (track == null) continue;
-                float[] mono = "audio".equalsIgnoreCase(track.getType())
-                        ? renderAudioTrack(name, track, effectiveProject, store, totalSamples, sampleRate, normMode, bpm, beatsPerBar)
-                        : synthesizeMidiTrack(name, track.getNotes(), bpm, totalSamples, sampleRate);
+                float[] mono = (triggerTrackKey != null && triggerTrackKey.equals(name) && triggerMono != null)
+                        ? triggerMono
+                        : renderTrackMono(name, track, effectiveProject, store, totalSamples, sampleRate, normMode, bpm, beatsPerBar);
 
                 float[] eqMono = applyTrackEq(mono, track, sampleRate);
+                float[] trackDuckEnv = (triggerTrackKey != null && triggerTrackKey.equals(name)) ? null : duckTriggerEnv;
+                float[] fxMono = applyTrackFxMono(eqMono, track, trackDuckEnv, sampleRate);
                 boolean active = !track.isMute() && (!anySolo || track.isSolo());
-                float[][] stereo = panStereo(eqMono, track.getPan(), active ? track.getVolume() : 0.0);
+                float[][] stereo = panStereo(fxMono, track.getPan(), active ? track.getVolume() : 0.0);
+                stereo = applyStereoWidth(stereo, track.getStereoWidth());
                 if (includeStems) {
                     stems.put(name, stereo);
                 }
@@ -1189,8 +1208,10 @@ public class JavaAudioFallbackService {
         }
 
         if (applyMastering) {
-            double ceiling = effectiveProject.getMastering() != null ? effectiveProject.getMastering().getLimiterCeilingDb() : -1.0;
-            double lufs = effectiveProject.getMastering() != null ? effectiveProject.getMastering().getTargetLufs() : -14.0;
+            MasteringSettings mastering = effectiveProject.getMastering();
+            mix = applyMasterFxBus(mix, mastering, sampleRate);
+            double ceiling = mastering != null ? mastering.getLimiterCeilingDb() : -1.0;
+            double lufs = mastering != null ? mastering.getTargetLufs() : -14.0;
             mix = applyMasterLimiterInPlace(mix, ceiling, lufs);
         }
 
@@ -1395,6 +1416,204 @@ public class JavaAudioFallbackService {
             stereo[i][1] = mono[i] * rg;
         }
         return stereo;
+    }
+
+    private float[] renderTrackMono(String name, TrackState track, ProjectState project, ProjectStateStore store,
+                                    int totalSamples, int sampleRate, String normMode, double bpm, int beatsPerBar) {
+        return "audio".equalsIgnoreCase(track.getType())
+                ? renderAudioTrack(name, track, project, store, totalSamples, sampleRate, normMode, bpm, beatsPerBar)
+                : synthesizeMidiTrack(name, track.getNotes(), bpm, totalSamples, sampleRate);
+    }
+
+    private Map.Entry<String, TrackState> findSidechainTriggerTrack(Map<String, TrackState> tracks) {
+        Map.Entry<String, TrackState> vocalCandidate = null;
+        for (Map.Entry<String, TrackState> entry : tracks.entrySet()) {
+            TrackState t = entry.getValue();
+            if (t == null || t.isMute()) continue;
+            if ("drums".equalsIgnoreCase(entry.getKey())) {
+                return entry;
+            }
+            if (vocalCandidate == null && "vocal".equalsIgnoreCase(entry.getKey())) {
+                vocalCandidate = entry;
+            }
+        }
+        return vocalCandidate;
+    }
+
+    private float[] computeSidechainEnvelope(float[] triggerMono, int sampleRate) {
+        if (triggerMono == null || triggerMono.length == 0) return null;
+        int sr = Math.max(8000, sampleRate);
+        double att = Math.exp(-1.0 / (0.003 * sr));
+        double rel = Math.exp(-1.0 / (0.140 * sr));
+        float[] env = new float[triggerMono.length];
+        double level = 0.0;
+        float maxEnv = 0.0f;
+        for (int i = 0; i < triggerMono.length; i++) {
+            double x = Float.isFinite(triggerMono[i]) ? Math.abs(triggerMono[i]) : 0.0;
+            level = x > level ? att * level + (1.0 - att) * x : rel * level + (1.0 - rel) * x;
+            float v = (float) level;
+            env[i] = v;
+            if (v > maxEnv) maxEnv = v;
+        }
+        if (maxEnv <= 1e-4f) return null;
+        float invMax = 1.0f / maxEnv;
+        for (int i = 0; i < env.length; i++) {
+            env[i] = Math.min(1.0f, env[i] * invMax);
+        }
+        return env;
+    }
+
+    private static double computeSoftKneeGainDb(double envDb, double threshDb, double ratio, double kneeDb) {
+        if (ratio <= 1.01) return 0.0;
+        double overDb = envDb - threshDb;
+        double halfKnee = kneeDb * 0.5;
+        if (overDb <= -halfKnee) {
+            return 0.0;
+        }
+        double slope = (1.0 / ratio) - 1.0;
+        if (overDb >= halfKnee) {
+            return overDb * slope;
+        }
+        double xk = overDb + halfKnee;
+        return slope * (xk * xk) / (2.0 * kneeDb);
+    }
+
+    /**
+     * Applies per-track mono dynamics and saturation (soft saturation, soft-knee compressor, and sidechain ducking).
+     */
+    public float[] applyTrackFxMono(float[] mono, TrackState track, float[] duckTriggerEnv, int sampleRate) {
+        if (mono == null || mono.length == 0 || track == null) {
+            return mono;
+        }
+        double compRatio = track.getCompRatio();
+        double saturation = track.getSaturation();
+        double duck = track.getSidechainDuck();
+        boolean doComp = Double.isFinite(compRatio) && compRatio > 1.01;
+        boolean doSat = Double.isFinite(saturation) && saturation > 0.01;
+        boolean doDuck = Double.isFinite(duck) && duck > 0.01
+                && duckTriggerEnv != null && duckTriggerEnv.length >= mono.length;
+        if (!doComp && !doSat && !doDuck) {
+            return mono;
+        }
+
+        double satDrive = doSat ? Math.max(0.0, Math.min(1.0, saturation)) : 0.0;
+        double satK = 1.0 + satDrive * 3.0;
+        double satInvNorm = doSat ? 1.0 / Math.tanh(satK) : 1.0;
+        double compThreshDb = Double.isFinite(track.getCompThresholdDb()) ? track.getCompThresholdDb() : -18.0;
+        int sr = Math.max(8000, sampleRate);
+        double att = Math.exp(-1.0 / (0.010 * sr));
+        double rel = Math.exp(-1.0 / (0.100 * sr));
+        double env = 0.0;
+        double duckAmt = doDuck ? Math.max(0.0, Math.min(1.0, duck)) : 0.0;
+
+        float[] out = new float[mono.length];
+        for (int i = 0; i < mono.length; i++) {
+            double x = Float.isFinite(mono[i]) ? mono[i] : 0.0;
+            if (doSat) {
+                x = Math.tanh(satK * x) * satInvNorm;
+            }
+            if (doComp) {
+                double absX = Math.abs(x);
+                env = absX > env ? att * env + (1.0 - att) * absX : rel * env + (1.0 - rel) * absX;
+                double envDb = 20.0 * Math.log10(Math.max(env, 1e-6));
+                double gainDb = computeSoftKneeGainDb(envDb, compThreshDb, compRatio, 6.0);
+                if (gainDb < -1e-4) {
+                    x *= Math.pow(10.0, gainDb / 20.0);
+                }
+            }
+            if (doDuck) {
+                double gain = Math.max(0.0, 1.0 - duckAmt * duckTriggerEnv[i] * 0.72);
+                x *= gain;
+            }
+            out[i] = (float) x;
+        }
+        return out;
+    }
+
+    /**
+     * Applies M/S stereo width scaling in-place to a stereo buffer.
+     */
+    public float[][] applyStereoWidth(float[][] stereo, double width) {
+        if (stereo == null || stereo.length == 0 || !Double.isFinite(width) || Math.abs(width - 1.0) < 0.01) {
+            return stereo;
+        }
+        double w = Math.max(0.0, Math.min(2.0, width));
+        for (int i = 0; i < stereo.length; i++) {
+            double l = stereo[i][0];
+            double r = stereo[i][1];
+            double mid = 0.5 * (l + r);
+            double side = 0.5 * (l - r) * w;
+            stereo[i][0] = (float) (mid + side);
+            stereo[i][1] = (float) (mid - side);
+        }
+        return stereo;
+    }
+
+    /**
+     * Applies master bus warmth, stereo-linked glue compression, and M/S stereo width prior to limiting.
+     */
+    public float[][] applyMasterFxBus(float[][] mix, MasteringSettings mastering, int sampleRate) {
+        if (mix == null || mix.length == 0 || mastering == null) {
+            return mix;
+        }
+        double warmth = mastering.getMasterWarmth();
+        double width = mastering.getMasterStereoWidth();
+        double compAmt = mastering.getMasterCompAmount();
+        boolean doWarmth = Double.isFinite(warmth) && warmth > 0.01;
+        boolean doWidth = Double.isFinite(width) && Math.abs(width - 1.0) >= 0.01;
+        boolean doComp = Double.isFinite(compAmt) && compAmt > 0.01;
+        if (!doWarmth && !doWidth && !doComp) {
+            return mix;
+        }
+
+        if (doWarmth || doComp) {
+            double w = doWarmth ? Math.max(0.0, Math.min(1.0, warmth)) : 0.0;
+            double satK = 1.0 + w * 1.8;
+            double satInvNorm = doWarmth ? 1.0 / Math.tanh(satK) : 1.0;
+            double lpAlpha = 0.72;
+            double warmBlend = w * 0.30;
+            double lpL = 0.0;
+            double lpR = 0.0;
+
+            double c = doComp ? Math.max(0.0, Math.min(1.0, compAmt)) : 0.0;
+            double threshDb = -6.0 - c * 18.0;
+            double ratio = 1.0 + c * 3.5;
+            int sr = Math.max(8000, sampleRate);
+            double att = Math.exp(-1.0 / (0.015 * sr));
+            double rel = Math.exp(-1.0 / (0.160 * sr));
+            double env = 0.0;
+
+            for (int i = 0; i < mix.length; i++) {
+                double l = Float.isFinite(mix[i][0]) ? mix[i][0] : 0.0;
+                double r = Float.isFinite(mix[i][1]) ? mix[i][1] : 0.0;
+                if (doWarmth) {
+                    double satL = Math.tanh(satK * l) * satInvNorm;
+                    double satR = Math.tanh(satK * r) * satInvNorm;
+                    lpL += lpAlpha * (satL - lpL);
+                    lpR += lpAlpha * (satR - lpR);
+                    l = (1.0 - warmBlend) * satL + warmBlend * lpL;
+                    r = (1.0 - warmBlend) * satR + warmBlend * lpR;
+                }
+                if (doComp) {
+                    double detector = Math.max(Math.abs(l), Math.abs(r));
+                    env = detector > env ? att * env + (1.0 - att) * detector : rel * env + (1.0 - rel) * detector;
+                    double envDb = 20.0 * Math.log10(Math.max(env, 1e-6));
+                    double gainDb = computeSoftKneeGainDb(envDb, threshDb, ratio, 6.0);
+                    if (gainDb < -1e-4) {
+                        double g = Math.pow(10.0, gainDb / 20.0);
+                        l *= g;
+                        r *= g;
+                    }
+                }
+                mix[i][0] = (float) l;
+                mix[i][1] = (float) r;
+            }
+        }
+
+        if (doWidth) {
+            applyStereoWidth(mix, width);
+        }
+        return mix;
     }
 
     private float[] applyTrackEq(float[] mono, TrackState track, int sr) {

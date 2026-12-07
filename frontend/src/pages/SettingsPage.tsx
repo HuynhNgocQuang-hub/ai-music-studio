@@ -6,15 +6,18 @@ import {
   Cloud,
   Cpu,
   Database,
+  Download,
   Eye,
   EyeOff,
   HardDrive,
   KeyRound,
+  Lock,
   LogIn,
   LogOut,
   RefreshCw,
   Save,
   Server,
+  ShieldCheck,
   Trash2,
   Upload,
   UserCheck,
@@ -23,12 +26,16 @@ import {
 import { useAuth } from '@/components/providers/AuthProvider';
 import { useProjectSession } from '@/components/providers/ProjectProvider';
 import {
+  ApiError,
+  changeAccountPassword,
   checkHealth,
   clearBackendCache,
   DEFAULT_LLM_SETTINGS,
+  exportAccountData,
   loadStudioSettings,
   saveStudioSettings,
   testLlmConnection,
+  triggerBlobDownload,
   uploadSoundFont,
 } from '@/lib/api/client';
 import { getStorageUsageBytes } from '@/lib/storage/indexeddb';
@@ -51,6 +58,14 @@ export default function SettingsPage() {
   const [testingLlm, setTestingLlm] = useState(false);
   const [llmTestResult, setLlmTestResult] = useState<LlmTestResponse | null>(null);
   const [storageInfo, setStorageInfo] = useState({ draftsCount: 0, totalBytes: 0 });
+
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwFeedback, setPwFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportFeedback, setExportFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const refreshHealth = useCallback(async () => {
     setCheckingHealth(true);
@@ -130,6 +145,93 @@ export default function SettingsPage() {
       });
     } finally {
       setTestingLlm(false);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwFeedback(null);
+
+    if (!authenticated) {
+      setPwFeedback({
+        type: 'error',
+        text: 'Bạn đang ở chế độ Guest. Vui lòng đăng nhập tài khoản Cloud để đổi mật khẩu.',
+      });
+      return;
+    }
+    if (!currentPassword) {
+      setPwFeedback({ type: 'error', text: 'Vui lòng nhập mật khẩu hiện tại.' });
+      return;
+    }
+    if (newPassword.length < 6) {
+      setPwFeedback({ type: 'error', text: 'Mật khẩu mới phải có ít nhất 6 ký tự.' });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPwFeedback({ type: 'error', text: 'Mật khẩu mới và xác nhận mật khẩu không khớp.' });
+      return;
+    }
+
+    setPwBusy(true);
+    try {
+      const res = await changeAccountPassword(currentPassword, newPassword);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setPwFeedback({
+        type: 'success',
+        text: res.ok
+          ? 'Đã đổi mật khẩu tài khoản Cloud thành công.'
+          : `Trạng thái: ${res.status}`,
+      });
+    } catch (err) {
+      setPwFeedback({
+        type: 'error',
+        text:
+          err instanceof ApiError
+            ? err.detail
+            : err instanceof Error
+            ? err.message
+            : 'Không thể đổi mật khẩu tài khoản Cloud.',
+      });
+    } finally {
+      setPwBusy(false);
+    }
+  };
+
+  const handleExportAccountData = async () => {
+    setExportFeedback(null);
+    if (!authenticated) {
+      setExportFeedback({
+        type: 'error',
+        text: 'Bạn đang ở chế độ Guest. Vui lòng đăng nhập tài khoản Cloud để xuất dữ liệu cá nhân.',
+      });
+      return;
+    }
+
+    setExportBusy(true);
+    try {
+      const data = await exportAccountData();
+      triggerBlobDownload(
+        new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }),
+        'aimusic-account-data.json'
+      );
+      setExportFeedback({
+        type: 'success',
+        text: 'Đã xuất và tải xuống tệp aimusic-account-data.json.',
+      });
+    } catch (err) {
+      setExportFeedback({
+        type: 'error',
+        text:
+          err instanceof ApiError
+            ? err.detail
+            : err instanceof Error
+            ? err.message
+            : 'Không thể xuất dữ liệu cá nhân.',
+      });
+    } finally {
+      setExportBusy(false);
     }
   };
 
@@ -389,6 +491,177 @@ export default function SettingsPage() {
               </div>
             </div>
           )}
+        </div>
+      </section>
+
+      {/* Account Security & Privacy (Phase 11D) */}
+      <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#16191f] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
+            <ShieldCheck className="h-4 w-4 text-emerald-400" />
+            <span>Account Security &amp; Privacy</span>
+          </h2>
+          <span
+            className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
+              authenticated
+                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                : 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+            }`}
+          >
+            {authenticated ? `Cloud Account (${user.email})` : 'Guest Mode — Chưa đăng nhập'}
+          </span>
+        </div>
+
+        {!authenticated && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100">
+            <span>
+              Chức năng đổi mật khẩu Cloud và xuất dữ liệu cá nhân chỉ khả dụng sau khi đăng nhập tài khoản Cloud.
+            </span>
+            <Link
+              to="/login?redirect=%2Fsettings"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/30"
+            >
+              <LogIn className="h-3 w-3" /> Đăng nhập ngay
+            </Link>
+          </div>
+        )}
+
+        <div className="grid gap-4 md:grid-cols-2">
+          <form
+            onSubmit={(e) => void handleChangePassword(e)}
+            className="space-y-3 rounded-xl border border-white/[0.08] bg-[#1b1e25] p-4"
+          >
+            <div className="flex items-center gap-2 text-xs font-semibold text-white">
+              <Lock className="h-3.5 w-3.5 text-amber-400" />
+              <span>Đổi mật khẩu tài khoản Cloud</span>
+            </div>
+
+            <div>
+              <label htmlFor="settings-current-password" className="mb-1 block text-[11px] text-slate-300">
+                Mật khẩu hiện tại
+              </label>
+              <input
+                id="settings-current-password"
+                name="currentPassword"
+                type="password"
+                autoComplete="current-password"
+                disabled={!authenticated || pwBusy}
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Nhập mật khẩu hiện tại"
+                className="w-full rounded-lg border border-white/10 bg-[#0b0d11] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="settings-new-password" className="mb-1 block text-[11px] text-slate-300">
+                Mật khẩu mới (&ge; 6 ký tự)
+              </label>
+              <input
+                id="settings-new-password"
+                name="newPassword"
+                type="password"
+                minLength={6}
+                autoComplete="new-password"
+                disabled={!authenticated || pwBusy}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Ít nhất 6 ký tự"
+                className="w-full rounded-lg border border-white/10 bg-[#0b0d11] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="settings-confirm-password" className="mb-1 block text-[11px] text-slate-300">
+                Xác nhận mật khẩu mới
+              </label>
+              <input
+                id="settings-confirm-password"
+                name="confirmPassword"
+                type="password"
+                minLength={6}
+                autoComplete="new-password"
+                disabled={!authenticated || pwBusy}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Nhập lại mật khẩu mới"
+                className="w-full rounded-lg border border-white/10 bg-[#0b0d11] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+              />
+            </div>
+
+            {pwFeedback && (
+              <div
+                className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-[11px] ${
+                  pwFeedback.type === 'success'
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                    : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                }`}
+              >
+                {pwFeedback.type === 'success' ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                ) : (
+                  <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                )}
+                <span>{pwFeedback.text}</span>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={!authenticated || pwBusy}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-bold text-slate-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              <span>{pwBusy ? 'Đang cập nhật...' : 'Cập nhật mật khẩu'}</span>
+            </button>
+          </form>
+
+          <div className="flex flex-col justify-between space-y-3 rounded-xl border border-white/[0.08] bg-[#1b1e25] p-4">
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                <Download className="h-3.5 w-3.5 text-sky-400" />
+                <span>Xuất dữ liệu cá nhân (JSON Export)</span>
+              </div>
+              <p className="text-xs leading-relaxed text-slate-400">
+                Tải xuống bản sao toàn bộ dữ liệu tài khoản Cloud của bạn (hồ sơ producer, danh sách project,
+                bản phát hành và thống kê sử dụng) dưới định dạng JSON chuẩn (<code className="text-slate-300">aimusic-account-data.json</code>).
+              </p>
+              {!authenticated && (
+                <p className="text-[11px] text-amber-300/90">
+                  Cần đăng nhập tài khoản Cloud để kích hoạt xuất dữ liệu.
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-2.5">
+              {exportFeedback && (
+                <div
+                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-[11px] ${
+                    exportFeedback.type === 'success'
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                      : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                  }`}
+                >
+                  {exportFeedback.type === 'success' ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  ) : (
+                    <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                  )}
+                  <span>{exportFeedback.text}</span>
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={!authenticated || exportBusy}
+                onClick={() => void handleExportAccountData()}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-500/15 px-3.5 py-2 text-xs font-bold text-sky-200 transition hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>{exportBusy ? 'Đang xuất dữ liệu...' : 'Xuất dữ liệu cá nhân (JSON Export)'}</span>
+              </button>
+            </div>
+          </div>
         </div>
       </section>
 

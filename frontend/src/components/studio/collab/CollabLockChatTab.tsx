@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, MessageSquare, Send, Unlock } from 'lucide-react';
+import { Lock, MessageSquare, Mic, MicOff, Phone, PhoneOff, Send, Unlock } from 'lucide-react';
 import type { CollabChatMessage, CollabTrackLock } from '@/types/project';
 
 interface CollabLockChatTabProps {
@@ -11,6 +11,13 @@ interface CollabLockChatTabProps {
   chatMessages: CollabChatMessage[];
   onToggleTrackLock: (trackId: string, locked: boolean) => void;
   onSendRoomChat: (text: string) => void;
+  voiceJoined?: boolean;
+  voiceMuted?: boolean;
+  voicePeers?: string[];
+  voiceError?: string | null;
+  onJoinVoice?: () => Promise<void> | void;
+  onLeaveVoice?: () => void;
+  onToggleVoiceMute?: () => void;
 }
 
 export default function CollabLockChatTab({
@@ -22,6 +29,13 @@ export default function CollabLockChatTab({
   chatMessages,
   onToggleTrackLock,
   onSendRoomChat,
+  voiceJoined = false,
+  voiceMuted = false,
+  voicePeers = [],
+  voiceError = null,
+  onJoinVoice,
+  onLeaveVoice,
+  onToggleVoiceMute,
 }: CollabLockChatTabProps) {
   const [chatInput, setChatInput] = useState<string>('');
 
@@ -34,6 +48,77 @@ export default function CollabLockChatTab({
 
   return (
     <>
+      {(wsConnected || onJoinVoice) && (
+        <section
+          aria-label="Voice Room WebRTC P2P"
+          className="space-y-2 rounded-lg border border-emerald-400/20 bg-[#10131a] p-2.5"
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-200">
+              <Mic className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Voice Room (WebRTC P2P)</span>
+            </h3>
+            <span
+              className={`rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
+                voiceJoined
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'bg-white/5 text-slate-400'
+              }`}
+            >
+              {voiceJoined
+                ? `Đang nói (${voicePeers.length + 1})`
+                : `${voicePeers.length} peer`}
+            </span>
+          </div>
+
+          {voiceError && (
+            <p className="rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[10px] text-rose-200">
+              {voiceError}
+            </p>
+          )}
+
+          <div className="flex items-center gap-1.5">
+            {!voiceJoined ? (
+              <button
+                type="button"
+                disabled={!wsConnected || !onJoinVoice}
+                onClick={() => void onJoinVoice?.()}
+                data-testid="collab-voice-join"
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded bg-emerald-500 px-2.5 py-1.5 text-[11px] font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-40"
+              >
+                <Phone className="h-3.5 w-3.5" />
+                <span>Vào Voice Room</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onToggleVoiceMute?.()}
+                  data-testid="collab-voice-mute"
+                  className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded border px-2 py-1.5 text-[11px] font-semibold transition ${
+                    voiceMuted
+                      ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
+                      : 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
+                  }`}
+                >
+                  {voiceMuted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+                  <span>{voiceMuted ? 'Đang tắt Mic' : 'Mic đang bật'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onLeaveVoice?.()}
+                  data-testid="collab-voice-leave"
+                  className="inline-flex items-center justify-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-rose-200 transition hover:bg-rose-500/25"
+                >
+                  <PhoneOff className="h-3.5 w-3.5" />
+                  <span>Rời</span>
+                </button>
+              </>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* Per-Track Collab Soft Locks */}
       <section className="space-y-2 rounded-lg border border-white/10 bg-[#10131a] p-2.5">
         <div className="flex items-center justify-between">

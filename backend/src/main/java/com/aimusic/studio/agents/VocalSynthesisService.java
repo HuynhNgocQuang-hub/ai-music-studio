@@ -80,9 +80,10 @@ public class VocalSynthesisService {
             return new SynthesisOutcome(false, "skipped", 0, "Missing project config");
         }
         String apiKey = llmAdapter != null ? llmAdapter.effectiveGeminiKey() : "";
-        if (!LlmAdapter.isValidKey(apiKey) || LlmContextHolder.shouldSkipExternalLlm()
-                || llmAdapter.resolveProvider("lyricist", null) == LlmAdapter.Provider.MOCK) {
-            return new SynthesisOutcome(false, "mock_skipped", 0, "External Gemini key inactive");
+        boolean explicitEnable = Boolean.TRUE.equals(state.getConfig().getEnableAiVocals());
+        if (!LlmAdapter.isValidKey(apiKey) || !LlmContextHolder.hasRemainingBudget()
+                || (!explicitEnable && llmAdapter.resolveProvider("lyricist", null) == LlmAdapter.Provider.MOCK)) {
+            return new SynthesisOutcome(false, "mock_skipped", 0, "External Gemini key inactive or budget exhausted");
         }
 
         ProjectConfig cfg = state.getConfig();
@@ -151,8 +152,11 @@ public class VocalSynthesisService {
             if (Thread.currentThread().isInterrupted()) break;
             SectionSpeechPlan plan = plans.get(i);
             try {
+                if (i > 0) {
+                    Thread.sleep(350L);
+                }
                 int timeout = LlmContextHolder.getEffectiveTimeoutSeconds(40);
-                GeminiProviderClient.AudioResult tts = geminiClient.synthesizeVocalTts(
+                GeminiProviderClient.AudioResult tts = synthesizeTtsWithBackoff(
                         plan.text(), style, voice, apiKey, timeout);
                 if (tts == null || tts.audioBytes() == null || tts.audioBytes().length <= 44) {
                     continue;
@@ -194,6 +198,28 @@ public class VocalSynthesisService {
                     "Synthesized " + added + " AI vocal sections (" + voice + ") aligned to beat.");
         }
         return new SynthesisOutcome(false, "tts_failed", 0, "Could not synthesize vocal sections via Gemini TTS");
+    }
+
+    private GeminiProviderClient.AudioResult synthesizeTtsWithBackoff(
+            String text,
+            String style,
+            String voice,
+            String apiKey,
+            int timeoutSeconds
+    ) throws Exception {
+        try {
+            return geminiClient.synthesizeVocalTts(text, style, voice, apiKey, timeoutSeconds);
+        } catch (Exception firstEx) {
+            String msg = firstEx.getMessage() != null ? firstEx.getMessage().toLowerCase(Locale.ROOT) : "";
+            boolean transientErr = msg.contains("429") || msg.contains("503") || msg.contains("500")
+                    || msg.contains("502") || msg.contains("resource_exhausted") || msg.contains("timed out");
+            if (!transientErr || Thread.currentThread().isInterrupted()) {
+                throw firstEx;
+            }
+            log.info("Retrying Gemini TTS section after transient backoff ({})", firstEx.getMessage());
+            Thread.sleep(2500L);
+            return geminiClient.synthesizeVocalTts(text, style, voice, apiKey, timeoutSeconds);
+        }
     }
 
     public AudioClip synthesizeSingleSectionClip(

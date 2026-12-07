@@ -1,7 +1,7 @@
 # Tài liệu Thiết kế Giao diện, Điều hướng & API Contract
 ## Dự án: AI Music Studio (Hybrid Multi-Agent)
 
-- **Phiên bản:** 2.5 (Phase 1–10A/10B + Copilot v2 + Full-Song Beat + Persistent GlobalMiniPlayer, Full-Track Console FX Send & Containerized Frontend)
+- **Phiên bản:** 3.0 (Phase 1–11D Complete: Hybrid Cloud Pro DAW, SOLID, Copilot v2 30-Tool, Beat 60-Bar, GlobalMiniPlayer, R1–R3 Gemini Vocal Booth, 20-Agent Hardening, Phase 11A MIDI Humanizer, Phase 11B Pro FX Rack, Phase 11C `midi_delta` & WebRTC Voice Room, Phase 11D Account Security/Export/Presigned S3/OAuth2/Telemetry)
 - **Liên kết:** [REQUIREMENTS.md](./REQUIREMENTS.md) | [DESIGN_SPEC.md](./DESIGN_SPEC.md) | [SRS.md](./SRS.md) | [MULTI_AGENT_ARCHITECTURE.md](./MULTI_AGENT_ARCHITECTURE.md) | [TASK_BOARD.md](./TASK_BOARD.md) | [PHASES_OVERVIEW.md](./PHASES_OVERVIEW.md)
 - **Mục tiêu:** Đặc tả kiến trúc điều hướng (Menu, Chuyển trang, Phân trang), bố cục tối ưu cho từng màn hình, hợp đồng API giữa Frontend (`React + Vite`) – Core Backend (`Java 21 + Spring Boot 3.x`) – Audio DSP Microservice (`audio-worker`) – Redis/PostgreSQL/MinIO/Caddy, và cấu trúc file dự án `.aimusic`.
 
@@ -12,9 +12,9 @@
 Dựa trên cấu hình thực tế (**Node.js v24**, **Java 21 + Maven 3.9+**, **Docker Compose**):
 
 * **Frontend (`React 19 + Vite`):** Chạy bằng **Node.js v24** (cổng `3000`, hot-reload tức thì), cấu hình `vite.config.ts` proxy `/api` $\rightarrow$ `http://localhost:8000` (hoặc cấu hình `VITE_API_BASE_URL`); sử dụng `IndexedDB` trình duyệt để tự động lưu ngầm và `localStorage` cho JWT token (tùy chọn).
-* **Core Backend (`Java 21 + Spring Boot 3.x`, cổng `8000`):** Xử lý toàn bộ API `/api/*`, SSE (`SseEmitter`), **Hybrid JWT Auth + Daily Quota Rate-Limiter**, `Spring Data Redis` (kèm In-Memory TTL fallback), **PostgreSQL + H2 Local Fallback** (`CloudDatabaseService`), **MinIO S3 AWS SigV4 + Local Fallback** (`ObjectStorageService`), Multi-Agent Orchestrator, Dual LLM Adapter (`Gemini` + `OpenAI` + Mock), xuất/nhập `.mid` & `.aimusic`, Public Demo Share `/api/share/*`, và cung cấp `JavaAudioFallbackService` khi `audio-worker` không chạy.
-* **Audio DSP Microservice (`audio-worker/`, Python FastAPI cổng `8001`), State & Cloud Stack:** Đóng gói gọn trong **Docker Compose** (`redis:7-alpine`, `postgres:16-alpine`, `minio/minio`, `audio-worker` xử lý DSP với `FFmpeg`, `FluidSynth`, `noisereduce`, `librosa`, `pedalboard`, `backend`, và `caddy:2-alpine` HTTPS reverse proxy `:8443`). Khi Docker tắt, Spring Boot vẫn chạy độc lập hoàn chỉnh trên Windows với H2 + Local S3 fallback.
-* **SoundFont gọn nhẹ:** Nhúng 1 bộ SoundFont General MIDI nhẹ (`GeneralUser-GS.sf2` hoặc tương đương) bên trong `audio-worker` kèm khả năng nạp Custom `.sf2`.
+* **Core Backend (`Java 21 + Spring Boot 3.x`, cổng `8000`):** Xử lý toàn bộ API `/api/*`, SSE (`SseEmitter`, timeout **120s** mỗi bước job), **Hybrid JWT Auth + `change-password` + `export-data` + OAuth2 Readiness + Daily Quota Rate-Limiter**, `Spring Data Redis` (kèm In-Memory TTL fallback, **Undo 50 bước**), **PostgreSQL + H2 Local Fallback** (`CloudDatabaseService`), **MinIO S3 AWS SigV4 + Presigned URL helper + Local Fallback** (`ObjectStorageService`), Multi-Agent Orchestrator, Dual LLM Adapter (`Gemini` + `OpenAI` + Mock), xuất/nhập `.mid` & `.aimusic`, Public Demo Share `/api/share/*`, và cung cấp `JavaAudioFallbackService` (kèm Pro Audio FX Rack) khi `audio-worker` không chạy.
+* **Audio DSP Microservice (`audio-worker/`, Python FastAPI cổng `8001`), State & Cloud Stack:** Đóng gói gọn trong **Docker Compose** (**6 core services** `redis:7-alpine`, `postgres:16-alpine`, `minio/minio`, `audio-worker`, `backend`, `caddy:2-alpine` HTTPS reverse proxy `:8443`, và `frontend` Nginx Production khi bật `--profile full` = **7 services**). Khi Docker tắt, Spring Boot vẫn chạy độc lập hoàn chỉnh trên Windows với H2 + Local S3 fallback.
+* **SoundFont mặc định & tùy biến:** Nhúng bộ SoundFont General MIDI **`FluidR3_GM.sf2`** (`/usr/share/sounds/sf2/FluidR3_GM.sf2`) bên trong `audio-worker` kèm khả năng nạp **Custom `.sf2`** (`<= 50 MB`, xác thực `RIFF/sfbk`).
 * **LLM Cloud API:** Toàn bộ Agent trí tuệ gọi qua **Gemini API** hoặc **OpenAI API** (0 GB trọng số model trên đĩa).
 
 ---
@@ -28,11 +28,13 @@ Giao diện dùng `react-router-dom` (`BrowserRouter`, `Routes`, `Route`) bọc 
 | :--- | :--- | :--- |
 | **Trang chủ (Project Hub)** | `/` | Khởi tạo 1-click từ Starter DAW Templates (`Pop`, `Lo-fi`, `Trap 808`, `House`, `Ballad`, `Blank Studio`) & Recent Sessions (tự đồng bộ lại khi Login/Logout). |
 | **1. AI Hum-to-Music** | `/create` | Luồng từng bước (Wizard 4 bước) ghi âm/upload vocal để AI phối khí & tạo bài hoàn chỉnh. |
-| **2. Phòng thu DAW** | `/studio/:id` | Không gian Pro DAW đầy đủ (Arrangement, Multi-Param Automation, Stem Separation, Pitch Curve, Step Sequencer, Piano Roll + WebMIDI, Console Mixer EQ/FX Bus, Lyrics CRUD, AI Coach, **Publish & FLAC Export**, nút **Đăng nhập/Đăng xuất** trên Top Transport). |
+| **2. Phòng thu DAW** | `/studio/:id` | Không gian Pro DAW đầy đủ (`<= 256` bars / Prompt-to-Beat `60` bars, Undo **50 bước**, Arrangement, Multi-Param Automation, Stem Separation, R1–R3 Vocal Booth + Gemini Vocal Synthesis, Pitch Curve, Step Sequencer + `+ Fill`/`Swing`, Piano Roll + WebMIDI + `Humanize`/`Voicing`/`Arp`, Console Mixer 3-Band EQ/FX Send/Pro FX Rack/Master Warmth-Glue-Width, Target LUFS `-9\|-14\|-16`, Lyrics CRUD, AI Coach v2 **30 Tools**, Collab WS `midi_delta` + WebRTC Voice Room, **Publish & FLAC Export**, nút **Đăng nhập/Đăng xuất**). |
 | **3. Kho Session (`.aimusic`)** | `/library` | Quản lý Local Draft (`IndexedDB`) & Server/Cloud Sessions (lọc theo **Workspace Scope `Tất cả \| Của tôi \| Công khai`**, tạo mới, nhân bản/remix sạch `owner_id`, xóa có cascade cleanup, badge `Cloud (Của bạn)` / `Public` + nút **Ẩn Share**, phân trang `12/24/48`, import `.aimusic`, tự reload khi đổi tài khoản). |
-| **4. Cộng đồng Demo** | `/share` & `/share/:slug` | Trang Showcase & Trình phát **Master Release** công khai (`-14 LUFS`, MP3/FLAC/WAV) có **Tìm kiếm, Lọc thể loại & Phân trang**, hiển thị hợp âm, lời, lượt nghe, tải Master, nút **Thu hồi Publish** cho chính tác giả và nút **Remix trong Studio** (gán sạch quyền sở hữu cho người Remix). |
-| **5. Audio Engine & API** | `/settings` | Cấu hình Gemini/OpenAI Key, phân vai Agent, Test API Key, nạp **Custom `.sf2` SoundFont**, kiểm tra Cloud DB/S3/Redis/FluidSynth, xem **trạng thái tài khoản & 3 thanh tiến độ Daily Quota (`AI Jobs`, `Export/Publish`, `Cloud Object Storage`)**. |
-| **6. Tài khoản Cloud** | `/login` & `/register` | Trang Đăng nhập / Đăng ký riêng biệt (`LoginPage.tsx`), hỗ trợ `?redirect=...`, Local OAuth Sandbox (`Google`/`GitHub`), xem Quota & **Đăng xuất (thu hồi JWT)**. |
+| **4. Cộng đồng Demo** | `/share` & `/share/:slug` | Trang Showcase & Trình phát **Master Release** công khai (`-9\|-14\|-16 LUFS`, MP3/FLAC/WAV) tích hợp `GlobalMiniPlayer`, **Tìm kiếm, Lọc thể loại, Sort `recent\|trending\|likes\|plays`, Feed Đang theo dõi & Phân trang**, Likes, Timestamp Comments, badge **`Remix từ ...`**, nút **Thu hồi Publish** cho chính tác giả và nút **Remix trong Studio**. |
+| **5. Hồ sơ Producer** | `/creators` & `/creators/:id` | Bảng xếp hạng Producer nổi bật (`/creators`) & trang hồ sơ cá nhân (`/creators/:id`) hiển thị Bio, Followers/Following, Tổng lượt phát/thích, bản phát hành kèm phát thử inline & nút **Theo dõi**. |
+| **6. Audio Engine & API** | `/settings` | Cấu hình Gemini/OpenAI Key, phân vai Agent, Test API Key, nạp **Custom `.sf2` SoundFont**, kiểm tra Cloud DB/S3 (Presigned URLs)/Redis/`FluidR3_GM.sf2`/Phase Telemetry (`11A-11D`), xem **3 thanh tiến độ Daily Quota**, **Đổi mật khẩu (`POST /api/auth/change-password`)** & **Xuất dữ liệu cá nhân JSON (`GET /api/auth/export-data`)**. |
+| **7. Tài khoản Cloud** | `/login` & `/register` | Trang Đăng nhập / Đăng ký riêng biệt (`LoginPage.tsx`), hỗ trợ `?redirect=...`, hiển thị **OAuth2 Readiness (`Live OAuth Configured` vs `Local Sandbox Mode`)**, xem Quota & **Đăng xuất (thu hồi JWT)**. |
+| **8. Trang Lỗi 404** | `*` | Trang **`NotFoundPage.tsx`** xử lý mọi đường dẫn không tồn tại kèm nút quay lại Home/Studio. |
 
 > **Chuyển trang thông minh (Seamless Handoff):** Từ trang `/create` sau khi AI tạo xong bản nghe thử (Bước 4), người dùng bấm **"Mở trong Studio"** $\rightarrow$ điều hướng sang `/studio/:id` bằng `useNavigate()` mà giữ nguyên toàn bộ State trong `ProjectProvider`.
 
@@ -50,10 +52,11 @@ Chia thành **4 bước có thanh Stepper** cho phép quay lại bước trướ
   * Hiển thị thẻ kết quả: `BPM` (có Tap Tempo & nghe Metronome), `Key / Scale` (cho chỉnh tay nếu cần), **`Time Signature (4/4 | 3/4 | 6/8)`**, số ô nhịp.
   * Thanh **Auto-Tune Quick Bar**: `Off` | `Nhẹ (Natural)` | `Vừa (Balanced)` | `Mạnh (Modern)` + nút nghe thử A/B ngay.
 * **Bước 3 — Cấu hình AI & Phối khí (`Style & Generate`):**
+  * Hỗ trợ tab **Tạo Beat Nguyên Bài (`beat_prompt`)** không cần thu âm với preset `short` / `standard` / `extended` (**10 sections / 60 bars**) và tùy chọn `enable_ai_vocals` (R2 Gemini TTS).
   * Chọn **Chế độ giai điệu**: `Preserve Original` | `AI Enhance`.
   * Chọn **Đầu ra**: `Accompaniment Only` (hỗ trợ tùy chọn **thêm ô nhịp Count-in đầu & Tail cuối `add_count_in_tail`**) | `Full Song` (nếu chọn Full Song $\rightarrow$ chọn vị trí mô-típ: *Mặc định Chorus* / *Verse* / *AI đề xuất*, và bật/tắt *Lead Karaoke Guide + Gợi ý lời*).
   * Chọn **Genre**, **Mood**, nhập **Prompt** ngắn (tối đa 500 ký tự).
-  * Khi bấm **Tạo nhạc**: Hiển thị tiến trình từng Agent đang chạy (`Analyzer -> Composer -> Arranger -> QA`) qua SSE kèm đồng hồ đếm ngược timeout `120s` và nút **Hủy (Cancel)**.
+  * Khi bấm **Tạo nhạc**: Hiển thị tiến trình từng Agent đang chạy (`Analyzer -> Composer -> Arranger -> QA`) qua SSE kèm đồng hồ đếm ngược timeout **`120s`** (`JOB_TIMEOUT_SECONDS=120.0`) và nút **Hủy (Cancel)**.
 * **Bước 4 — Nghe thử nhanh (`Quick Preview`):**
   * Nút chuyển tức thì để nghe so sánh 4 lớp: **Giọng mộc + Beat** | **Auto-Tune + Beat** | **Bản Preserve** | **Bản Enhance** (kèm nút **"Đặt làm chế độ chính & Tạo lại MIDI"** để đổi mode trực tiếp).
   * 2 hành động chính: **Tải nhanh (`MP3 320kbps / WAV`)** hoặc **Mở vào Hybrid Studio (`/studio/:id`)**.
@@ -70,15 +73,15 @@ Bố cục **4 vùng chuẩn DAW** được code-split qua `React.lazy` + `Suspe
    * Khung Clip Playlist kiểu FL Studio 12 (tiêu đề màu 17px + biểu tượng từng loại clip, thân trong suốt hiện lưới nhịp): **Audio Clip** (waveform polygon đối xứng từ `WaveformClipCanvas`), **Dynamics Automation Envelope** (đường cong `section.energy` kéo chỉnh trực tiếp với chấm tròn neo), và **MIDI Pattern Clips** (tự động chia theo từng Section/biến thể `#2`, preview Piano Roll thu gọn).
    * Track Controls: `M`, `S`, `Lock`, **`Trash2`** (xóa `Texture` hoặc làm trống clip/nốt), `Rec Mic`, `Sample`, `AI Gen`, kéo thả clip (`Move / Split / Trim / Duplicate / Delete`).
 3. **Vùng Dưới (`Production Dock` có thể kéo giãn & phóng to toàn màn hình):**
-   * **Tab 1 — `Step Sequencer`:** Lưới trống 16 bước (`4/4`) / 12 bước (`3/4` & `6/8`), Groove Presets, `Lặp cả bài`, `Xóa Bar`, `Xóa hết`.
-   * **Tab 2 — `Piano Roll`:** C1–C7, Scale Highlight, kéo di chuyển/đổi độ dài, Velocity Lane kéo mượt, Quantize, `±Oct`, `Copy`/`Delete` nốt trên Floating HUD.
-   * **Tab 3 — `Console Mixer`:** Đổi nhạc cụ trực tiếp, **3-Band EQ (`low_db`, `mid_db`, `high_db`)** lưu bền vững vào backend, **FX SEND (`reverb_send`, `delay_send`)** riêng cho `Vocal` & `Lead`, Pan, Vertical Fader `0–120%`, 12-LED Meter, **`FX BUS`** return strip (`Hall Reverb` + `1/8D Ping-Pong Delay` + `BYPASS`), và **MASTER Bus** (`Auto-Mix` với Vocal Frequency Carve 2.2 kHz `-2.5 dB` + Limiter `<= -1.0 dBFS`).
-   * **Tab 4 — `Auto-Tune DSP`:** Root, Scale, Retune Speed (`0–200ms`), Humanize, Mix %, Auto-Follow Project Key (tự re-tune debounced khi đổi Project Key/Scale).
-   * **Tab 5 — `Lyrics & Karaoke`:** Đầy đủ CRUD (`+ Thêm dòng`, sửa `section` / `bar` / nội dung, nhảy nhanh `▶ b{bar}`, `Xóa dòng`) + AI Gợi ý lời & Karaoke Sync live.
-4. **Panel Phải (`AiCoachChatDrawer.tsx` — Global AI Music Copilot & Fit Check):**
-   * Hoạt động đồng bộ trên **mọi màn hình** (`/`, `/create`, `/library`, `/settings`, `/studio/:id`) từ Activity Rail / Header với **4 chế độ chuyên sâu (`Producer | Hòa âm | Viết lời | Mix / Tune`)**, lưu bền vững hội thoại qua **IndexedDB `chat_threads`** (v2).
+   * **Tab 1 — `Step Sequencer`:** Lưới trống 16 bước (`4/4`) / 12 bước (`3/4` & `6/8`), Groove Presets, `Lặp cả bài`, `Xóa Bar`, `Xóa hết`, kèm **Phase 11A `+ Fill` (Turnaround Drum Fill) & `Swing`** (`POST /api/studio/midi-transform`).
+   * **Tab 2 — `Piano Roll`:** C1–C7, Scale Highlight, kéo di chuyển/đổi độ dài, Velocity Lane kéo mượt, Quantize, `±Oct`, `Copy`/`Delete` nốt trên Floating HUD, **Hardware WebMIDI**, và **Phase 11A `Humanize` / `Voicing` (Drop-2/Open/Octave) / `Arp` (`up`/`down`/`up_down`/`broken_chill`)**.
+   * **Tab 3 — `Console Mixer`:** Đổi nhạc cụ trực tiếp, **3-Band EQ (`low_db`, `mid_db`, `high_db`)** lưu bền vững vào backend, **FX SEND (`reverb_send`, `delay_send`)** trên mọi track, **Phase 11B Pro Audio FX Rack (`FX`: `CMP` Comp Ratio/Threshold, `DRV` Saturation, `WID` Stereo Width, `DCK` Kick Sidechain Ducking)**, Pan, Vertical Fader `0–120%`, 12-LED Meter, **`FX BUS`** return strip (`Hall Reverb` + `1/8D Ping-Pong Delay` + `BYPASS`), và **MASTER Bus** (`Target LUFS -9 | -14 | -16`, **Phase 11B `Warmth` / `Glue` / `Width`**, `Auto-Mix` Vocal Carve 2.2 kHz `-2.5 dB` + Limiter `<= -1.0 dBFS`).
+   * **Tab 4 — `Auto-Tune DSP`:** Root, Scale, Retune Speed (`0–200ms`), Humanize, Mix %, Auto-Follow Project Key (tự re-tune debounced khi đổi Project Key/Scale) & **Visual Pitch Curve Editor**.
+   * **Tab 5 — `Lyrics & Karaoke` (+ `VocalSongwritingPanel` Booth):** Đầy đủ CRUD (`+ Thêm dòng`, sửa `section` / `bar` / nội dung, nhảy nhanh `▶ b{bar}`, `Xóa dòng`), **R1 Vocal-over-Beat Booth** (`countInBars`, `overdubAnchorMode`, bù trễ, Bản Đồ Khoảng Vào Beat), **R2 AI Vocal Synthesis** (`POST /api/studio/synthesize-vocal`) & Karaoke Sync live.
+4. **Panel Phải (`AiCoachChatDrawer.tsx` — Global AI Music Copilot v2 & Fit Check):**
+   * Hoạt động đồng bộ trên **mọi màn hình** (`/`, `/create`, `/library`, `/share`, `/creators`, `/settings`, `/studio/:id`) từ Activity Rail / Header với **4 chế độ chuyên sâu (`Producer | Hòa âm | Viết lời | Mix / Tune`)**, **Multi-Turn Conversation**, Slash `/` 12 lệnh, lưu bền vững hội thoại qua **IndexedDB `chat_threads`** (v2).
    * Truyền trực tiếp **Live SSE Streaming** (`/api/coach/chat/stream`), hỗ trợ **Multimodal Audio Input** (nhấn đính kèm file audio `<= 20 MB`, bật **`Gửi kèm Vocal để AI nghe`**, hoặc nút Mic dùng Web Speech `vi-VN` / ghi âm WAV).
-   * Hỗ trợ **29 Native Tool Actions** (`set_track_mix`, `manage_track`, `apply_drum_groove`, `humanize_track`, `transform_midi`, `edit_structure_and_dynamics`, `update_lyrics_lines`, `suggest_lyrics`, `rearrange_chords`, `apply_autotune`, `auto_mix`, `auto_trim_vocal`, `set_mastering`, `regenerate_track`, `regenerate_song`, `update_config`, `transport_control`, `navigate_tab`, `navigate_route`, `switch_studio_mode`, `create_template`, `export_project`, `test_health`, `clear_cache`), **Holistic Project Audit** (*"AI làm được gì & Đề xuất mọi thứ"*), nút **`Áp dụng tất cả`**, và **`Hoàn tác` (1-Click Revert)** khôi phục snapshot trước khi bấm.
+   * Hỗ trợ **30 Native Tool Actions** (`set_track_mix`, `manage_track`, `apply_drum_groove`, `humanize_track`, `transform_midi`, `edit_structure_and_dynamics`, `update_lyrics_lines`, `suggest_lyrics`, `rearrange_chords`, `apply_autotune`, `auto_mix`, `auto_trim_vocal`, `set_mastering`, `regenerate_track`, `regenerate_song`, `update_config`, `transport_control`, `navigate_tab`, `navigate_route`, `switch_studio_mode`, `create_template`, `export_project`, `save_checkpoint`, `open_publish_modal`, `open_collab_drawer`, `test_health`, `clear_cache`, `separate_stems`, `set_automation`, **`set_fx_rack`**), **Holistic Project Audit**, nút **`Áp dụng tất cả`**, và **`Hoàn tác` (1-Click Revert)** khôi phục snapshot trước khi bấm.
    * Hiển thị phân tích tự động mỗi khi thu đè (`Overdub`) lên beat (lệch nhịp `±ms`, chênh tông, mức Gain) kèm nút **1-Click Apply**.
 
 #### Trang C: `/library` (`LibraryPage.tsx`) & Trang Chủ `/` (`HomePage.tsx`)
@@ -86,9 +89,10 @@ Bố cục **4 vùng chuẩn DAW** được code-split qua `React.lazy` + `Suspe
 * **Thanh Bộ lọc & Tìm kiếm (`/library`):** Tìm theo tên dự án, lọc theo **Genre** hoặc nguồn (`Tất cả | Nháp cục bộ | Đã lưu máy chủ`), nút **`+ Tạo Session mới`**, Import `.aimusic`.
 * **Quản lý Session & Phân trang:** Hiển thị `12 / 24 / 48` mục/trang; mỗi Saved Session trên máy chủ đều có **Mở DAW**, **Nhân bản (`Copy`)**, và **Xóa (`DELETE /api/projects/{id}`)**.
 
-#### Trang D: `/settings` (`SettingsPage.tsx`) — Cài đặt & Hệ thống
-* **Cấu hình Dual LLM:** Nhập `Gemini API Key` (hỗ trợ cả `AQ...` lẫn `AIza...`) và `OpenAI API Key`, chọn Provider mặc định, phân vai cho 5 Agent, kèm nút **Test API Key** (`POST /api/health/llm-test`).
-* **Trạng thái Hạ tầng (`/api/health`):** 4 thẻ kiểm tra trực tiếp `Backend Spring Boot`, `Redis State`, `FluidSynth / DSP`, và `LLM AI Provider`, kèm nút Dọn Cache IndexedDB & Backend.
+#### Trang D: `/settings` (`SettingsPage.tsx`) — Cài đặt, Bảo mật Tài khoản & Hệ thống
+* **Tài khoản Cloud & Phase 11D Security/Data (`POST /api/auth/change-password`, `GET /api/auth/export-data`):** Xem trạng thái tài khoản, **3 thanh tiến độ Daily Quota**, form **Đổi mật khẩu tài khoản Cloud** (PBKDF2, >= 6 ký tự) và nút **Xuất dữ liệu cá nhân (JSON Export `aimusic-account-data.json`)**.
+* **Cấu hình Dual LLM & SoundFont:** Nhập `Gemini API Key` (hỗ trợ cả `AQ...` lẫn `AIza...`) và `OpenAI API Key`, chọn Provider mặc định, phân vai cho 5 Agent, nạp **Custom `.sf2` SoundFont** (`<= 50 MB`) bên cạnh mặc định `FluidR3_GM.sf2`, kèm nút **Test API Key** (`POST /api/health/llm-test`).
+* **Trạng thái Hạ tầng (`/api/health`):** Kiểm tra trực tiếp `Backend Spring Boot`, `Redis State`, `FluidSynth / DSP`, `PostgreSQL/H2`, `MinIO S3 (presigned_urls_supported)`, `oauth_providers_configured`, `phase: "11A-11D"` và `LLM AI Provider`, kèm nút Dọn Cache IndexedDB & Backend.
 
 ---
 
@@ -97,7 +101,7 @@ Bố cục **4 vùng chuẩn DAW** được code-split qua `React.lazy` + `Suspe
 ### 3.1. Nhóm Health, Audio Input, Denoise & Auto-Tune
 | Method & Endpoint | Mục đích | Payload / Output chính |
 | :--- | :--- | :--- |
-| `GET /api/health` | Kiểm tra sức khỏe Backend, Redis, Audio Worker (gồm `custom_soundfont_active`), Engines, LLM | `{ status, redis: { backend, connected }, audio_worker, engines, llm_providers }` |
+| `GET /api/health` | Kiểm tra sức khỏe Backend, Redis, Audio Worker (gồm `custom_soundfont_active`), Engines, LLM & Cloud Telemetry | `{ status, redis: { backend, connected }, audio_worker, engines, llm_providers, cloud: { phase: "11A-11D", presigned_urls_supported, oauth_providers_configured, ... } }` |
 | `POST /api/health/llm-test` | Kiểm tra kết nối API Key Gemini/OpenAI theo header hiện tại | `{ ok, is_mock, provider, model, latency_ms, message }` |
 | `POST /api/settings/cache/clear` | Dọn cache tạm trong Backend State Store | `{ status: "cleared", cleared_assets }` |
 | `POST /api/audio/upload` | Tải hoặc gửi bản thu Mic WAV lên Backend | Form-data audio $\rightarrow$ `project_id`, `raw_input_ref`, `filename`, `duration_sec`, `warnings` |
@@ -128,7 +132,7 @@ Bố cục **4 vùng chuẩn DAW** được code-split qua `React.lazy` + `Suspe
 | `POST /api/studio/midi-transform` | **Phase 11A:** Humanize/Swing, Drop-2/Open Voicing, Arpeggiator & Section Turnaround Drum Fill trên track MIDI | `{ project_id, track_id, operation, swing_pct?, arp_pattern?, voicing_style? }` $\rightarrow$ `note_count`, `summary`, `project_state` |
 | `POST /api/studio/overdub-fit-check` | Upload clip thu đè lên beat & chạy AI Fit Check | Trả về `timing_offset_ms`, `pitch_issues[]`, `gain_suggestion`, danh sách **1-Click Fixes** |
 | `POST /api/lyrics/suggest` | Sinh/gợi ý lời bài hát khớp đoạn & tiết tấu | `{ project_id, language, topic, section }` $\rightarrow$ `lines[]` |
-| `POST /api/coach/chat` | Trợ lý AI Music Copilot (`producer`, `arrangement`, `lyricist`, `mix`) + Mini-RAG `DawPlaybook` + **29 Tool Declarations** | `{ project_id, route, mode, message, context, project_state, history }` $\rightarrow$ `reply`, `provider`, `suggested_actions[]` |
+| `POST /api/coach/chat` | Trợ lý AI Music Copilot v2 (`producer`, `arrangement`, `lyricist`, `mix`) + Mini-RAG `DawPlaybook` + **30 Tool Declarations** | `{ project_id, route, mode, message, context, project_state, history }` $\rightarrow$ `reply`, `provider`, `suggested_actions[]` |
 | `POST /api/coach/chat/stream` | **SSE Streaming** phản hồi Chatbot theo chunk từ trên mọi màn hình + push `suggested_actions` cuối luồng | `{ project_id, route, mode, message, context, project_state, history }` $\rightarrow$ `text/event-stream` (`chunk`, `actions`, `done`, `error`) |
 | `POST /api/coach/chat/audio` | Tiếp nhận file/mic WAV đính kèm (`<= 20 MB`, > 20 MB trả `413`) cho Gemini Multimodal hoặc Java DSP Telemetry | Multipart (`project_id`, `message`, `mode`, `route`, `file`) $\rightarrow$ `reply`, `provider`, `suggested_actions[]` |
 
@@ -136,8 +140,10 @@ Bố cục **4 vùng chuẩn DAW** được code-split qua `React.lazy` + `Suspe
 | Method & Endpoint | Mục đích | Payload / Output chính |
 | :--- | :--- | :--- |
 | `POST /api/auth/register` / `/login` | Đăng ký & đăng nhập tài khoản Cloud (PBKDF2 + HS256 JWT có `jti` claim) | `{ email, password, display_name }` $\rightarrow$ `{ authenticated, token, user, quota, cloud }` |
-| `POST /api/auth/oauth/dev` / `GET /api/auth/me` | Đăng nhập Local OAuth Sandbox (`google`/`github`) & đọc thông tin phiên + Quota | `{ authenticated, user, quota, cloud }` (hoặc `Guest` nếu chưa đăng nhập) |
+| `POST /api/auth/oauth/dev` / `GET /api/auth/me` | Đăng nhập OAuth2 / Local OAuth Sandbox (`google`/`github`) & đọc thông tin phiên + Quota + `oauth_providers_configured` | `{ authenticated, user, quota, cloud: { oauth_providers_configured, presigned_urls_supported, ... } }` (hoặc `Guest`) |
 | `POST /api/auth/logout` | Đăng xuất server-side, thu hồi JWT `jti` vào bảng `revoked_tokens` + cache (`401` nếu replay token cũ, vẫn mở Guest khi không gửi token) | `{ status: "logged_out", authenticated: false, revoked, user, quota, cloud }` |
+| `POST /api/auth/change-password` | **Phase 11D:** Đổi mật khẩu tài khoản Cloud đang đăng nhập (xác minh PBKDF2 mật khẩu cũ cho non-OAuth, `401` nếu Guest) | `{ current_password, new_password }` $\rightarrow$ `{ ok: true, status: "password_updated" }` |
+| `GET /api/auth/export-data` | **Phase 11D:** Xuất toàn bộ dữ liệu cá nhân của tài khoản Cloud đang đăng nhập (`401` nếu Guest) | `{ exported_at, user, quota, projects[], releases[], following_ids[] }` |
 | `GET /api/projects` | Lấy danh sách dự án (Redis + `CloudDatabaseService`) có **phân trang, lọc & scope (`all\|mine\|public`)** | Query: `?page=1&limit=12&search=&genre=&scope=` $\rightarrow$ `{ items, total, page, total_pages }` |
 | `GET /api/projects/{id}` | Lấy chi tiết 1 `ProjectState` theo ID (tự rehydrate từ CloudDB nếu hết TTL; `403` nếu private của user khác) | `ProjectState JSON` |
 | `PUT /api/projects/{id}/sync` | Đồng bộ `ProjectState` (`owner_id`, `automation`, EQ, FX) lên Redis + CloudDB (`403` nếu không sở hữu) | Body: `ProjectState JSON` |
@@ -153,7 +159,7 @@ Bố cục **4 vùng chuẩn DAW** được code-split qua `React.lazy` + `Suspe
 | `GET / POST / DELETE /api/studio/{id}/collab/session` | Kiểm tra phòng cộng tác, tạo mã mời `?collab=col_...` (`POST`) hoặc thu hồi link & đóng phòng WS (`DELETE`) | `{ active, room_code, members[] }` |
 | `GET / POST / PATCH / DELETE /api/studio/{id}/comments` | Đọc, ghim **Pinned Bar Notes** (`bar_number`, `track_id`, `text`), đánh dấu `resolved` & xóa ghi chú theo ô nhịp (đồng thời phát WS `bar_comment_event`) | `{ items: StudioBarComment[] }` / `StudioBarComment` |
 | `GET / POST / DELETE /api/projects/{id}/versions` & `/{verId}/restore` | Lưu **Named Version Checkpoints** (`project_versions`), liệt kê, khôi phục snapshot (`restore` phát đồng thời WS `state_sync`) & xóa checkpoint | `{ items: ProjectVersionSummary[] }` / `project_state` |
-| `WS /ws/collab` | WebSocket cộng tác Studio realtime (`?projectId=&room=&token=&clientId=`, buffer `2 MB`): `room_snapshot` (`track_locks`, `chat_history`), `presence`, `track_lock` (tự nhả khi rớt WS), `room_chat`, `state_sync`, `transport_cue`, `bar_comment_event`, `ping`/`pong` | Frame JSON realtime hai chiều giữa các peer cùng phòng |
+| `WS /ws/collab` | WebSocket cộng tác Studio realtime (`?projectId=&room=&token=&clientId=`, buffer `2 MB`): `room_snapshot` (`track_locks`, `chat_history`), `presence`, `track_lock` (tự nhả khi rớt WS), `room_chat`, `state_sync`, **`midi_delta`** (Phase 11C sub-note `upsert`/`delete`/`replace`), **`webrtc_signal`** (Phase 11C Voice Room P2P `voice_state`/`offer`/`answer`/`ice`), `transport_cue`, `bar_comment_event`, `ping`/`pong` | Frame JSON realtime hai chiều giữa các peer cùng phòng |
 | `POST /api/projects/{id}/export/aimusic` | Đóng gói dự án thành file nhẹ `.aimusic` | Trả về binary stream `.aimusic` |
 | `POST /api/projects/import` | Nạp file `.aimusic` vào Redis, CloudDB & Studio (mặc định UI `overwrite=false`, kiểm tra Zip Bomb & path traversal) | Form-data `.aimusic` + `overwrite` $\rightarrow$ `ProjectState` |
 | `POST /api/projects/{id}/export/audio` | Render & Auto-Master (hỗ trợ `target_lufs` `-20..-8`, tiêu thụ daily Quota `429`; chặn `total_bars > 256` -> `400`) xuất `wav` / `mp3` (`192k` \| `320k` + ID3) / `flac` / `stems` (`.zip`) | `{ format: "wav" \| "mp3" \| "flac" \| "stems", bitrate, target_lufs?, title?, artist?, genre?, apply_mastering, mode }` |

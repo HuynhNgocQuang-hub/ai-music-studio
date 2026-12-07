@@ -81,6 +81,16 @@ public final class LlmContextHolder {
         return System.nanoTime() >= (budget.deadlineNanos - 4_000_000_000L);
     }
 
+    public static boolean hasRemainingBudget() {
+        JobBudget budget = JOB_BUDGET.get();
+        if (budget == null) return true;
+        return System.nanoTime() < (budget.deadlineNanos - 4_000_000_000L);
+    }
+
+    public static boolean hasActiveBudget() {
+        return JOB_BUDGET.get() != null;
+    }
+
     public static int getEffectiveTimeoutSeconds(int defaultSeconds) {
         JobBudget budget = JOB_BUDGET.get();
         if (budget == null) {

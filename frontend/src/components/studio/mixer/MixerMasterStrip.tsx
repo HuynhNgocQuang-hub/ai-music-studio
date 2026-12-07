@@ -1,5 +1,7 @@
 import { Volume2 } from 'lucide-react';
+import { getAudioEngine } from '@/lib/audio/player';
 import type { ProjectState } from '@/types/project';
+import type { MasterFxPatch } from '../ConsoleMixerPanel';
 import { dbToSegmentCount } from './meterUtils';
 
 interface MixerMasterStripProps {
@@ -8,6 +10,7 @@ interface MixerMasterStripProps {
   autoMixBusy: boolean;
   onMutateWithUndo: (updater: (prev: ProjectState) => ProjectState) => void;
   onUpdateProject: (updater: (prev: ProjectState) => ProjectState) => void;
+  onMasterFx?: (patch: MasterFxPatch, withUndo?: boolean) => void;
   onAutoMix: () => void;
 }
 
@@ -17,8 +20,76 @@ export default function MixerMasterStrip({
   autoMixBusy,
   onMutateWithUndo,
   onUpdateProject,
+  onMasterFx,
   onAutoMix,
 }: MixerMasterStripProps) {
+  const gluePct = Math.round((project.mastering.master_comp_amount ?? 0) * 100);
+  const warmthPct = Math.round((project.mastering.master_warmth ?? 0) * 100);
+  const masterWidthPct = Math.round((project.mastering.master_stereo_width ?? 1.0) * 100);
+  const hasMasterFx = gluePct > 0 || warmthPct > 0 || masterWidthPct !== 100;
+
+  const applyMasterFx = (patch: MasterFxPatch, withUndo = false) => {
+    if (onMasterFx) {
+      onMasterFx(patch, withUndo);
+      return;
+    }
+    const mutate = withUndo ? onMutateWithUndo : onUpdateProject;
+    mutate((p) => ({
+      ...p,
+      mastering: {
+        ...p.mastering,
+        ...patch,
+      },
+    }));
+    getAudioEngine().setMasterFx({
+      masterCompAmount: patch.master_comp_amount,
+      masterStereoWidth: patch.master_stereo_width,
+      masterWarmth: patch.master_warmth,
+    });
+  };
+
+  const masterFxControls = [
+    {
+      id: 'glue',
+      label: 'Glue',
+      ariaLabel: 'Master Glue',
+      min: 0,
+      max: 100,
+      step: 1,
+      value: gluePct,
+      display: `${gluePct}%`,
+      accent: 'accent-emerald-400',
+      labelCls: 'text-emerald-300',
+      onChange: (val: number) => applyMasterFx({ master_comp_amount: val / 100 }),
+    },
+    {
+      id: 'warmth',
+      label: 'Warmth',
+      ariaLabel: 'Master Warmth',
+      min: 0,
+      max: 100,
+      step: 1,
+      value: warmthPct,
+      display: `${warmthPct}%`,
+      accent: 'accent-amber-400',
+      labelCls: 'text-amber-300',
+      onChange: (val: number) => applyMasterFx({ master_warmth: val / 100 }),
+    },
+    {
+      id: 'width',
+      label: 'Width',
+      ariaLabel: 'Master Width',
+      min: 50,
+      max: 200,
+      step: 5,
+      value: masterWidthPct,
+      display: `${masterWidthPct}%`,
+      accent: 'accent-cyan-400',
+      labelCls: 'text-cyan-300',
+      onChange: (val: number) => applyMasterFx({ master_stereo_width: val / 100 }),
+    },
+  ];
+
   return (
     <div className="flex min-w-[138px] shrink-0 flex-1 flex-col justify-between rounded-lg border border-emerald-500/35 bg-gradient-to-b from-emerald-500/15 to-[#16191f] p-2 sm:sticky sm:right-0 sm:z-10 sm:shadow-[-8px_0_16px_rgba(11,13,17,0.85)]">
       <div className="space-y-0.5">
@@ -84,6 +155,47 @@ export default function MixerMasterStrip({
           <p>{masterPeakDb.toFixed(1)}</p>
           <p className="text-[9px] text-slate-300">dBFS</p>
         </div>
+      </div>
+
+      {/* Master Bus FX (Glue Compression, Tape Warmth, M/S Stereo Width) */}
+      <div className="mb-1.5 space-y-0.5 rounded border border-emerald-500/20 bg-[#0b0d11]/80 px-1.5 py-1">
+        <div className="flex min-h-[16px] items-center justify-between text-[8px] font-bold uppercase tracking-wider text-emerald-300">
+          <span>MASTER FX</span>
+          {hasMasterFx && (
+            <button
+              type="button"
+              onClick={() =>
+                applyMasterFx(
+                  { master_comp_amount: 0, master_warmth: 0, master_stereo_width: 1 },
+                  true
+                )
+              }
+              className="min-h-[24px] px-1 text-[9px] text-amber-300 hover:text-amber-200"
+            >
+              Reset
+            </button>
+          )}
+        </div>
+        {masterFxControls.map((ctrl) => (
+          <div key={ctrl.id} className="flex min-w-0 items-center gap-1 font-mono text-[8px]">
+            <span className={`w-9 shrink-0 ${ctrl.labelCls}`}>{ctrl.label}</span>
+            <input
+              id={`mixer-master-fx-${ctrl.id}`}
+              name={`masterFx_${ctrl.id}`}
+              aria-label={ctrl.ariaLabel}
+              type="range"
+              min={ctrl.min}
+              max={ctrl.max}
+              step={ctrl.step}
+              value={ctrl.value}
+              onChange={(e) => ctrl.onChange(Number(e.target.value))}
+              className={`min-h-[24px] w-full min-w-0 flex-1 cursor-pointer ${ctrl.accent}`}
+            />
+            <span className="w-7 shrink-0 text-right tabular-nums text-slate-300">
+              {ctrl.display}
+            </span>
+          </div>
+        ))}
       </div>
 
       <div className="space-y-1">

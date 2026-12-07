@@ -47,6 +47,13 @@ interface StudioCollabPanelProps {
   onSaveCheckpoint: (label?: string) => Promise<unknown>;
   onRestoreCheckpoint: (versionId: string) => Promise<unknown>;
   onDeleteCheckpoint: (versionId: string) => Promise<void>;
+  voiceJoined?: boolean;
+  voiceMuted?: boolean;
+  voicePeers?: string[];
+  voiceError?: string | null;
+  onJoinVoice?: () => Promise<void> | void;
+  onLeaveVoice?: () => void;
+  onToggleVoiceMute?: () => void;
 }
 
 export default function StudioCollabPanel({
@@ -83,6 +90,13 @@ export default function StudioCollabPanel({
   onSaveCheckpoint,
   onRestoreCheckpoint,
   onDeleteCheckpoint,
+  voiceJoined,
+  voiceMuted,
+  voicePeers,
+  voiceError,
+  onJoinVoice,
+  onLeaveVoice,
+  onToggleVoiceMute,
 }: StudioCollabPanelProps) {
   const [drawerTab, setDrawerTab] = useState<CollabDrawerTab>(initialTab);
 
@@ -210,6 +224,13 @@ export default function StudioCollabPanel({
             chatMessages={chatMessages}
             onToggleTrackLock={onToggleTrackLock}
             onSendRoomChat={onSendRoomChat}
+            voiceJoined={voiceJoined}
+            voiceMuted={voiceMuted}
+            voicePeers={voicePeers}
+            voiceError={voiceError}
+            onJoinVoice={onJoinVoice}
+            onLeaveVoice={onLeaveVoice}
+            onToggleVoiceMute={onToggleVoiceMute}
           />
         )}
 

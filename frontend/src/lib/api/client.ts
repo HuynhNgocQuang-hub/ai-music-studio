@@ -787,6 +787,25 @@ export async function logoutAccount(): Promise<{ status: string; authenticated: 
   }
 }
 
+export async function changeAccountPassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<{ ok: boolean; status: string }> {
+  return requestJson<{ ok: boolean; status: string }>('/api/auth/change-password', {
+    method: 'POST',
+    body: JSON.stringify({
+      current_password: currentPassword,
+      new_password: newPassword,
+    }),
+  });
+}
+
+export async function exportAccountData(): Promise<Record<string, unknown>> {
+  return requestJson<Record<string, unknown>>('/api/auth/export-data', {
+    method: 'GET',
+  });
+}
+
 export async function publishProject(
   projectId: string,
   payload: PublishReleaseRequest = {}

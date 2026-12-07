@@ -128,6 +128,11 @@ export interface AudioTrackState {
   high_db?: number;
   reverb_send?: number;
   delay_send?: number;
+  comp_threshold_db?: number;
+  comp_ratio?: number;
+  stereo_width?: number;
+  sidechain_duck?: number;
+  saturation?: number;
   clips: AudioClip[];
   automation?: Partial<Record<TrackAutomationParam, AutomationPoint[]>>;
 }
@@ -144,6 +149,11 @@ export interface MidiTrackState {
   high_db?: number;
   reverb_send?: number;
   delay_send?: number;
+  comp_threshold_db?: number;
+  comp_ratio?: number;
+  stereo_width?: number;
+  sidechain_duck?: number;
+  saturation?: number;
   instrument?: string | null;
   notes: MidiNote[];
   automation?: Partial<Record<TrackAutomationParam, AutomationPoint[]>>;
@@ -163,6 +173,9 @@ export interface MasteringSettings {
   auto_mix_enabled: boolean;
   limiter_ceiling_db: number;
   target_lufs: number;
+  master_comp_amount?: number;
+  master_stereo_width?: number;
+  master_warmth?: number;
 }
 
 export interface QAStatus {

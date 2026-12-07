@@ -1,5 +1,6 @@
 package com.aimusic.studio.config;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.util.Arrays;
@@ -42,6 +43,8 @@ public class AppProperties {
     private int quotaDailyGenerate = 30;
     private int quotaDailyExport = 50;
     private String cloudDataDir = "./data";
+    private String oauthGoogleClientId = "";
+    private String oauthGithubClientId = "";
 
     public static final Set<String> ALLOWED_AUDIO_EXTENSIONS = Set.of("wav", "mp3", "m4a", "ogg", "flac");
 
@@ -157,4 +160,36 @@ public class AppProperties {
 
     public String getCloudDataDir() { return cloudDataDir; }
     public void setCloudDataDir(String cloudDataDir) { this.cloudDataDir = cloudDataDir; }
+
+    public String getOauthGoogleClientId() { return oauthGoogleClientId; }
+    public void setOauthGoogleClientId(String oauthGoogleClientId) {
+        this.oauthGoogleClientId = oauthGoogleClientId != null ? oauthGoogleClientId.trim() : "";
+    }
+
+    @Value("${OAUTH_GOOGLE_CLIENT_ID:}")
+    void bindOauthGoogleClientIdEnv(String envValue) {
+        if (envValue != null && !envValue.isBlank()) {
+            this.oauthGoogleClientId = envValue.trim();
+        }
+    }
+
+    public String getOauthGithubClientId() { return oauthGithubClientId; }
+    public void setOauthGithubClientId(String oauthGithubClientId) {
+        this.oauthGithubClientId = oauthGithubClientId != null ? oauthGithubClientId.trim() : "";
+    }
+
+    @Value("${OAUTH_GITHUB_CLIENT_ID:}")
+    void bindOauthGithubClientIdEnv(String envValue) {
+        if (envValue != null && !envValue.isBlank()) {
+            this.oauthGithubClientId = envValue.trim();
+        }
+    }
+
+    public boolean isGoogleOauthConfigured() {
+        return oauthGoogleClientId != null && !oauthGoogleClientId.isBlank();
+    }
+
+    public boolean isGithubOauthConfigured() {
+        return oauthGithubClientId != null && !oauthGithubClientId.isBlank();
+    }
 }

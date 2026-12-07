@@ -92,6 +92,11 @@ public class HealthController {
             }
             cloudStatus.put("auth_mode", "hybrid_jwt");
             cloudStatus.put("https_proxy_ready", true);
+            cloudStatus.put("oauth_providers_configured", Map.of(
+                    "google", properties.isGoogleOauthConfigured(),
+                    "github", properties.isGithubOauthConfigured()
+            ));
+            cloudStatus.put("phase", "11A-11D");
 
             return new HealthResponse(
                     "ok",

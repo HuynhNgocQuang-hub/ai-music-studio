@@ -65,7 +65,7 @@ import {
   uploadTrackClip,
 } from '@/lib/api/client';
 import { useAuth } from '@/components/providers/AuthProvider';
-import { useStudioCollab } from '@/lib/collab/useStudioCollab';
+import { useStudioCollab, type MidiDeltaOp } from '@/lib/collab/useStudioCollab';
 import {
   encodeBlobToWav,
   getAudioEngine,
@@ -91,6 +91,8 @@ import StepSequencer from '@/components/studio/StepSequencer';
 import TimelineEditor from '@/components/studio/TimelineEditor';
 import type { OverdubAnchorMode } from '@/components/studio/VocalSongwritingPanel';
 
+import type { ChannelFxPatch, MasterFxPatch } from '@/components/studio/ConsoleMixerPanel';
+
 const ConsoleMixerPanel = lazy(() => import('@/components/studio/ConsoleMixerPanel'));
 const StudioCollabPanel = lazy(() => import('@/components/studio/StudioCollabPanel'));
 const StudioPublishModal = lazy(() => import('@/components/studio/StudioPublishModal'));
@@ -108,6 +110,7 @@ import type {
   CoachSuggestedAction,
   LyricLine,
   MelodyMode,
+  MidiNote,
   MotifPosition,
   OneClickFix,
   OutputMode,
@@ -115,6 +118,103 @@ import type {
   StructurePreset,
   TrackAutomationParam,
 } from '@/types/project';
+
+function midiNoteDeltaKey(note: MidiNote): string {
+  return `${Math.round((Number(note.start_beat) || 0) * 1000)}:${Math.round(Number(note.pitch) || 0)}`;
+}
+
+function detectSingleTrackMidiDelta(
+  prev: ProjectState,
+  curr: ProjectState
+): { trackId: string; op: MidiDeltaOp; notes: MidiNote[] } | null {
+  if (prev.project_id !== curr.project_id) return null;
+  if (
+    prev.title !== curr.title ||
+    prev.config !== curr.config ||
+    prev.audio_assets !== curr.audio_assets ||
+    prev.analysis !== curr.analysis ||
+    prev.autotune_settings !== curr.autotune_settings ||
+    prev.song_structure !== curr.song_structure ||
+    prev.lyrics !== curr.lyrics ||
+    prev.mastering !== curr.mastering ||
+    prev.qa_status !== curr.qa_status
+  ) {
+    return null;
+  }
+
+  const prevKeys = Object.keys(prev.tracks);
+  const currKeys = Object.keys(curr.tracks);
+  if (prevKeys.length !== currKeys.length) return null;
+
+  let changedTrackId: string | null = null;
+  for (const key of currKeys) {
+    if (!(key in prev.tracks)) return null;
+    if (prev.tracks[key] !== curr.tracks[key]) {
+      if (changedTrackId !== null) return null;
+      changedTrackId = key;
+    }
+  }
+  if (!changedTrackId) return null;
+
+  const pt = prev.tracks[changedTrackId];
+  const ct = curr.tracks[changedTrackId];
+  if (!pt || !ct || pt.type !== 'midi' || ct.type !== 'midi') return null;
+  if (
+    pt.locked !== ct.locked ||
+    pt.mute !== ct.mute ||
+    pt.solo !== ct.solo ||
+    pt.volume !== ct.volume ||
+    pt.pan !== ct.pan ||
+    pt.instrument !== ct.instrument ||
+    pt.low_db !== ct.low_db ||
+    pt.mid_db !== ct.mid_db ||
+    pt.high_db !== ct.high_db ||
+    pt.reverb_send !== ct.reverb_send ||
+    pt.delay_send !== ct.delay_send ||
+    pt.comp_threshold_db !== ct.comp_threshold_db ||
+    pt.comp_ratio !== ct.comp_ratio ||
+    pt.stereo_width !== ct.stereo_width ||
+    pt.sidechain_duck !== ct.sidechain_duck ||
+    pt.saturation !== ct.saturation ||
+    pt.automation !== ct.automation ||
+    pt.notes === ct.notes
+  ) {
+    return null;
+  }
+
+  const prevMap = new Map<string, MidiNote>();
+  for (const n of pt.notes || []) prevMap.set(midiNoteDeltaKey(n), n);
+  const currMap = new Map<string, MidiNote>();
+  for (const n of ct.notes || []) currMap.set(midiNoteDeltaKey(n), n);
+
+  const deleted: MidiNote[] = [];
+  for (const [k, n] of prevMap.entries()) {
+    if (!currMap.has(k)) deleted.push(n);
+  }
+  const upserted: MidiNote[] = [];
+  for (const [k, n] of currMap.entries()) {
+    const old = prevMap.get(k);
+    if (
+      !old ||
+      old.duration !== n.duration ||
+      old.velocity !== n.velocity ||
+      old.confidence !== n.confidence
+    ) {
+      upserted.push(n);
+    }
+  }
+
+  if (deleted.length === 0 && upserted.length > 0) {
+    return { trackId: changedTrackId, op: 'upsert', notes: upserted };
+  }
+  if (upserted.length === 0 && deleted.length > 0) {
+    return { trackId: changedTrackId, op: 'delete', notes: deleted };
+  }
+  if (deleted.length > 0 || upserted.length > 0) {
+    return { trackId: changedTrackId, op: 'replace', notes: ct.notes || [] };
+  }
+  return null;
+}
 
 const KEYS = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
 const SCALES = ['major', 'minor', 'pentatonic_major', 'pentatonic_minor', 'chromatic'];
@@ -296,26 +396,35 @@ export default function StudioPage() {
     activeTrack: inspectedTrackId || selectedTrack,
     onRemoteState: useCallback(
       (incoming: ProjectState) => {
-        skipNextCollabBroadcastRef.current = true;
+        if (incoming !== latestProjectRef.current) {
+          skipNextCollabBroadcastRef.current = true;
+        }
         setProject(incoming);
         latestProjectRef.current = incoming;
-        prevCollabProjectRef.current = incoming;
       },
       [setProject]
     ),
   });
 
   const queueBroadcastState = collab.queueBroadcastState;
+  const sendMidiDelta = collab.sendMidiDelta;
+  const isApplyingRemoteRef = collab.isApplyingRemoteRef;
   useEffect(() => {
-    if (prevCollabProjectRef.current !== project) {
+    const prev = prevCollabProjectRef.current;
+    if (prev !== project) {
       prevCollabProjectRef.current = project;
-      if (skipNextCollabBroadcastRef.current) {
+      if (skipNextCollabBroadcastRef.current || isApplyingRemoteRef.current) {
         skipNextCollabBroadcastRef.current = false;
+        return;
+      }
+      const delta = collab.wsConnected ? detectSingleTrackMidiDelta(prev, project) : null;
+      if (delta) {
+        sendMidiDelta(delta.trackId, delta.op, delta.notes);
         return;
       }
       queueBroadcastState(project);
     }
-  }, [project, queueBroadcastState]);
+  }, [project, collab.wsConnected, isApplyingRemoteRef, queueBroadcastState, sendMidiDelta]);
 
   const handleSeekToBar = useCallback(
     (barNumber: number) => {
@@ -706,6 +815,77 @@ export default function StudioPage() {
       const next = { ...prev, ...patch };
       engine.setFxBusConfig(next);
       return next;
+    });
+  };
+
+  const handleChannelFx = (
+    trackId: string,
+    patch: ChannelFxPatch,
+    withUndo = false
+  ) => {
+    const applyFn = withUndo ? mutateWithUndo : updateProject;
+    applyFn((prev) => {
+      const curr = prev.tracks[trackId];
+      if (!curr) return prev;
+      const nextThresh = Math.max(
+        -60,
+        Math.min(0, patch.comp_threshold_db ?? curr.comp_threshold_db ?? -18)
+      );
+      const nextRatio = Math.max(1, Math.min(20, patch.comp_ratio ?? curr.comp_ratio ?? 1));
+      const nextWidth = Math.max(0, Math.min(2, patch.stereo_width ?? curr.stereo_width ?? 1));
+      const nextDuck = Math.max(0, Math.min(1, patch.sidechain_duck ?? curr.sidechain_duck ?? 0));
+      const nextSat = Math.max(0, Math.min(1, patch.saturation ?? curr.saturation ?? 0));
+      engine.setChannelFx(trackId, {
+        compThresholdDb: nextThresh,
+        compRatio: nextRatio,
+        stereoWidth: nextWidth,
+        sidechainDuck: nextDuck,
+        saturation: nextSat,
+      });
+      return {
+        ...prev,
+        tracks: {
+          ...prev.tracks,
+          [trackId]: {
+            ...curr,
+            comp_threshold_db: nextThresh,
+            comp_ratio: nextRatio,
+            stereo_width: nextWidth,
+            sidechain_duck: nextDuck,
+            saturation: nextSat,
+          },
+        },
+      };
+    });
+  };
+
+  const handleMasterFx = (patch: MasterFxPatch, withUndo = false) => {
+    const applyFn = withUndo ? mutateWithUndo : updateProject;
+    applyFn((prev) => {
+      const m = prev.mastering;
+      const nextComp = Math.max(
+        0,
+        Math.min(1, patch.master_comp_amount ?? m.master_comp_amount ?? 0)
+      );
+      const nextWidth = Math.max(
+        0.5,
+        Math.min(2, patch.master_stereo_width ?? m.master_stereo_width ?? 1)
+      );
+      const nextWarmth = Math.max(0, Math.min(1, patch.master_warmth ?? m.master_warmth ?? 0));
+      engine.setMasterFx({
+        masterCompAmount: nextComp,
+        masterStereoWidth: nextWidth,
+        masterWarmth: nextWarmth,
+      });
+      return {
+        ...prev,
+        mastering: {
+          ...m,
+          master_comp_amount: nextComp,
+          master_stereo_width: nextWidth,
+          master_warmth: nextWarmth,
+        },
+      };
     });
   };
 
@@ -3717,6 +3897,8 @@ export default function StudioPage() {
                         onUpdateProject={updateProject}
                         onChannelEq={handleChannelEq}
                         onChannelSend={handleChannelSend}
+                        onChannelFx={handleChannelFx}
+                        onMasterFx={handleMasterFx}
                         onTrackVolumePan={handleTrackVolumePan}
                         onFxBusChange={handleFxBusChange}
                         onAutoMix={() => void handleAutoMix()}
@@ -4277,6 +4459,13 @@ export default function StudioPage() {
               }}
               onRestoreCheckpoint={collab.restoreCheckpoint}
               onDeleteCheckpoint={collab.removeCheckpoint}
+              voiceJoined={collab.voiceJoined}
+              voiceMuted={collab.voiceMuted}
+              voicePeers={collab.voicePeers}
+              voiceError={collab.voiceError}
+              onJoinVoice={collab.joinVoiceRoom}
+              onLeaveVoice={collab.leaveVoiceRoom}
+              onToggleVoiceMute={collab.toggleVoiceMute}
             />
           </Suspense>
         </div>

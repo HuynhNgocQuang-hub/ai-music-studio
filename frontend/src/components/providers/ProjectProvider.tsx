@@ -504,16 +504,17 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
         }
         if (act.action === 'set_mastering') {
           const ceiling =
-            typeof payload.limiter_ceiling_db === 'number'
+            typeof payload.limiter_ceiling_db === 'number' && Number.isFinite(payload.limiter_ceiling_db)
               ? Math.min(-1.0, Math.max(-3.0, payload.limiter_ceiling_db))
               : prev.mastering.limiter_ceiling_db;
           const targetLufs =
-            typeof payload.target_lufs === 'number'
+            typeof payload.target_lufs === 'number' && Number.isFinite(payload.target_lufs)
               ? Math.max(-20, Math.min(-8, payload.target_lufs))
               : prev.mastering.target_lufs;
           return {
             ...prev,
             mastering: {
+              ...prev.mastering,
               auto_mix_enabled:
                 typeof payload.auto_mix_enabled === 'boolean'
                   ? payload.auto_mix_enabled
@@ -607,6 +608,66 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
               ...prev.tracks,
               [tid]: { ...tr, notes: nextNotes },
             },
+          };
+        }
+
+        if (act.action === 'set_fx_rack') {
+          const clampOpt = (val: unknown, min: number, max: number): number | undefined =>
+            typeof val === 'number' && Number.isFinite(val) ? Math.max(min, Math.min(max, val)) : undefined;
+
+          const tid = typeof payload.track_id === 'string' && payload.track_id.trim()
+            ? payload.track_id.trim()
+            : 'vocal';
+          const currTrack = prev.tracks[tid];
+
+          const nextThreshold = clampOpt(payload.comp_threshold_db, -60, 0);
+          const nextRatio = clampOpt(payload.comp_ratio, 1, 20);
+          const nextWidth = clampOpt(payload.stereo_width, 0, 2);
+          const nextDuck = clampOpt(payload.sidechain_duck, 0, 1);
+          const nextSat = clampOpt(payload.saturation, 0, 1);
+
+          const hasTrackFx =
+            nextThreshold !== undefined ||
+            nextRatio !== undefined ||
+            nextWidth !== undefined ||
+            nextDuck !== undefined ||
+            nextSat !== undefined;
+
+          const nextMasterComp = clampOpt(payload.master_comp_amount, 0, 1);
+          const nextMasterWidth = clampOpt(payload.master_stereo_width, 0.5, 2);
+          const nextMasterWarmth = clampOpt(payload.master_warmth, 0, 1);
+          const hasMasterFx =
+            nextMasterComp !== undefined ||
+            nextMasterWidth !== undefined ||
+            nextMasterWarmth !== undefined;
+
+          return {
+            ...prev,
+            ...(currTrack && hasTrackFx
+              ? {
+                  tracks: {
+                    ...prev.tracks,
+                    [tid]: {
+                      ...currTrack,
+                      ...(nextThreshold !== undefined ? { comp_threshold_db: nextThreshold } : {}),
+                      ...(nextRatio !== undefined ? { comp_ratio: nextRatio } : {}),
+                      ...(nextWidth !== undefined ? { stereo_width: nextWidth } : {}),
+                      ...(nextDuck !== undefined ? { sidechain_duck: nextDuck } : {}),
+                      ...(nextSat !== undefined ? { saturation: nextSat } : {}),
+                    },
+                  },
+                }
+              : {}),
+            ...(hasMasterFx
+              ? {
+                  mastering: {
+                    ...prev.mastering,
+                    ...(nextMasterComp !== undefined ? { master_comp_amount: nextMasterComp } : {}),
+                    ...(nextMasterWidth !== undefined ? { master_stereo_width: nextMasterWidth } : {}),
+                    ...(nextMasterWarmth !== undefined ? { master_warmth: nextMasterWarmth } : {}),
+                  },
+                }
+              : {}),
           };
         }
 

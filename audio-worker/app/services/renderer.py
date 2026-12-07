@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 from typing import Optional
 
 import mido
@@ -15,7 +16,14 @@ from scipy.signal import fftconvolve, lfilter
 
 from app.schemas import MidiNote, ProjectState, TrackState
 from app.services.denoise import _resample_mono, decode_wav_bytes
-from app.services.exporter import apply_master_limiter
+from app.services.exporter import (
+    apply_master_bus_fx,
+    apply_master_limiter,
+    apply_soft_saturation,
+    apply_stereo_width,
+    compute_compressor_gain,
+    compute_rms_envelope,
+)
 
 SOUNDFONT_PATH = os.getenv("SOUNDFONT_PATH", "/usr/share/sounds/sf2/FluidR3_GM.sf2")
 CUSTOM_SOUNDFONT_PATH = os.getenv("CUSTOM_SOUNDFONT_PATH", "/tmp/aimusic_custom.sf2")
@@ -489,6 +497,50 @@ def _apply_track_eq(mono: np.ndarray, track: TrackState, sr: int) -> np.ndarray:
     return out.astype(np.float32)
 
 
+def _apply_track_fx_mono(
+    mono: np.ndarray,
+    track: TrackState,
+    duck_env: Optional[np.ndarray],
+    sr: int,
+) -> np.ndarray:
+    """Apply channel soft saturation, RMS envelope compression, and sidechain ducking."""
+    raw_thresh = getattr(track, "comp_threshold_db", -18.0)
+    raw_ratio = getattr(track, "comp_ratio", 1.0)
+    raw_sat = getattr(track, "saturation", 0.0)
+    raw_duck = getattr(track, "sidechain_duck", 0.0)
+
+    comp_threshold_db = float(np.clip(-18.0 if raw_thresh is None else raw_thresh, -60.0, 0.0))
+    comp_ratio = float(np.clip(1.0 if raw_ratio is None else raw_ratio, 1.0, 20.0))
+    saturation = float(np.clip(0.0 if raw_sat is None else raw_sat, 0.0, 1.0))
+    sidechain_duck = float(np.clip(0.0 if raw_duck is None else raw_duck, 0.0, 1.0))
+
+    if mono.size == 0 or (comp_ratio <= 1.01 and saturation <= 0.01 and sidechain_duck <= 0.01):
+        return mono
+
+    x = np.nan_to_num(mono, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=True)
+
+    if saturation > 0.01:
+        x = apply_soft_saturation(x, saturation, max_drive=3.5, max_wet=0.65)
+
+    if comp_ratio > 1.01:
+        gain = compute_compressor_gain(x, sample_rate=sr, threshold_db=comp_threshold_db, ratio=comp_ratio, window_ms=15.0)
+        x = (x * gain).astype(np.float32)
+
+    if sidechain_duck > 0.01 and duck_env is not None and len(duck_env) == len(x):
+        peak_env = float(np.max(duck_env))
+        if peak_env > 1e-4:
+            norm_env = np.clip(duck_env / max(peak_env, 0.15), 0.0, 1.0)
+            duck_gain = (1.0 - sidechain_duck * 0.85 * norm_env).astype(np.float32)
+            x = (x * duck_gain).astype(np.float32)
+
+    return np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+
+
+def _apply_stereo_width(stereo: np.ndarray, width: float) -> np.ndarray:
+    """Apply M/S stereo width matrix on an (N, 2) stereo array."""
+    return apply_stereo_width(stereo, width)
+
+
 def _get_hall_ir(sr: int) -> np.ndarray:
     if sr in _HALL_IR_CACHE:
         return _HALL_IR_CACHE[sr]
@@ -613,6 +665,19 @@ def render_project_mix(
     if apply_vocal_carve:
         carve_b, carve_a = _rbj_biquad("peaking", 2200.0, sample_rate, -2.5, q=1.1)
 
+    drums_mono = raw_monos.get("drums")
+    needs_duck_env = (
+        drums_mono is not None
+        and drums_mono.size > 0
+        and float(np.max(np.abs(drums_mono))) > 1e-4
+        and any(
+            tname.lower() != "drums"
+            and float(getattr(t, "sidechain_duck", 0.0) or 0.0) > 0.01
+            for tname, t in project.tracks.items()
+        )
+    )
+    duck_env = compute_rms_envelope(drums_mono, sample_rate=sample_rate, window_ms=25.0) if needs_duck_env else None
+
     stems: dict[str, np.ndarray] = {}
     mix = np.zeros((total_samples, 2), dtype=np.float32)
     reverb_send_bus = np.zeros((total_samples, 2), dtype=np.float32)
@@ -636,8 +701,17 @@ def render_project_mix(
         if apply_vocal_carve and name.lower() in ("harmony", "lead") and float(np.max(np.abs(eq_mono))) > 1e-5:
             eq_mono = lfilter(carve_b, carve_a, eq_mono.astype(np.float64)).astype(np.float32)
 
+        fx_mono = _apply_track_fx_mono(
+            eq_mono,
+            track,
+            None if name.lower() == "drums" else duck_env,
+            sample_rate,
+        )
+
         active = (not track.mute) and (not any_solo or track.solo)
-        stereo = _pan_stereo(eq_mono, track.pan, track.volume * mode_gain if active else 0.0)
+        stereo = _pan_stereo(fx_mono, track.pan, track.volume * mode_gain if active else 0.0)
+        raw_width = getattr(track, "stereo_width", 1.0)
+        stereo = _apply_stereo_width(stereo, 1.0 if raw_width is None else float(raw_width))
         stereo = np.clip(np.nan_to_num(stereo, nan=0.0, posinf=0.0, neginf=0.0), -0.99, 0.99).astype(np.float32)
         stems[name] = stereo
         if active:
@@ -662,6 +736,13 @@ def render_project_mix(
 
     mix = np.nan_to_num(mix, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
     if apply_mastering:
+        mix = apply_master_bus_fx(
+            mix,
+            sample_rate=sample_rate,
+            comp_amount=project.mastering.master_comp_amount,
+            stereo_width=project.mastering.master_stereo_width,
+            warmth=project.mastering.master_warmth,
+        )
         mix = apply_master_limiter(
             mix,
             sample_rate=sample_rate,

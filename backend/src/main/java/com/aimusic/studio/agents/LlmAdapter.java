@@ -345,6 +345,10 @@ public class LlmAdapter {
             return out;
         }
         long started = System.nanoTime();
+        boolean createdBudget = !LlmContextHolder.hasActiveBudget();
+        if (createdBudget) {
+            LlmContextHolder.startJobBudget(16.0);
+        }
         try {
             LlmResponse resp = client.generate(
                     "Reply with OK.", "Respond briefly with OK.", false, apiKeyFor(selected), properties);
@@ -372,6 +376,10 @@ public class LlmAdapter {
             out.put("is_mock", false);
             out.put("latency_ms", latencyMs);
             out.put("message", ex.getMessage() != null ? ex.getMessage() : "Loi ket noi LLM API.");
+        } finally {
+            if (createdBudget) {
+                LlmContextHolder.clearJobBudget();
+            }
         }
         return out;
     }

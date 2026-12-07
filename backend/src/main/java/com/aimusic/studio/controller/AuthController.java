@@ -6,7 +6,9 @@ import com.aimusic.studio.cloud.JwtService;
 import com.aimusic.studio.cloud.ObjectStorageService;
 import com.aimusic.studio.cloud.QuotaRateLimitService;
 import com.aimusic.studio.cloud.UserPrincipal;
+import com.aimusic.studio.config.AppProperties;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -15,7 +17,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -31,6 +35,9 @@ public class AuthController {
     private final JwtService jwtService;
     private final QuotaRateLimitService quotaService;
     private final ObjectStorageService objectStorage;
+
+    @Autowired(required = false)
+    private AppProperties appProperties;
 
     public AuthController(
             CloudDatabaseService db,
@@ -132,16 +139,115 @@ public class AuthController {
         return out;
     }
 
+    @PostMapping("/change-password")
+    public Map<String, Object> changePassword(@RequestBody(required = false) Map<String, String> body) {
+        UserPrincipal principal = requireAuthenticatedPrincipal();
+        String currentPassword = body != null && body.get("current_password") != null ? body.get("current_password") : "";
+        String newPassword = body != null && body.get("new_password") != null ? body.get("new_password") : "";
+
+        if (newPassword.length() < 6) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "New password must be at least 6 characters.");
+        }
+
+        CloudDatabaseService.UserRecord user = db.findUserById(principal.userId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User account not found."));
+        boolean isOauthUser = user.role() != null && user.role().toLowerCase(Locale.ROOT).startsWith("oauth");
+        if (!isOauthUser && !jwtService.verifyPassword(currentPassword, user.passwordHash())) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Current password is incorrect.");
+        }
+
+        db.updateUserPassword(principal.userId(), jwtService.hashPassword(newPassword));
+        return Map.of("ok", true, "status", "password_updated");
+    }
+
+    @GetMapping("/export-data")
+    public Map<String, Object> exportData() {
+        UserPrincipal principal = requireAuthenticatedPrincipal();
+        String actorKey = "user:" + principal.userId();
+
+        List<Map<String, Object>> projects = db.listProjectsByOwner(principal.userId()).stream()
+                .map(p -> {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("project_id", p.projectId());
+                    item.put("title", p.title());
+                    item.put("genre", p.genre());
+                    item.put("visibility", p.visibility());
+                    item.put("share_slug", p.shareSlug());
+                    item.put("published_at", p.publishedAt());
+                    item.put("storage_key", p.storageKey());
+                    item.put("updated_at", p.updatedAt());
+                    return item;
+                })
+                .toList();
+
+        List<Map<String, Object>> releases = db.listReleases("", "", "recent", principal.userId(), null).stream()
+                .map(r -> {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("share_slug", r.shareSlug());
+                    item.put("project_id", r.projectId());
+                    item.put("title", r.title());
+                    item.put("artist", r.artist());
+                    item.put("genre", r.genre());
+                    item.put("bpm", r.bpm());
+                    item.put("detected_key", r.detectedKey());
+                    item.put("scale", r.scale());
+                    item.put("total_bars", r.totalBars());
+                    item.put("master_format", r.masterFormat());
+                    item.put("lufs_target", r.lufsTarget());
+                    item.put("plays_count", r.playsCount());
+                    item.put("created_at", r.createdAt());
+                    return item;
+                })
+                .toList();
+
+        List<String> followingIds = db.listFollowingIds(actorKey).stream().sorted().toList();
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("exported_at", Instant.now().toString());
+        out.put("user", buildUserMap(principal, true));
+        out.put("quota", quotaService.getSummary(principal, actorKey));
+        out.put("projects", projects);
+        out.put("releases", releases);
+        out.put("following_ids", followingIds);
+        return out;
+    }
+
+    private UserPrincipal requireAuthenticatedPrincipal() {
+        UserPrincipal principal = AuthContextHolder.get();
+        if (principal == null || principal.isGuest()) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authentication required.");
+        }
+        return principal;
+    }
+
     private Map<String, Object> buildAuthPayload(boolean authenticated, String token, UserPrincipal principal) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("authenticated", authenticated);
         if (token != null) {
             out.put("token", token);
         }
+        out.put("user", buildUserMap(principal, false));
+        String actorKey = principal.isGuest() ? AuthContextHolder.getActorQuotaKey() : ("user:" + principal.userId());
+        out.put("quota", quotaService.getSummary(principal, actorKey));
+
+        Map<String, Object> cloud = new LinkedHashMap<>();
+        cloud.putAll(db.status());
+        cloud.putAll(objectStorage.status());
+        cloud.put("auth_mode", "hybrid_jwt");
+        cloud.put("oauth_providers_configured", Map.of(
+                "google", appProperties != null && appProperties.isGoogleOauthConfigured(),
+                "github", appProperties != null && appProperties.isGithubOauthConfigured()
+        ));
+        out.put("cloud", cloud);
+        return out;
+    }
+
+    private Map<String, Object> buildUserMap(UserPrincipal principal, boolean includeCreatedAt) {
         Map<String, Object> userMap = new LinkedHashMap<>();
         userMap.put("user_id", principal.userId());
         userMap.put("email", principal.email());
         String resolvedName = principal.displayName();
+        String createdAt = null;
         if (!principal.isGuest()) {
             var profOpt = db.getUserProfile(principal.userId());
             if (profOpt.isPresent()) {
@@ -152,18 +258,14 @@ public class AuthController {
                 if (prof.bio() != null && !prof.bio().isBlank()) {
                     userMap.put("bio", prof.bio());
                 }
+                createdAt = prof.createdAt();
             }
         }
         userMap.put("display_name", resolvedName);
         userMap.put("role", principal.role());
-        out.put("user", userMap);
-        String actorKey = principal.isGuest() ? AuthContextHolder.getActorQuotaKey() : ("user:" + principal.userId());
-        out.put("quota", quotaService.getSummary(principal, actorKey));
-
-        Map<String, Object> cloud = new LinkedHashMap<>();
-        cloud.putAll(db.status());
-        cloud.putAll(objectStorage.status());
-        out.put("cloud", cloud);
-        return out;
+        if (includeCreatedAt && createdAt != null) {
+            userMap.put("created_at", createdAt);
+        }
+        return userMap;
     }
 }

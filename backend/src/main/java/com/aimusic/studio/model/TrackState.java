@@ -43,6 +43,21 @@ public class TrackState {
     @JsonProperty("delay_send")
     private double delaySend = 0.0;
 
+    @JsonProperty("comp_threshold_db")
+    private double compThresholdDb = -18.0;
+
+    @JsonProperty("comp_ratio")
+    private double compRatio = 1.0;
+
+    @JsonProperty("stereo_width")
+    private double stereoWidth = 1.0;
+
+    @JsonProperty("sidechain_duck")
+    private double sidechainDuck = 0.0;
+
+    @JsonProperty("saturation")
+    private double saturation = 0.0;
+
     @JsonProperty("instrument")
     private String instrument;
 
@@ -111,6 +126,21 @@ public class TrackState {
 
     public double getDelaySend() { return delaySend; }
     public void setDelaySend(double delaySend) { this.delaySend = clampFinite(delaySend, 0.0, 1.0, 0.0); }
+
+    public double getCompThresholdDb() { return compThresholdDb; }
+    public void setCompThresholdDb(double compThresholdDb) { this.compThresholdDb = clampFinite(compThresholdDb, -60.0, 0.0, -18.0); }
+
+    public double getCompRatio() { return compRatio; }
+    public void setCompRatio(double compRatio) { this.compRatio = clampFinite(compRatio, 1.0, 20.0, 1.0); }
+
+    public double getStereoWidth() { return stereoWidth; }
+    public void setStereoWidth(double stereoWidth) { this.stereoWidth = clampFinite(stereoWidth, 0.0, 2.0, 1.0); }
+
+    public double getSidechainDuck() { return sidechainDuck; }
+    public void setSidechainDuck(double sidechainDuck) { this.sidechainDuck = clampFinite(sidechainDuck, 0.0, 1.0, 0.0); }
+
+    public double getSaturation() { return saturation; }
+    public void setSaturation(double saturation) { this.saturation = clampFinite(saturation, 0.0, 1.0, 0.0); }
 
     public String getInstrument() { return instrument; }
     public void setInstrument(String instrument) { this.instrument = instrument; }

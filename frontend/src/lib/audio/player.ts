@@ -16,6 +16,17 @@ export interface TrackChannelConfig {
   highDb?: number; // -12 .. +12 dB
   reverbSend?: number; // 0.0 .. 1.0
   delaySend?: number; // 0.0 .. 1.0
+  compThresholdDb?: number; // -60 .. 0 dB
+  compRatio?: number; // 1.0 .. 20.0
+  stereoWidth?: number; // 0.0 .. 2.0
+  sidechainDuck?: number; // 0.0 .. 1.0
+  saturation?: number; // 0.0 .. 1.0
+}
+
+export interface MasterFxConfig {
+  masterCompAmount?: number; // 0.0 .. 1.0
+  masterStereoWidth?: number; // 0.5 .. 2.0
+  masterWarmth?: number; // 0.0 .. 1.0
 }
 
 export interface LoopRegionBars {
@@ -42,6 +53,26 @@ function midiToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
+function clampFinite(value: number | undefined, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, value));
+}
+
+function createWarmthCurve(amount: number): Float32Array<ArrayBuffer> | null {
+  if (amount <= 0.005) return null;
+  const samples = 1024;
+  const curve = new Float32Array(samples);
+  const drive = 1 + amount * 10;
+  const norm = Math.tanh(drive);
+  const mix = Math.min(1, amount * 1.15);
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / (samples - 1) - 1;
+    const shaped = Math.tanh(drive * x) / norm;
+    curve[i] = (1 - mix) * x + mix * shaped;
+  }
+  return curve;
+}
+
 /**
  * Web Audio API Multi-Track Sync Engine with:
  * - Master Limiter (DynamicsCompressorNode threshold=-1.0 dBFS, ratio=20)
@@ -53,6 +84,9 @@ function midiToFreq(midi: number): number {
 export class MultiTrackAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private masterGlueComp: DynamicsCompressorNode | null = null;
+  private masterWarmthShaper: WaveShaperNode | null = null;
+  private masterWidthGain: GainNode | null = null;
   private limiter: DynamicsCompressorNode | null = null;
   private analyser: AnalyserNode | null = null;
 
@@ -61,14 +95,25 @@ export class MultiTrackAudioEngine {
   private slotEpochs: Map<string, number> = new Map();
   private lastProjectId: string | null = null;
   private channelGains: Map<string, GainNode> = new Map();
+  private channelDuckGains: Map<string, GainNode> = new Map();
   private channelLowEq: Map<string, BiquadFilterNode> = new Map();
   private channelMidEq: Map<string, BiquadFilterNode> = new Map();
   private channelHighEq: Map<string, BiquadFilterNode> = new Map();
   private channelFilter: Map<string, BiquadFilterNode> = new Map();
+  private channelComps: Map<string, DynamicsCompressorNode> = new Map();
+  private channelSaturators: Map<string, WaveShaperNode> = new Map();
   private channelAnalysers: Map<string, AnalyserNode> = new Map();
   private channelPanners: Map<string, StereoPannerNode> = new Map();
+  private channelWidthGains: Map<string, GainNode> = new Map();
   private channelReverbSends: Map<string, GainNode> = new Map();
   private channelDelaySends: Map<string, GainNode> = new Map();
+  private channelLastSat: Map<string, number> = new Map();
+  private masterLastWarmth = -1;
+  private masterFxConfig: Required<MasterFxConfig> = {
+    masterCompAmount: 0,
+    masterStereoWidth: 1,
+    masterWarmth: 0,
+  };
   private reverbSendBus: GainNode | null = null;
   private reverbReturnGain: GainNode | null = null;
   private delaySendBus: GainNode | null = null;
@@ -221,6 +266,45 @@ export class MultiTrackAudioEngine {
     return { startSec, endSec };
   }
 
+  private createStereoWidthStage(ctx: AudioContext): {
+    input: GainNode;
+    output: ChannelMergerNode;
+    widthGain: GainNode;
+  } {
+    const input = ctx.createGain();
+    input.channelCount = 2;
+    input.channelCountMode = 'explicit';
+    input.channelInterpretation = 'speakers';
+
+    const splitter = ctx.createChannelSplitter(2);
+    const midSum = ctx.createGain();
+    midSum.gain.value = 0.5;
+    const sidePos = ctx.createGain();
+    sidePos.gain.value = 0.5;
+    const sideNeg = ctx.createGain();
+    sideNeg.gain.value = -0.5;
+    const widthGain = ctx.createGain();
+    widthGain.gain.value = 1.0;
+    const sideInv = ctx.createGain();
+    sideInv.gain.value = -1.0;
+    const output = ctx.createChannelMerger(2);
+
+    input.connect(splitter);
+    splitter.connect(midSum, 0);
+    splitter.connect(midSum, 1);
+    splitter.connect(sidePos, 0);
+    splitter.connect(sideNeg, 1);
+    sidePos.connect(widthGain);
+    sideNeg.connect(widthGain);
+    widthGain.connect(sideInv);
+    midSum.connect(output, 0, 0);
+    widthGain.connect(output, 0, 0);
+    midSum.connect(output, 0, 1);
+    sideInv.connect(output, 0, 1);
+
+    return { input, output, widthGain };
+  }
+
   private ensureContext(): AudioContext {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -228,6 +312,15 @@ export class MultiTrackAudioEngine {
 
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = 0.95;
+      this.masterGain.channelCount = 2;
+      this.masterGain.channelCountMode = 'explicit';
+      this.masterGain.channelInterpretation = 'speakers';
+
+      this.masterGlueComp = this.ctx.createDynamicsCompressor();
+      this.masterWarmthShaper = this.ctx.createWaveShaper();
+      this.masterWarmthShaper.oversample = '2x';
+      const masterWidth = this.createStereoWidthStage(this.ctx);
+      this.masterWidthGain = masterWidth.widthGain;
 
       // Hard brickwall-style Master Limiter <= -1.0 dBFS (SRS FR-STUDIO)
       this.limiter = this.ctx.createDynamicsCompressor();
@@ -240,10 +333,14 @@ export class MultiTrackAudioEngine {
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = 256;
 
-      this.masterGain.connect(this.limiter);
+      this.masterGain.connect(this.masterGlueComp);
+      this.masterGlueComp.connect(this.masterWarmthShaper);
+      this.masterWarmthShaper.connect(masterWidth.input);
+      masterWidth.output.connect(this.limiter);
       this.limiter.connect(this.analyser);
       this.analyser.connect(this.ctx.destination);
       this.setupFxBuses(this.ctx);
+      this.applyMasterFx();
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
@@ -253,37 +350,52 @@ export class MultiTrackAudioEngine {
 
   private getOrCreateChannelNodes(trackId: string): {
     gain: GainNode;
+    duckGain: GainNode;
     lowEq: BiquadFilterNode;
     midEq: BiquadFilterNode;
     highEq: BiquadFilterNode;
     filter: BiquadFilterNode;
+    comp: DynamicsCompressorNode;
+    saturator: WaveShaperNode;
     panner: StereoPannerNode;
+    widthGain: GainNode;
     reverbSendGain: GainNode;
     delaySendGain: GainNode;
   } {
     const ctx = this.ensureContext();
     let gain = this.channelGains.get(trackId);
+    let duckGain = this.channelDuckGains.get(trackId);
     let lowEq = this.channelLowEq.get(trackId);
     let midEq = this.channelMidEq.get(trackId);
     let highEq = this.channelHighEq.get(trackId);
     let filter = this.channelFilter.get(trackId);
+    let comp = this.channelComps.get(trackId);
+    let saturator = this.channelSaturators.get(trackId);
     let analyser = this.channelAnalysers.get(trackId);
     let panner = this.channelPanners.get(trackId);
+    let widthGain = this.channelWidthGains.get(trackId);
     let reverbSendGain = this.channelReverbSends.get(trackId);
     let delaySendGain = this.channelDelaySends.get(trackId);
 
     if (
       !gain ||
+      !duckGain ||
       !lowEq ||
       !midEq ||
       !highEq ||
       !filter ||
+      !comp ||
+      !saturator ||
       !analyser ||
       !panner ||
+      !widthGain ||
       !reverbSendGain ||
       !delaySendGain
     ) {
       gain = ctx.createGain();
+      duckGain = ctx.createGain();
+      duckGain.gain.value = 1.0;
+
       lowEq = ctx.createBiquadFilter();
       lowEq.type = 'lowshelf';
       lowEq.frequency.value = 110;
@@ -302,37 +414,70 @@ export class MultiTrackAudioEngine {
       filter.frequency.value = 20000;
       filter.Q.value = 0.85;
 
+      comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = 0;
+      comp.ratio.value = 1;
+      comp.knee.value = 0;
+      comp.attack.value = 0.008;
+      comp.release.value = 0.14;
+
+      saturator = ctx.createWaveShaper();
+      saturator.oversample = '2x';
+
       analyser = ctx.createAnalyser();
       analyser.fftSize = 64;
       panner = ctx.createStereoPanner();
+      const widthStage = this.createStereoWidthStage(ctx);
+      widthGain = widthStage.widthGain;
       reverbSendGain = ctx.createGain();
       reverbSendGain.gain.value = 0;
       delaySendGain = ctx.createGain();
       delaySendGain.gain.value = 0;
 
-      gain.connect(lowEq);
+      gain.connect(duckGain);
+      duckGain.connect(lowEq);
       lowEq.connect(midEq);
       midEq.connect(highEq);
       highEq.connect(filter);
-      filter.connect(analyser);
+      filter.connect(comp);
+      comp.connect(saturator);
+      saturator.connect(analyser);
       analyser.connect(panner);
-      panner.connect(this.masterGain!);
-      panner.connect(reverbSendGain);
+      panner.connect(widthStage.input);
+      widthStage.output.connect(this.masterGain!);
+      widthStage.output.connect(reverbSendGain);
       reverbSendGain.connect(this.reverbSendBus!);
-      panner.connect(delaySendGain);
+      widthStage.output.connect(delaySendGain);
       delaySendGain.connect(this.delaySendBus!);
 
       this.channelGains.set(trackId, gain);
+      this.channelDuckGains.set(trackId, duckGain);
       this.channelLowEq.set(trackId, lowEq);
       this.channelMidEq.set(trackId, midEq);
       this.channelHighEq.set(trackId, highEq);
       this.channelFilter.set(trackId, filter);
+      this.channelComps.set(trackId, comp);
+      this.channelSaturators.set(trackId, saturator);
       this.channelAnalysers.set(trackId, analyser);
       this.channelPanners.set(trackId, panner);
+      this.channelWidthGains.set(trackId, widthGain);
       this.channelReverbSends.set(trackId, reverbSendGain);
       this.channelDelaySends.set(trackId, delaySendGain);
     }
-    return { gain, lowEq, midEq, highEq, filter, panner, reverbSendGain, delaySendGain };
+    return {
+      gain,
+      duckGain,
+      lowEq,
+      midEq,
+      highEq,
+      filter,
+      comp,
+      saturator,
+      panner,
+      widthGain,
+      reverbSendGain,
+      delaySendGain,
+    };
   }
 
   public subscribe(listener: TransportListener): () => void {
@@ -526,7 +671,7 @@ export class MultiTrackAudioEngine {
       this.lastArrangementSig !== '' && this.lastArrangementSig !== nextArrangementSig;
     this.lastArrangementSig = nextArrangementSig;
 
-    // Update channel mute/solo/volume/pan/3-band EQ/Send FX
+    // Update channel mute/solo/volume/pan/3-band EQ/Send FX/Channel FX Rack
     for (const [trackId, track] of Object.entries(project.tracks)) {
       if (!track) continue;
       this.setChannelConfig({
@@ -540,8 +685,18 @@ export class MultiTrackAudioEngine {
         highDb: track.high_db ?? 0.0,
         reverbSend: track.reverb_send ?? 0.0,
         delaySend: track.delay_send ?? 0.0,
+        compThresholdDb: track.comp_threshold_db ?? -18.0,
+        compRatio: track.comp_ratio ?? 1.0,
+        stereoWidth: track.stereo_width ?? 1.0,
+        sidechainDuck: track.sidechain_duck ?? 0.0,
+        saturation: track.saturation ?? 0.0,
       });
     }
+    this.setMasterFx({
+      masterCompAmount: project.mastering?.master_comp_amount ?? 0.0,
+      masterStereoWidth: project.mastering?.master_stereo_width ?? 1.0,
+      masterWarmth: project.mastering?.master_warmth ?? 0.0,
+    });
     this.updateDelayTempo();
 
     // Fetch backend audio refs when missing, forced, or source revision changed
@@ -762,11 +917,34 @@ export class MultiTrackAudioEngine {
   }
 
   private clampEqDb(value: number | undefined, fallback = 0): number {
-    return Math.max(-12, Math.min(12, value ?? fallback));
+    return clampFinite(value, -12, 12, fallback);
   }
 
   private clampSend(value: number | undefined, fallback = 0): number {
-    return Math.max(0, Math.min(1, value ?? fallback));
+    return clampFinite(value, 0, 1, fallback);
+  }
+
+  private mergeChannelConfig(trackId: string, patch: Partial<TrackChannelConfig>): TrackChannelConfig {
+    const prev = this.channelConfigs.get(trackId);
+    const next: TrackChannelConfig = {
+      id: trackId,
+      mute: patch.mute ?? prev?.mute ?? false,
+      solo: patch.solo ?? prev?.solo ?? false,
+      volume: clampFinite(patch.volume, 0, 1.2, prev?.volume ?? 0.85),
+      pan: clampFinite(patch.pan, -1, 1, prev?.pan ?? 0),
+      lowDb: this.clampEqDb(patch.lowDb, prev?.lowDb ?? 0),
+      midDb: this.clampEqDb(patch.midDb, prev?.midDb ?? 0),
+      highDb: this.clampEqDb(patch.highDb, prev?.highDb ?? 0),
+      reverbSend: this.clampSend(patch.reverbSend, prev?.reverbSend ?? 0),
+      delaySend: this.clampSend(patch.delaySend, prev?.delaySend ?? 0),
+      compThresholdDb: clampFinite(patch.compThresholdDb, -60, 0, prev?.compThresholdDb ?? -18),
+      compRatio: clampFinite(patch.compRatio, 1, 20, prev?.compRatio ?? 1),
+      stereoWidth: clampFinite(patch.stereoWidth, 0, 2, prev?.stereoWidth ?? 1),
+      sidechainDuck: clampFinite(patch.sidechainDuck, 0, 1, prev?.sidechainDuck ?? 0),
+      saturation: clampFinite(patch.saturation, 0, 1, prev?.saturation ?? 0),
+    };
+    this.channelConfigs.set(trackId, next);
+    return next;
   }
 
   private updateDelayTempo(): void {
@@ -778,15 +956,7 @@ export class MultiTrackAudioEngine {
   }
 
   public setChannelConfig(cfg: TrackChannelConfig): void {
-    const prev = this.channelConfigs.get(cfg.id);
-    this.channelConfigs.set(cfg.id, {
-      ...cfg,
-      lowDb: this.clampEqDb(cfg.lowDb, prev?.lowDb ?? 0),
-      midDb: this.clampEqDb(cfg.midDb, prev?.midDb ?? 0),
-      highDb: this.clampEqDb(cfg.highDb, prev?.highDb ?? 0),
-      reverbSend: this.clampSend(cfg.reverbSend, prev?.reverbSend ?? 0),
-      delaySend: this.clampSend(cfg.delaySend, prev?.delaySend ?? 0),
-    });
+    this.mergeChannelConfig(cfg.id, cfg);
     this.applyChannelRouting();
   }
 
@@ -794,19 +964,7 @@ export class MultiTrackAudioEngine {
     trackId: string,
     eq: { lowDb?: number; midDb?: number; highDb?: number }
   ): void {
-    const prev = this.channelConfigs.get(trackId);
-    this.channelConfigs.set(trackId, {
-      id: trackId,
-      mute: prev?.mute ?? false,
-      solo: prev?.solo ?? false,
-      volume: prev?.volume ?? 0.85,
-      pan: prev?.pan ?? 0,
-      lowDb: this.clampEqDb(eq.lowDb, prev?.lowDb ?? 0),
-      midDb: this.clampEqDb(eq.midDb, prev?.midDb ?? 0),
-      highDb: this.clampEqDb(eq.highDb, prev?.highDb ?? 0),
-      reverbSend: this.clampSend(prev?.reverbSend, 0),
-      delaySend: this.clampSend(prev?.delaySend, 0),
-    });
+    this.mergeChannelConfig(trackId, eq);
     this.applyChannelRouting();
   }
 
@@ -814,20 +972,70 @@ export class MultiTrackAudioEngine {
     trackId: string,
     sends: { reverbSend?: number; delaySend?: number }
   ): void {
-    const prev = this.channelConfigs.get(trackId);
-    this.channelConfigs.set(trackId, {
-      id: trackId,
-      mute: prev?.mute ?? false,
-      solo: prev?.solo ?? false,
-      volume: prev?.volume ?? 0.85,
-      pan: prev?.pan ?? 0,
-      lowDb: this.clampEqDb(prev?.lowDb, 0),
-      midDb: this.clampEqDb(prev?.midDb, 0),
-      highDb: this.clampEqDb(prev?.highDb, 0),
-      reverbSend: this.clampSend(sends.reverbSend, prev?.reverbSend ?? 0),
-      delaySend: this.clampSend(sends.delaySend, prev?.delaySend ?? 0),
-    });
+    this.mergeChannelConfig(trackId, sends);
     this.applyChannelRouting();
+  }
+
+  public setChannelFx(
+    trackId: string,
+    patch: {
+      compThresholdDb?: number;
+      compRatio?: number;
+      stereoWidth?: number;
+      sidechainDuck?: number;
+      saturation?: number;
+    }
+  ): void {
+    this.mergeChannelConfig(trackId, patch);
+    this.applyChannelRouting();
+  }
+
+  public setMasterFx(patch: MasterFxConfig): void {
+    this.masterFxConfig = {
+      masterCompAmount: clampFinite(
+        patch.masterCompAmount,
+        0,
+        1,
+        this.masterFxConfig.masterCompAmount
+      ),
+      masterStereoWidth: clampFinite(
+        patch.masterStereoWidth,
+        0.5,
+        2,
+        this.masterFxConfig.masterStereoWidth
+      ),
+      masterWarmth: clampFinite(patch.masterWarmth, 0, 1, this.masterFxConfig.masterWarmth),
+    };
+    this.applyMasterFx();
+  }
+
+  private applyMasterFx(): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const { masterCompAmount, masterStereoWidth, masterWarmth } = this.masterFxConfig;
+
+    if (this.masterGlueComp) {
+      if (masterCompAmount <= 0.005) {
+        this.masterGlueComp.threshold.setTargetAtTime(0, now, 0.02);
+        this.masterGlueComp.ratio.setTargetAtTime(1, now, 0.02);
+        this.masterGlueComp.knee.setTargetAtTime(0, now, 0.02);
+      } else {
+        this.masterGlueComp.threshold.setTargetAtTime(-6 - masterCompAmount * 18, now, 0.02);
+        this.masterGlueComp.ratio.setTargetAtTime(1 + masterCompAmount * 3.5, now, 0.02);
+        this.masterGlueComp.knee.setTargetAtTime(10, now, 0.02);
+        this.masterGlueComp.attack.setTargetAtTime(0.015, now, 0.02);
+        this.masterGlueComp.release.setTargetAtTime(0.18, now, 0.02);
+      }
+    }
+
+    if (this.masterWarmthShaper && Math.abs(this.masterLastWarmth - masterWarmth) > 0.001) {
+      this.masterWarmthShaper.curve = createWarmthCurve(masterWarmth * 0.75);
+      this.masterLastWarmth = masterWarmth;
+    }
+
+    if (this.masterWidthGain) {
+      this.masterWidthGain.gain.setTargetAtTime(masterStereoWidth, now, 0.02);
+    }
   }
 
   public setFxBusConfig(cfg: {
@@ -863,14 +1071,99 @@ export class MultiTrackAudioEngine {
     }
   }
 
-  private applyChannelRouting(): void {
+  private getKickTriggerTimesSec(minSec: number, maxSec: number): number[] {
+    const secPerBeat = this.getSecPerBeat();
+    const drumNotes = this.currentProject?.tracks.drums?.notes || [];
+    const kickNotes = drumNotes.filter((n) => n.pitch <= 37);
+    const rawTimes: number[] = [];
+
+    if (kickNotes.length > 0) {
+      for (const n of kickNotes) {
+        const t = n.start_beat * secPerBeat;
+        if (t >= minSec && t <= maxSec) {
+          rawTimes.push(t);
+        }
+      }
+    } else {
+      const firstBeat = Math.max(0, Math.floor(minSec / secPerBeat));
+      const lastBeat = Math.floor(maxSec / secPerBeat);
+      for (let b = firstBeat; b <= lastBeat; b++) {
+        rawTimes.push(b * secPerBeat);
+      }
+    }
+
+    rawTimes.sort((a, b) => a - b);
+    const deduped: number[] = [];
+    for (const t of rawTimes) {
+      if (deduped.length === 0 || t - deduped[deduped.length - 1] >= 0.04) {
+        deduped.push(t);
+      }
+    }
+    return deduped;
+  }
+
+  private scheduleSidechainDucking(
+    ctx: AudioContext,
+    anchorTime: number,
+    offsetSec: number,
+    playbackEndSec: number
+  ): void {
+    const secPerBeat = this.getSecPerBeat();
+    const releaseSec = Math.min(0.32, Math.max(0.12, secPerBeat * 0.48));
+    const attackSec = 0.006;
+    const kickTimes = this.getKickTriggerTimesSec(Math.max(0, offsetSec - releaseSec), playbackEndSec);
+
+    for (const [id, cfg] of this.channelConfigs.entries()) {
+      const duckGain = this.channelDuckGains.get(id);
+      if (!duckGain) continue;
+      const duck = clampFinite(cfg.sidechainDuck, 0, 1, 0);
+      duckGain.gain.cancelScheduledValues(anchorTime);
+      if (duck <= 0.01 || !this.isPlayingState) {
+        duckGain.gain.setTargetAtTime(1.0, ctx.currentTime, 0.02);
+        continue;
+      }
+
+      const minGain = Math.max(0.12, 1.0 - duck * 0.82);
+      duckGain.gain.setValueAtTime(1.0, anchorTime);
+      for (const kickSec of kickTimes) {
+        if (kickSec >= offsetSec) {
+          const when = anchorTime + (kickSec - offsetSec);
+          duckGain.gain.setValueAtTime(1.0, when);
+          duckGain.gain.linearRampToValueAtTime(minGain, when + attackSec);
+          duckGain.gain.exponentialRampToValueAtTime(1.0, when + releaseSec);
+        } else {
+          const elapsed = offsetSec - kickSec;
+          if (elapsed > 0 && elapsed < releaseSec) {
+            const frac = elapsed / releaseSec;
+            const cur = minGain * Math.pow(1.0 / minGain, frac);
+            duckGain.gain.setValueAtTime(Math.max(0.12, Math.min(1.0, cur)), anchorTime);
+            duckGain.gain.exponentialRampToValueAtTime(1.0, anchorTime + (releaseSec - elapsed));
+          }
+        }
+      }
+    }
+  }
+
+  private applyChannelRouting(scheduleDucking = true): void {
     if (!this.ctx) return;
     const anySolo = Array.from(this.channelConfigs.values()).some((c) => c.solo);
     const now = this.ctx.currentTime;
 
     for (const [id, cfg] of this.channelConfigs.entries()) {
-      const { gain, lowEq, midEq, highEq, filter, panner, reverbSendGain, delaySendGain } =
-        this.getOrCreateChannelNodes(id);
+      const {
+        gain,
+        duckGain,
+        lowEq,
+        midEq,
+        highEq,
+        filter,
+        comp,
+        saturator,
+        panner,
+        widthGain,
+        reverbSendGain,
+        delaySendGain,
+      } = this.getOrCreateChannelNodes(id);
       const audible = !cfg.mute && (!anySolo || cfg.solo);
       const targetGain = audible ? Math.max(0, Math.min(1.2, cfg.volume)) : 0;
       gain.gain.cancelScheduledValues(now);
@@ -880,8 +1173,35 @@ export class MultiTrackAudioEngine {
       highEq.gain.setTargetAtTime(this.clampEqDb(cfg.highDb), now, 0.02);
       filter.frequency.cancelScheduledValues(now);
       filter.frequency.setTargetAtTime(20000, now, 0.02);
+
+      const ratio = clampFinite(cfg.compRatio, 1, 20, 1);
+      const thresholdDb = clampFinite(cfg.compThresholdDb, -60, 0, -18);
+      if (ratio <= 1.01) {
+        comp.threshold.setTargetAtTime(0, now, 0.02);
+        comp.ratio.setTargetAtTime(1, now, 0.02);
+        comp.knee.setTargetAtTime(0, now, 0.02);
+      } else {
+        comp.threshold.setTargetAtTime(thresholdDb, now, 0.02);
+        comp.ratio.setTargetAtTime(ratio, now, 0.02);
+        comp.knee.setTargetAtTime(6, now, 0.02);
+      }
+
+      const sat = clampFinite(cfg.saturation, 0, 1, 0);
+      if ((this.channelLastSat.get(id) ?? -1) !== sat) {
+        saturator.curve = createWarmthCurve(sat);
+        this.channelLastSat.set(id, sat);
+      }
+
       panner.pan.cancelScheduledValues(now);
       panner.pan.setTargetAtTime(Math.max(-1, Math.min(1, cfg.pan)), now, 0.015);
+      widthGain.gain.setTargetAtTime(clampFinite(cfg.stereoWidth, 0, 2, 1), now, 0.02);
+
+      const duck = clampFinite(cfg.sidechainDuck, 0, 1, 0);
+      if (!this.isPlayingState || duck <= 0.01) {
+        duckGain.gain.cancelScheduledValues(now);
+        duckGain.gain.setTargetAtTime(1.0, now, 0.02);
+      }
+
       reverbSendGain.gain.cancelScheduledValues(now);
       reverbSendGain.gain.setTargetAtTime(
         audible ? this.clampSend(cfg.reverbSend) * 0.55 : 0,
@@ -893,6 +1213,13 @@ export class MultiTrackAudioEngine {
         now,
         0.02
       );
+    }
+
+    if (scheduleDucking && this.isPlayingState) {
+      const playbackEndSec = this.loopEnabled
+        ? this.getActiveLoopBoundsSec().endSec
+        : this.durationSec;
+      this.scheduleSidechainDucking(this.ctx, now, this.getCurrentTimeSec(), playbackEndSec);
     }
   }
 
@@ -1130,7 +1457,8 @@ export class MultiTrackAudioEngine {
       }, remainingMs);
     }
 
-    this.applyChannelRouting();
+    this.applyChannelRouting(false);
+    this.scheduleSidechainDucking(ctx, scheduleAnchor, offsetSec, playbackEndSec);
     this.scheduleTrackAutomation(ctx, scheduleAnchor, offsetSec);
     this.startAnimationLoop();
     this.emit();
@@ -1672,6 +2000,14 @@ export class MultiTrackAudioEngine {
       }
     }
     this.activeOscillators = [];
+
+    if (this.ctx) {
+      const now = this.ctx.currentTime;
+      for (const duckGain of this.channelDuckGains.values()) {
+        duckGain.gain.cancelScheduledValues(now);
+        duckGain.gain.setTargetAtTime(1.0, now, 0.015);
+      }
+    }
   }
 
   private startAnimationLoop(): void {
@@ -1769,17 +2105,26 @@ export class MultiTrackAudioEngine {
     this.stopMetronome();
     this.channelAnalysers.clear();
     this.channelGains.clear();
+    this.channelDuckGains.clear();
     this.channelLowEq.clear();
     this.channelMidEq.clear();
     this.channelHighEq.clear();
     this.channelFilter.clear();
+    this.channelComps.clear();
+    this.channelSaturators.clear();
     this.channelPanners.clear();
+    this.channelWidthGains.clear();
     this.channelReverbSends.clear();
     this.channelDelaySends.clear();
+    this.channelLastSat.clear();
     this.channelConfigs.clear();
     this.buffers.clear();
     this.bufferSources.clear();
     this.masterGain = null;
+    this.masterGlueComp = null;
+    this.masterWarmthShaper = null;
+    this.masterWidthGain = null;
+    this.masterLastWarmth = -1;
     this.limiter = null;
     this.analyser = null;
     this.noiseBuffer = null;

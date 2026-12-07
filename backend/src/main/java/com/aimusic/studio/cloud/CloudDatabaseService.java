@@ -395,6 +395,13 @@ public class CloudDatabaseService {
         return rows.stream().findFirst();
     }
 
+    public void updateUserPassword(String userId, String passwordHash) {
+        if (userId == null || userId.isBlank() || passwordHash == null || passwordHash.isBlank()) {
+            return;
+        }
+        jdbc.update("UPDATE users SET password_hash = ? WHERE id = ?", passwordHash, userId);
+    }
+
     // --- Cloud Projects ---
 
     public void upsertProject(CloudProjectRecord rec) {
@@ -416,12 +423,7 @@ public class CloudDatabaseService {
         if (projectId == null || projectId.isBlank()) return Optional.empty();
         List<CloudProjectRecord> rows = jdbc.query(
                 "SELECT * FROM cloud_projects WHERE project_id = ?",
-                (rs, i) -> new CloudProjectRecord(
-                        rs.getString("project_id"), rs.getString("owner_id"), rs.getString("title"),
-                        rs.getString("genre"), rs.getString("visibility"), rs.getString("share_slug"),
-                        rs.getString("published_at"), rs.getString("storage_key"),
-                        rs.getString("updated_at"), rs.getString("state_json")
-                ),
+                (rs, i) -> mapProject(rs),
                 projectId
         );
         return rows.stream().findFirst();
@@ -430,12 +432,27 @@ public class CloudDatabaseService {
     public List<CloudProjectRecord> listAllProjects() {
         return jdbc.query(
                 "SELECT * FROM cloud_projects ORDER BY updated_at DESC",
-                (rs, i) -> new CloudProjectRecord(
-                        rs.getString("project_id"), rs.getString("owner_id"), rs.getString("title"),
-                        rs.getString("genre"), rs.getString("visibility"), rs.getString("share_slug"),
-                        rs.getString("published_at"), rs.getString("storage_key"),
-                        rs.getString("updated_at"), rs.getString("state_json")
-                )
+                (rs, i) -> mapProject(rs)
+        );
+    }
+
+    public List<CloudProjectRecord> listProjectsByOwner(String ownerId) {
+        if (ownerId == null || ownerId.isBlank()) {
+            return List.of();
+        }
+        return jdbc.query(
+                "SELECT * FROM cloud_projects WHERE owner_id = ? ORDER BY updated_at DESC",
+                (rs, i) -> mapProject(rs),
+                ownerId
+        );
+    }
+
+    private CloudProjectRecord mapProject(java.sql.ResultSet rs) throws java.sql.SQLException {
+        return new CloudProjectRecord(
+                rs.getString("project_id"), rs.getString("owner_id"), rs.getString("title"),
+                rs.getString("genre"), rs.getString("visibility"), rs.getString("share_slug"),
+                rs.getString("published_at"), rs.getString("storage_key"),
+                rs.getString("updated_at"), rs.getString("state_json")
         );
     }
 

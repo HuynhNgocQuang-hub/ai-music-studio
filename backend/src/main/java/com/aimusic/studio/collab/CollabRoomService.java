@@ -313,6 +313,43 @@ public class CollabRoomService {
         }
     }
 
+    /**
+     * Thread-safe lookup of an active peer in a room by its logical clientId,
+     * preferring an open WebSocketSession when multiple tabs share a clientId.
+     */
+    public Optional<PeerPresence> findPeerByClientId(String projectId, String clientId) {
+        if (projectId == null || projectId.isBlank() || clientId == null || clientId.isBlank()) {
+            return Optional.empty();
+        }
+        RoomState room = roomsByProject.get(projectId);
+        if (room == null) return Optional.empty();
+        PeerPresence fallback = null;
+        for (PeerPresence peer : room.peers.values()) {
+            if (clientId.equals(peer.clientId)) {
+                if (peer.wsSession != null && peer.wsSession.isOpen()) {
+                    return Optional.of(peer);
+                }
+                if (fallback == null) {
+                    fallback = peer;
+                }
+            }
+        }
+        return Optional.ofNullable(fallback);
+    }
+
+    /**
+     * Sends a payload directly to the peer identified by targetClientId in the room.
+     */
+    public boolean sendToClient(String projectId, String targetClientId, Map<String, Object> payload) {
+        if (payload == null) return false;
+        Optional<PeerPresence> target = findPeerByClientId(projectId, targetClientId);
+        if (target.isEmpty()) return false;
+        PeerPresence peer = target.get();
+        if (peer.wsSession == null || !peer.wsSession.isOpen()) return false;
+        sendDirect(peer.wsSession, payload);
+        return true;
+    }
+
     public void sendDirect(WebSocketSession session, Map<String, Object> payload) {
         if (session == null || !session.isOpen()) return;
         try {
