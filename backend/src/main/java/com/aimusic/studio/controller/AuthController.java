@@ -63,6 +63,7 @@ public class AuthController {
         if (password.length() < 6) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Password must be at least 6 characters.");
         }
+        validatePasswordMaxLength(password);
         if (db.findUserByEmail(email).isPresent()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Email is already registered.");
         }
@@ -85,6 +86,7 @@ public class AuthController {
         if (email.isBlank() || password.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Email and password are required.");
         }
+        validatePasswordMaxLength(password);
 
         CloudDatabaseService.UserRecord user = db.findUserByEmail(email)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid email or password."));
@@ -109,11 +111,21 @@ public class AuthController {
                 ? body.get("display_name").trim()
                 : (provider.equals("github") ? "GitHub Producer" : "Google Creator");
 
-        CloudDatabaseService.UserRecord user = db.findUserByEmail(email).orElseGet(() -> {
-            String uid = "u_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-            String pwHash = jwtService.hashPassword("oauth_" + UUID.randomUUID());
-            return db.createUser(uid, email, displayName, pwHash, "oauth-" + provider);
-        });
+        CloudDatabaseService.UserRecord user = db.findUserByEmail(email)
+                .map(existing -> {
+                    if (!isOauthRole(existing.role())) {
+                        throw new ResponseStatusException(
+                                HttpStatus.FORBIDDEN,
+                                "An account with this email already exists. Please sign in with your password instead."
+                        );
+                    }
+                    return existing;
+                })
+                .orElseGet(() -> {
+                    String uid = "u_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+                    String pwHash = jwtService.hashPassword("oauth_" + UUID.randomUUID());
+                    return db.createUser(uid, email, displayName, pwHash, "oauth-" + provider);
+                });
 
         UserPrincipal principal = new UserPrincipal(user.id(), user.email(), user.displayName(), user.role());
         String token = jwtService.issueToken(principal);
@@ -148,10 +160,12 @@ public class AuthController {
         if (newPassword.length() < 6) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "New password must be at least 6 characters.");
         }
+        validatePasswordMaxLength(newPassword);
+        validatePasswordMaxLength(currentPassword);
 
         CloudDatabaseService.UserRecord user = db.findUserById(principal.userId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User account not found."));
-        boolean isOauthUser = user.role() != null && user.role().toLowerCase(Locale.ROOT).startsWith("oauth");
+        boolean isOauthUser = isOauthRole(user.role());
         if (!isOauthUser && !jwtService.verifyPassword(currentPassword, user.passwordHash())) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Current password is incorrect.");
         }
@@ -210,6 +224,16 @@ public class AuthController {
         out.put("releases", releases);
         out.put("following_ids", followingIds);
         return out;
+    }
+
+    private static void validatePasswordMaxLength(String password) {
+        if (password != null && password.length() > 256) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Password must not exceed 256 characters.");
+        }
+    }
+
+    private static boolean isOauthRole(String role) {
+        return role != null && role.toLowerCase(Locale.ROOT).startsWith("oauth");
     }
 
     private UserPrincipal requireAuthenticatedPrincipal() {

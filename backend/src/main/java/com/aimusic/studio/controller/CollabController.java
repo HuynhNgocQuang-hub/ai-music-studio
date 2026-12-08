@@ -71,7 +71,12 @@ public class CollabController {
         Optional<ProjectState> existing = projectAccess.findOrRehydrate(projectId);
         existing.ifPresent(p -> projectAccess.requireWriteAccess(p,
                 "Only the project owner can generate a collaboration invite link."));
-        String ownerId = existing.map(ProjectState::getOwnerId).orElse(AuthContextHolder.getOwnerId());
+        Optional<CollabRoomService.RoomState> existingRoom = roomService.findRoom(projectId);
+        requireRoomOwnerAccess(existingRoom, "Only the project owner can generate a collaboration invite link.");
+        String ownerId = existing.map(ProjectState::getOwnerId)
+                .filter(o -> o != null && !o.isBlank())
+                .or(() -> existingRoom.map(r -> r.ownerId).filter(o -> o != null && !o.isBlank()))
+                .orElse(AuthContextHolder.getOwnerId());
         roomService.openOrGetRoom(projectId, ownerId);
         return roomService.roomSummary(projectId, true);
     }
@@ -81,6 +86,8 @@ public class CollabController {
         Optional<ProjectState> existing = projectAccess.findOrRehydrate(projectId);
         existing.ifPresent(p -> projectAccess.requireWriteAccess(p,
                 "Only the project owner can close the collaboration session."));
+        Optional<CollabRoomService.RoomState> existingRoom = roomService.findRoom(projectId);
+        requireRoomOwnerAccess(existingRoom, "Only the project owner can close the collaboration session.");
         boolean closed = roomService.closeRoom(projectId);
         return Map.of("project_id", projectId, "active", false, "closed", closed);
     }
@@ -196,6 +203,18 @@ public class CollabController {
                 "comment_id", commentId
         ), null);
         return Map.of("status", "deleted", "comment_id", commentId);
+    }
+
+    private void requireRoomOwnerAccess(
+            Optional<CollabRoomService.RoomState> existingRoom,
+            String deniedMessage
+    ) {
+        if (existingRoom.isEmpty()) return;
+        String roomOwner = existingRoom.get().ownerId;
+        String callerId = AuthContextHolder.getOwnerId();
+        if (roomOwner != null && roomOwner.startsWith("u_") && !roomOwner.equals(callerId)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, deniedMessage);
+        }
     }
 
     private boolean callerIsOwner(ProjectState p) {

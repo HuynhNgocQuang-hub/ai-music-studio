@@ -553,6 +553,10 @@ export default function TimelineEditor({
   }, [Boolean(dragPreview), snapGrid, beatsPerBar, secPerBar, totalBars, pxPerBar]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleDuplicateClip = (trackId: 'vocal' | 'texture', clip: AudioClip) => {
+    if (project.tracks[trackId]?.locked) {
+      onNotice(`Track ${trackId} đang bị khóa (Locked). Hãy mở khóa trước khi nhân bản clip.`);
+      return;
+    }
     const rawDurSec = getClipDurationSec(clip, trackId);
     const clipLenBars = Math.max(0.5, rawDurSec / secPerBar);
     const nextStartBar = Number(Math.min(totalBars, clip.start_bar + clipLenBars).toFixed(2));
@@ -563,7 +567,7 @@ export default function TimelineEditor({
     };
     onMutateWithUndo((prev) => {
       const tr = prev.tracks[trackId] as AudioTrackState | undefined;
-      if (!tr || tr.type !== 'audio') return prev;
+      if (!tr || tr.type !== 'audio' || tr.locked) return prev;
       return {
         ...prev,
         tracks: {
@@ -577,9 +581,13 @@ export default function TimelineEditor({
   };
 
   const handleDeleteClip = (trackId: 'vocal' | 'texture', clipId: string) => {
+    if (project.tracks[trackId]?.locked) {
+      onNotice(`Track ${trackId} đang bị khóa (Locked). Hãy mở khóa trước khi xóa clip.`);
+      return;
+    }
     onMutateWithUndo((prev) => {
       const tr = prev.tracks[trackId] as AudioTrackState | undefined;
-      if (!tr || tr.type !== 'audio') return prev;
+      if (!tr || tr.type !== 'audio' || tr.locked) return prev;
       return {
         ...prev,
         tracks: {
@@ -621,6 +629,10 @@ export default function TimelineEditor({
     laneElement: HTMLDivElement | null
   ) => {
     e.stopPropagation();
+    if (project.tracks[trackId]?.locked) {
+      onNotice(`Track ${trackId} đang bị khóa (Locked). Hãy mở khóa trước khi cắt clip.`);
+      return;
+    }
     if (!laneElement) return;
     const rect = laneElement.getBoundingClientRect();
     const clickX = Math.max(0, Math.min(laneWidthPx, e.clientX - rect.left));
@@ -660,7 +672,7 @@ export default function TimelineEditor({
 
     onMutateWithUndo((prev) => {
       const tr = prev.tracks[trackId] as AudioTrackState | undefined;
-      if (!tr || tr.type !== 'audio') return prev;
+      if (!tr || tr.type !== 'audio' || tr.locked) return prev;
       const idx = tr.clips.findIndex((c) => c.id === clip.id);
       const nextClips =
         idx >= 0
@@ -1496,12 +1508,14 @@ export default function TimelineEditor({
               <AutomationEnvelopeLane
                 sections={project.song_structure.sections}
                 vocalAutomation={project.tracks.vocal?.automation}
+                vocalLocked={Boolean(project.tracks.vocal?.locked)}
                 totalBars={totalBars}
                 beatsPerBar={beatsPerBar}
                 pxPerBar={pxPerBar}
                 laneWidthPx={laneWidthPx}
                 trackColWidth={trackColWidth}
                 compact={compactLanes}
+                onNotice={onNotice}
                 onUpdateSectionEnergy={(idx, nextEnergy, commit) => {
                   if (commit) {
                     onMutateWithUndo((prev) => ({
@@ -1519,19 +1533,26 @@ export default function TimelineEditor({
                   }
                 }}
                 onUpdateTrackAutomation={(param, points) => {
-                  onMutateWithUndo((prev) => ({
-                    ...prev,
-                    tracks: {
-                      ...prev.tracks,
-                      vocal: {
-                        ...prev.tracks.vocal,
-                        automation: {
-                          ...(prev.tracks.vocal?.automation || {}),
-                          [param]: points,
+                  if (project.tracks.vocal?.locked) {
+                    onNotice('Track vocal đang bị khóa (Locked). Hãy mở khóa trước khi chỉnh Automation.');
+                    return;
+                  }
+                  onMutateWithUndo((prev) => {
+                    if (prev.tracks.vocal?.locked) return prev;
+                    return {
+                      ...prev,
+                      tracks: {
+                        ...prev.tracks,
+                        vocal: {
+                          ...prev.tracks.vocal,
+                          automation: {
+                            ...(prev.tracks.vocal?.automation || {}),
+                            [param]: points,
+                          },
                         },
                       },
-                    },
-                  }));
+                    };
+                  });
                   onNotice(`Đã cập nhật đường cong Automation Vocal (${param.toUpperCase()}).`);
                 }}
               />
@@ -1831,7 +1852,7 @@ export default function TimelineEditor({
                             mode: 'trim_left' | 'trim_right',
                             e: React.PointerEvent<HTMLDivElement>
                           ) => {
-                            if (tool !== 'select') return;
+                            if (tool !== 'select' || track.locked) return;
                             e.stopPropagation();
                             setDragPreview({
                               trackId: trackId as 'vocal' | 'texture',
@@ -1853,7 +1874,7 @@ export default function TimelineEditor({
                             <div
                               key={clip.id}
                               onPointerDown={(e) => {
-                                if (tool !== 'select' || e.button !== 0) return;
+                                if (tool !== 'select' || e.button !== 0 || track.locked) return;
                                 setDragPreview({
                                   trackId: trackId as 'vocal' | 'texture',
                                   clipId: clip.id,
@@ -1968,6 +1989,10 @@ export default function TimelineEditor({
                           onClick={(e) => {
                             if (tool === 'split') return;
                             e.stopPropagation();
+                            if (track.locked) {
+                              onNotice('Track vocal đang bị khóa (Locked). Hãy mở khóa trước khi tách Clip.');
+                              return;
+                            }
                             const created: AudioClip = {
                               id: `clip_vocal_${Date.now()}`,
                               source: baseVocalRef,
@@ -1977,13 +2002,16 @@ export default function TimelineEditor({
                               fade_out_ms: 20,
                               offset_ms: 0,
                             };
-                            onMutateWithUndo((prev) => ({
-                              ...prev,
-                              tracks: {
-                                ...prev.tracks,
-                                vocal: { ...prev.tracks.vocal, clips: [created] },
-                              },
-                            }));
+                            onMutateWithUndo((prev) => {
+                              if (prev.tracks.vocal?.locked) return prev;
+                              return {
+                                ...prev,
+                                tracks: {
+                                  ...prev.tracks,
+                                  vocal: { ...prev.tracks.vocal, clips: [created] },
+                                },
+                              };
+                            });
                             setSelectedClipRef({ trackId: 'vocal', clipId: created.id });
                           }}
                           className="absolute top-1 right-2 bottom-1 left-0 flex flex-col justify-between overflow-hidden rounded-[3px] border border-dashed border-[#57c7a0]/70 bg-[#1a493c]/40 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] hover:bg-[#1a493c]/55"
@@ -2039,23 +2067,27 @@ export default function TimelineEditor({
 function AutomationEnvelopeLane({
   sections,
   vocalAutomation,
+  vocalLocked,
   totalBars,
   beatsPerBar,
   pxPerBar,
   laneWidthPx,
   trackColWidth,
   compact,
+  onNotice,
   onUpdateSectionEnergy,
   onUpdateTrackAutomation,
 }: {
   sections: SongSection[];
   vocalAutomation?: Partial<Record<TrackAutomationParam, AutomationPoint[]>>;
+  vocalLocked: boolean;
   totalBars: number;
   beatsPerBar: number;
   pxPerBar: number;
   laneWidthPx: number;
   trackColWidth: number;
   compact: boolean;
+  onNotice: (msg: string) => void;
   onUpdateSectionEnergy: (sectionIdx: number, nextEnergy: number, commit: boolean) => void;
   onUpdateTrackAutomation: (param: TrackAutomationParam, points: AutomationPoint[]) => void;
 }) {
@@ -2301,6 +2333,10 @@ function AutomationEnvelopeLane({
                   title={`Vocal ${autoMode.toUpperCase()} Bar ${pt.bar}: ${Math.round(v * 100)}%`}
                   onPointerDown={(e) => {
                     e.stopPropagation();
+                    if (vocalLocked) {
+                      onNotice('Track vocal đang bị khóa (Locked). Hãy mở khóa trước khi chỉnh Automation.');
+                      return;
+                    }
                     const container = e.currentTarget.parentElement;
                     if (!container) return;
                     setDraggingNode({ idx, laneEl: container, energy: v });

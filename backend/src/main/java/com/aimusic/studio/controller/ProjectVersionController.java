@@ -147,6 +147,24 @@ public class ProjectVersionController {
         restored.setPublishedAt(current.getPublishedAt());
         restored.setVersion(Math.max(current.getVersion() + 1, restored.getVersion()));
 
+        Map<String, Object> locks = roomService.listTrackLocks(projectId);
+        if (!locks.isEmpty() && current.getTracks() != null) {
+            String callerUserId = AuthContextHolder.getOwnerId();
+            if (restored.getTracks() == null) {
+                restored.setTracks(new LinkedHashMap<>());
+            }
+            for (Map.Entry<String, Object> entry : locks.entrySet()) {
+                String trackId = entry.getKey();
+                if (!(entry.getValue() instanceof Map<?, ?> lockInfo)) continue;
+                Object lockUserObj = lockInfo.get("user_id");
+                String lockUserId = lockUserObj != null ? lockUserObj.toString() : "";
+                boolean sameAuthenticatedUser = !"guest".equals(callerUserId) && callerUserId.equals(lockUserId);
+                if (!sameAuthenticatedUser && current.getTracks().containsKey(trackId)) {
+                    restored.getTracks().put(trackId, current.getTracks().get(trackId));
+                }
+            }
+        }
+
         store.pushUndo(projectId, current);
         ProjectState saved = store.saveProject(restored);
         projectAccess.mirrorToCloud(saved, null);

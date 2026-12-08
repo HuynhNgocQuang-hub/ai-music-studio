@@ -42,7 +42,7 @@ import { getStorageUsageBytes } from '@/lib/storage/indexeddb';
 import type { HealthResponse, LLMProvider, LlmTestResponse, StudioLLMSettings } from '@/types/project';
 
 export default function SettingsPage() {
-  const { authenticated, user, quota, setAuthModalOpen, logout, refreshAuth } = useAuth();
+  const { authenticated, user, quota, cloud, setAuthModalOpen, logout, refreshAuth } = useAuth();
   const { clearLocalDrafts } = useProjectSession();
   const [settings, setSettings] = useState<StudioLLMSettings>(DEFAULT_LLM_SETTINGS);
   const [showGemini, setShowGemini] = useState(false);
@@ -95,6 +95,18 @@ export default function SettingsPage() {
     void refreshHealth();
     void refreshStorage();
   }, [refreshHealth, refreshStorage]);
+
+  const isOauthUser = Boolean(authenticated && user.role?.toLowerCase().startsWith('oauth'));
+  const cloudInfo = { ...cloud, ...health?.cloud };
+  const oauthProviders = cloudInfo.oauth_providers_configured;
+
+  useEffect(() => {
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setPwFeedback(null);
+    setExportFeedback(null);
+  }, [authenticated, user.user_id]);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -159,7 +171,7 @@ export default function SettingsPage() {
       });
       return;
     }
-    if (!currentPassword) {
+    if (!isOauthUser && !currentPassword) {
       setPwFeedback({ type: 'error', text: 'Vui lòng nhập mật khẩu hiện tại.' });
       return;
     }
@@ -174,7 +186,7 @@ export default function SettingsPage() {
 
     setPwBusy(true);
     try {
-      const res = await changeAccountPassword(currentPassword, newPassword);
+      const res = await changeAccountPassword(isOauthUser ? '' : currentPassword, newPassword);
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
@@ -399,20 +411,38 @@ export default function SettingsPage() {
                 <Cloud className="h-3.5 w-3.5 text-amber-400" />
                 Cloud DB:{' '}
                 <strong className="text-white">
-                  {health?.cloud?.postgres_connected
+                  {cloudInfo.postgres_connected
                     ? 'PostgreSQL Online'
-                    : health?.cloud?.database_backend || 'H2 Local Fallback'}
+                    : cloudInfo.database_backend || 'H2 Local Fallback'}
                 </strong>
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <HardDrive className="h-3.5 w-3.5 text-emerald-400" />
                 Object Storage:{' '}
                 <strong className="text-white">
-                  {health?.cloud?.object_storage_connected
-                    ? `MinIO S3 (${health.cloud.bucket || 'aimusic-cloud'})`
-                    : health?.cloud?.object_storage_backend || 'Local S3 Fallback'}
+                  {cloudInfo.object_storage_connected
+                    ? `MinIO S3 (${cloudInfo.bucket || 'aimusic-cloud'})`
+                    : cloudInfo.object_storage_backend || 'Local S3 Fallback'}
                 </strong>
               </span>
+              <span className="inline-flex items-center gap-1.5">
+                Presigned URLs:{' '}
+                <strong className={cloudInfo.presigned_urls_supported ? 'text-emerald-300' : 'text-slate-300'}>
+                  {cloudInfo.presigned_urls_supported ? 'Supported' : 'Fallback'}
+                </strong>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                OAuth2:{' '}
+                <strong className="text-white">
+                  Google {oauthProviders?.google ? 'Env' : 'Sandbox'} / GitHub{' '}
+                  {oauthProviders?.github ? 'Env' : 'Sandbox'}
+                </strong>
+              </span>
+              {cloudInfo.phase && (
+                <span className="inline-flex items-center rounded-full border border-sky-400/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold text-sky-200">
+                  Phase {cloudInfo.phase}
+                </span>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -533,25 +563,31 @@ export default function SettingsPage() {
           >
             <div className="flex items-center gap-2 text-xs font-semibold text-white">
               <Lock className="h-3.5 w-3.5 text-amber-400" />
-              <span>Đổi mật khẩu tài khoản Cloud</span>
+              <span>{isOauthUser ? 'Đặt mật khẩu tài khoản Cloud (OAuth)' : 'Đổi mật khẩu tài khoản Cloud'}</span>
             </div>
 
-            <div>
-              <label htmlFor="settings-current-password" className="mb-1 block text-[11px] text-slate-300">
-                Mật khẩu hiện tại
-              </label>
-              <input
-                id="settings-current-password"
-                name="currentPassword"
-                type="password"
-                autoComplete="current-password"
-                disabled={!authenticated || pwBusy}
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                placeholder="Nhập mật khẩu hiện tại"
-                className="w-full rounded-lg border border-white/10 bg-[#0b0d11] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-              />
-            </div>
+            {isOauthUser ? (
+              <p className="rounded-lg border border-sky-400/25 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-200">
+                Tài khoản OAuth không yêu cầu mật khẩu hiện tại khi đặt mật khẩu mới.
+              </p>
+            ) : (
+              <div>
+                <label htmlFor="settings-current-password" className="mb-1 block text-[11px] text-slate-300">
+                  Mật khẩu hiện tại
+                </label>
+                <input
+                  id="settings-current-password"
+                  name="currentPassword"
+                  type="password"
+                  autoComplete="current-password"
+                  disabled={!authenticated || pwBusy}
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="Nhập mật khẩu hiện tại"
+                  className="w-full rounded-lg border border-white/10 bg-[#0b0d11] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                />
+              </div>
+            )}
 
             <div>
               <label htmlFor="settings-new-password" className="mb-1 block text-[11px] text-slate-300">

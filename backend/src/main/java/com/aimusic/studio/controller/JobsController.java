@@ -29,6 +29,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 @RestController
 @RequestMapping("/api/jobs")
@@ -40,6 +41,9 @@ public class JobsController {
     private final ProjectStateStore store;
     private final QuotaRateLimitService quotaService;
     private final CloudProjectAccessService projectAccess;
+    private final ConcurrentHashMap<String, JobOwnerInfo> jobOwners = new ConcurrentHashMap<>();
+
+    private record JobOwnerInfo(String ownerId, String visibility) {}
 
     public JobsController(
             AgentOrchestrator orchestrator,
@@ -64,20 +68,21 @@ public class JobsController {
     }
 
     @PostMapping("/generate")
-    public JobStartResponse startGenerateJob(@RequestBody JobGenerateRequest req, HttpServletRequest request) {
-        if (req.getProjectId() == null || req.getProjectId().isBlank()) {
+    public JobStartResponse startGenerateJob(@RequestBody(required = false) JobGenerateRequest req, HttpServletRequest request) {
+        if (req == null || req.getProjectId() == null || req.getProjectId().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
         }
         ProjectState state = loadProjectState(req.getProjectId(), req.getProjectState());
         consumeGenerateQuotaIfEnabled();
         LlmContextHolder.LlmOverrides overrides = LlmContextHolder.extractFromRequest(request);
         AgentOrchestrator.JobRuntime job = orchestrator.startGenerateJob(state, req.getConfig(), overrides);
+        trackJobOwner(job.getJobId(), state);
         return new JobStartResponse(job.getJobId(), job.getProjectId(), job.getStatus());
     }
 
     @PostMapping("/regenerate-track")
-    public JobStartResponse startRegenerateTrackJob(@RequestBody JobRegenerateTrackRequest req, HttpServletRequest request) {
-        if (req.getProjectId() == null || req.getProjectId().isBlank()) {
+    public JobStartResponse startRegenerateTrackJob(@RequestBody(required = false) JobRegenerateTrackRequest req, HttpServletRequest request) {
+        if (req == null || req.getProjectId() == null || req.getProjectId().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
         }
         String target = req.getTargetTrack() != null ? req.getTargetTrack().trim().toLowerCase(Locale.ROOT) : "";
@@ -89,12 +94,13 @@ public class JobsController {
         consumeGenerateQuotaIfEnabled();
         LlmContextHolder.LlmOverrides overrides = LlmContextHolder.extractFromRequest(request);
         AgentOrchestrator.JobRuntime job = orchestrator.startRegenerateTrackJob(state, target, req.getInstrument(), overrides);
+        trackJobOwner(job.getJobId(), state);
         return new JobStartResponse(job.getJobId(), job.getProjectId(), job.getStatus(), target);
     }
 
     @PostMapping("/rearrange")
-    public JobStartResponse startRearrangeJob(@RequestBody JobRearrangeRequest req, HttpServletRequest request) {
-        if (req.getProjectId() == null || req.getProjectId().isBlank()) {
+    public JobStartResponse startRearrangeJob(@RequestBody(required = false) JobRearrangeRequest req, HttpServletRequest request) {
+        if (req == null || req.getProjectId() == null || req.getProjectId().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
         }
         ProjectState state = loadProjectState(req.getProjectId(), req.getProjectState());
@@ -102,6 +108,7 @@ public class JobsController {
         LlmContextHolder.LlmOverrides overrides = LlmContextHolder.extractFromRequest(request);
         AgentOrchestrator.JobRuntime job = orchestrator.startRearrangeJob(
                 state, req.getChords(), req.getSections(), req.getTotalBars(), req.getLockedTracks(), overrides);
+        trackJobOwner(job.getJobId(), state);
         return new JobStartResponse(job.getJobId(), job.getProjectId(), job.getStatus());
     }
 
@@ -113,8 +120,7 @@ public class JobsController {
 
     @GetMapping(value = "/{jobId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter streamJobEvents(@PathVariable("jobId") String jobId, HttpServletResponse response) {
-        resolveJobProjectId(jobId).flatMap(projectAccess::findOrRehydrate)
-                .ifPresent(p -> projectAccess.requireReadAccess(p, "You do not have permission to view this job."));
+        requireJobAccess(jobId, false, "You do not have permission to view this job.");
         response.setHeader("Cache-Control", "no-cache");
         response.setHeader("X-Accel-Buffering", "no");
         return orchestrator.subscribeEvents(jobId)
@@ -123,13 +129,46 @@ public class JobsController {
 
     @PostMapping("/{jobId}/cancel")
     public Map<String, String> cancelJob(@PathVariable("jobId") String jobId) {
-        resolveJobProjectId(jobId).flatMap(projectAccess::findOrRehydrate)
-                .ifPresent(p -> projectAccess.requireWriteAccess(p, "You do not have permission to cancel this job."));
+        requireJobAccess(jobId, true, "You do not have permission to cancel this job.");
         boolean found = orchestrator.cancelJob(jobId);
         if (!found) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Job '" + jobId + "' not found");
         }
+        jobOwners.remove(jobId);
         return Map.of("job_id", jobId, "status", "cancelled");
+    }
+
+    private void trackJobOwner(String jobId, ProjectState state) {
+        if (jobId == null || state == null) return;
+        if (jobOwners.size() > 1024) {
+            jobOwners.keySet().removeIf(id -> orchestrator.getJob(id).isEmpty());
+        }
+        jobOwners.put(jobId, new JobOwnerInfo(state.getOwnerId(), state.getVisibility()));
+    }
+
+    private void requireJobAccess(String jobId, boolean writeAccess, String deniedMessage) {
+        Optional<ProjectState> project = resolveJobProjectId(jobId)
+                .flatMap(projectAccess::findOrRehydrate)
+                .or(() -> orchestrator.getJob(jobId).map(AgentOrchestrator.JobRuntime::getResultState));
+        if (project.isPresent()) {
+            if (writeAccess) {
+                projectAccess.requireWriteAccess(project.get(), deniedMessage);
+            } else {
+                projectAccess.requireReadAccess(project.get(), deniedMessage);
+            }
+            return;
+        }
+        JobOwnerInfo ownerInfo = jobOwners.get(jobId);
+        if (ownerInfo != null) {
+            if (!writeAccess && "public".equalsIgnoreCase(ownerInfo.visibility())) {
+                return;
+            }
+            String resolvedOwner = ownerInfo.ownerId();
+            if (resolvedOwner != null && resolvedOwner.startsWith("u_")
+                    && !resolvedOwner.equals(AuthContextHolder.getOwnerId())) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, deniedMessage);
+            }
+        }
     }
 
     private Optional<String> resolveJobProjectId(String jobId) {

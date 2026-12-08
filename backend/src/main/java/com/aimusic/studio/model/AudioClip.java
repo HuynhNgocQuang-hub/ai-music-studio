@@ -33,8 +33,13 @@ public class AudioClip {
     public AudioClip(String id, String source, double startBar, double trimStartSec) {
         this.id = id;
         this.source = source;
-        this.startBar = Math.max(1.0, startBar);
-        this.trimStartSec = Math.max(0.0, trimStartSec);
+        setStartBar(startBar);
+        setTrimStartSec(trimStartSec);
+    }
+
+    private static double clampFiniteMin(double value, double min, double fallback) {
+        if (!Double.isFinite(value)) return fallback;
+        return Math.max(min, value);
     }
 
     public String getId() { return id; }
@@ -44,20 +49,28 @@ public class AudioClip {
     public void setSource(String source) { this.source = source; }
 
     public double getStartBar() { return startBar; }
-    public void setStartBar(double startBar) { this.startBar = Math.max(1.0, startBar); }
+    public void setStartBar(double startBar) { this.startBar = clampFiniteMin(startBar, 1.0, 1.0); }
 
     public double getTrimStartSec() { return trimStartSec; }
-    public void setTrimStartSec(double trimStartSec) { this.trimStartSec = Math.max(0.0, trimStartSec); }
+    public void setTrimStartSec(double trimStartSec) { this.trimStartSec = clampFiniteMin(trimStartSec, 0.0, 0.0); }
 
     public Double getTrimEndSec() { return trimEndSec; }
-    public void setTrimEndSec(Double trimEndSec) { this.trimEndSec = trimEndSec; }
+    public void setTrimEndSec(Double trimEndSec) {
+        if (trimEndSec == null || !Double.isFinite(trimEndSec)) {
+            this.trimEndSec = null;
+        } else {
+            this.trimEndSec = Math.max(0.0, trimEndSec);
+        }
+    }
 
     public double getFadeInMs() { return fadeInMs; }
-    public void setFadeInMs(double fadeInMs) { this.fadeInMs = Math.max(0.0, fadeInMs); }
+    public void setFadeInMs(double fadeInMs) { this.fadeInMs = clampFiniteMin(fadeInMs, 0.0, 20.0); }
 
     public double getFadeOutMs() { return fadeOutMs; }
-    public void setFadeOutMs(double fadeOutMs) { this.fadeOutMs = Math.max(0.0, fadeOutMs); }
+    public void setFadeOutMs(double fadeOutMs) { this.fadeOutMs = clampFiniteMin(fadeOutMs, 0.0, 20.0); }
 
     public double getOffsetMs() { return offsetMs; }
-    public void setOffsetMs(double offsetMs) { this.offsetMs = offsetMs; }
+    public void setOffsetMs(double offsetMs) {
+        this.offsetMs = Double.isFinite(offsetMs) ? offsetMs : 0.0;
+    }
 }

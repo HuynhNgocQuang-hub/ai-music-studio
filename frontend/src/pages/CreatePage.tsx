@@ -117,6 +117,7 @@ export default function CreateWizardPage() {
   const [autoTrim, setAutoTrim] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [denoising, setDenoising] = useState(false);
+  const [encoding, setEncoding] = useState(false);
   const [fileMeta, setFileMeta] = useState<{
     name: string;
     durationSec?: number;
@@ -312,6 +313,7 @@ export default function CreateWizardPage() {
       setUploading(true);
       try {
         const dur = await measureBlobDuration(blob);
+        if (unmountedRef.current) return;
         if (dur > 0 && dur < MIN_AUDIO_DURATION_SEC) {
           setStepError(
             `Đoạn âm thanh quá ngắn (${dur.toFixed(1)}s). Cần tối thiểu ${MIN_AUDIO_DURATION_SEC} giây để AI bắt tông & nhịp.`
@@ -333,6 +335,7 @@ export default function CreateWizardPage() {
         const currentId = latestProjectRef.current.project_id;
         await engine.loadAudioFromBlob('raw', blob);
         await saveAudioBlob(currentId, 'raw_input', blob);
+        if (unmountedRef.current) return;
 
         let uploadRes;
         try {
@@ -347,6 +350,7 @@ export default function CreateWizardPage() {
         const nextProjectId = uploadRes.project_id || currentId;
         if (nextProjectId !== currentId) {
           await saveAudioBlob(nextProjectId, 'raw_input', blob);
+          if (unmountedRef.current) return;
         }
 
         const warningMsg =
@@ -387,6 +391,7 @@ export default function CreateWizardPage() {
           enable_denoise: enableDenoise,
           auto_trim: autoTrim,
         });
+        if (unmountedRef.current) return;
 
         updateProject((prev) => ({
           ...prev,
@@ -422,16 +427,21 @@ export default function CreateWizardPage() {
           },
         };
         await engine.syncFromProject(syncedProject, { forceSlots: ['dry'] });
+        if (unmountedRef.current) return;
         engine.setABMode('dry');
       } catch (err) {
-        const msg =
-          err instanceof ApiError
-            ? err.detail
-            : 'Không thể kết nối Backend Spring Boot. Kiểm tra kết nối tại /settings.';
-        setStepError(msg);
+        if (!unmountedRef.current) {
+          const msg =
+            err instanceof ApiError
+              ? err.detail
+              : 'Không thể kết nối Backend Spring Boot. Kiểm tra kết nối tại /settings.';
+          setStepError(msg);
+        }
       } finally {
-        setUploading(false);
-        setDenoising(false);
+        if (!unmountedRef.current) {
+          setUploading(false);
+          setDenoising(false);
+        }
       }
     },
     [audioUploadMode, autoTrim, enableDenoise, engine, updateProject]
@@ -448,7 +458,7 @@ export default function CreateWizardPage() {
 
   const startRecording = async () => {
     setStepError(null);
-    if (isStartingRecordRef.current || isRecording || countInBeat !== null) {
+    if (isStartingRecordRef.current || isRecording || countInBeat !== null || uploading || denoising || encoding) {
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -457,8 +467,9 @@ export default function CreateWizardPage() {
     }
     isStartingRecordRef.current = true;
 
+    let stream: MediaStream | null = null;
+    let audioCtx: AudioContext | null = null;
     try {
-      let stream: MediaStream;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
           audio: selectedMicId ? { deviceId: { exact: selectedMicId } } : true,
@@ -474,7 +485,7 @@ export default function CreateWizardPage() {
       void refreshMicDevices();
 
       // Setup live VU meter
-      const audioCtx = new AudioContext();
+      audioCtx = new AudioContext();
       micAudioCtxRef.current = audioCtx;
       const source = audioCtx.createMediaStreamSource(stream);
       const analyser = audioCtx.createAnalyser();
@@ -500,7 +511,9 @@ export default function CreateWizardPage() {
         for (let b = 1; b <= 4; b++) {
           if (unmountedRef.current) {
             stream.getTracks().forEach((t) => t.stop());
+            micStreamRef.current = null;
             void audioCtx.close().catch(() => { });
+            micAudioCtxRef.current = null;
             return;
           }
           setCountInBeat(b);
@@ -511,11 +524,15 @@ export default function CreateWizardPage() {
       }
       if (unmountedRef.current) {
         stream.getTracks().forEach((t) => t.stop());
+        micStreamRef.current = null;
         void audioCtx.close().catch(() => { });
+        micAudioCtxRef.current = null;
         return;
       }
 
-      const recorder = new MediaRecorder(stream);
+      const activeStream = stream;
+      const activeAudioCtx = audioCtx;
+      const recorder = new MediaRecorder(activeStream);
       micChunksRef.current = [];
       recorder.ondataavailable = (e) => {
         if (e.data.size > 0) micChunksRef.current.push(e.data);
@@ -526,11 +543,14 @@ export default function CreateWizardPage() {
         isRecordingPausedRef.current = false;
         setIsRecordingPaused(false);
         setVuLevel(0);
-        stream.getTracks().forEach((t) => t.stop());
-        void audioCtx.close().catch(() => { });
+        activeStream.getTracks().forEach((t) => t.stop());
+        micStreamRef.current = null;
+        void activeAudioCtx.close().catch(() => { });
+        micAudioCtxRef.current = null;
         if (unmountedRef.current) return;
 
         const rawBlob = new Blob(micChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        setEncoding(true);
         void (async () => {
           try {
             const wavBlob = await encodeBlobToWav(rawBlob);
@@ -539,6 +559,10 @@ export default function CreateWizardPage() {
           } catch {
             if (!unmountedRef.current) {
               setStepError('Không thể mã hóa bản thu Mic sang định dạng WAV.');
+            }
+          } finally {
+            if (!unmountedRef.current) {
+              setEncoding(false);
             }
           }
         })();
@@ -556,9 +580,27 @@ export default function CreateWizardPage() {
         }
       }, 1000);
     } catch {
-      setStepError(
-        'Trình duyệt từ chối quyền Microphone. Hãy cấp quyền Micro trên thanh địa chỉ hoặc chuyển sang tab Upload File.'
-      );
+      if (analyserRafRef.current) {
+        cancelAnimationFrame(analyserRafRef.current);
+        analyserRafRef.current = null;
+      }
+      if (recordTimerRef.current) {
+        clearInterval(recordTimerRef.current);
+        recordTimerRef.current = null;
+      }
+      stream?.getTracks().forEach((t) => t.stop());
+      micStreamRef.current = null;
+      if (audioCtx && audioCtx.state !== 'closed') {
+        void audioCtx.close().catch(() => { });
+      }
+      micAudioCtxRef.current = null;
+      setCountInBeat(null);
+      setVuLevel(0);
+      if (!unmountedRef.current) {
+        setStepError(
+          'Trình duyệt từ chối quyền Microphone. Hãy cấp quyền Micro trên thanh địa chỉ hoặc chuyển sang tab Upload File.'
+        );
+      }
     } finally {
       isStartingRecordRef.current = false;
     }
@@ -598,6 +640,7 @@ export default function CreateWizardPage() {
         enable_denoise: enableDenoise,
         auto_trim: autoTrim,
       });
+      if (unmountedRef.current) return;
       updateProject((prev) => ({
         ...prev,
         audio_assets: {
@@ -613,11 +656,16 @@ export default function CreateWizardPage() {
         },
         { forceSlots: ['dry'] }
       );
+      if (unmountedRef.current) return;
       engine.setABMode('dry');
     } catch (err) {
-      setStepError(err instanceof ApiError ? err.detail : 'Lỗi chạy AI Denoise.');
+      if (!unmountedRef.current) {
+        setStepError(err instanceof ApiError ? err.detail : 'Lỗi chạy AI Denoise.');
+      }
     } finally {
-      setDenoising(false);
+      if (!unmountedRef.current) {
+        setDenoising(false);
+      }
     }
   };
 
@@ -855,11 +903,14 @@ export default function CreateWizardPage() {
             setIsGenerating(false);
           }
           if (evt.type === 'completed') {
+            if (unmountedRef.current) return;
             setJobProgress(100);
             setIsGenerating(false);
             const resolvedState = evt.project_state ?? latestProjectRef.current;
             void saveNow(true, resolvedState).catch(() => {
-              loadProjectIntoSession(resolvedState, { dirty: false });
+              if (!unmountedRef.current) {
+                loadProjectIntoSession(resolvedState, { dirty: false });
+              }
             });
             void refreshAuth();
             const nextLayer =
@@ -869,6 +920,7 @@ export default function CreateWizardPage() {
             void (async () => {
               try {
                 await engine.syncFromProject(resolvedState);
+                if (unmountedRef.current) return;
                 const [presBuf, enhBuf] = await Promise.all([
                   engine.loadAudioFromUrl(
                     'preserve',
@@ -881,7 +933,8 @@ export default function CreateWizardPage() {
                     `preview:${resolvedState.project_id}:enhance:v${resolvedState.version}`
                   ),
                 ]);
-                if (!presBuf && !enhBuf && !unmountedRef.current) {
+                if (unmountedRef.current) return;
+                if (!presBuf && !enhBuf) {
                   setStepError('Không thể tải bản xem trước Audio từ máy chủ.');
                 }
                 engine.setABMode(nextLayer);
@@ -1299,7 +1352,7 @@ export default function CreateWizardPage() {
                     {!isRecording ? (
                       <button
                         type="button"
-                        disabled={uploading}
+                        disabled={uploading || denoising || encoding || countInBeat !== null}
                         onClick={() => void startRecording()}
                         className="flex items-center gap-2 rounded-full bg-rose-600 px-6 py-2.5 text-sm font-semibold text-white shadow-lg shadow-rose-600/30 transition hover:bg-rose-500 disabled:opacity-50"
                       >
@@ -1326,10 +1379,14 @@ export default function CreateWizardPage() {
                         </button>
                       </>
                     )}
-                    {uploading && (
+                    {(encoding || uploading || denoising) && (
                       <span className="flex items-center gap-2 text-xs text-violet-300">
                         <Loader2 className="h-4 w-4 animate-spin" />
-                        Đang tải lên &amp; lọc ồn AI Denoise...
+                        {encoding
+                          ? 'Đang mã hóa WAV...'
+                          : denoising
+                            ? 'Đang lọc ồn AI Denoise...'
+                            : 'Đang tải lên & xử lý...'}
                       </span>
                     )}
                   </div>
@@ -1360,10 +1417,18 @@ export default function CreateWizardPage() {
                     }`}
                 >
                   <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-violet-500/15 text-violet-300">
-                    <FileAudio className="h-7 w-7" />
+                    {uploading || denoising ? (
+                      <Loader2 className="h-7 w-7 animate-spin" />
+                    ) : (
+                      <FileAudio className="h-7 w-7" />
+                    )}
                   </div>
                   <p className="mt-3 text-sm font-semibold text-white">
-                    Kéo thả file âm thanh vào đây hoặc bấm để chọn
+                    {denoising
+                      ? 'Đang lọc ồn AI Denoise & Auto-Trim...'
+                      : uploading
+                        ? 'Đang tải lên & kiểm tra âm thanh...'
+                        : 'Kéo thả file âm thanh vào đây hoặc bấm để chọn'}
                   </p>
                   <p className="mt-1 text-xs text-slate-400">
                     WAV, MP3, M4A, OGG, FLAC • Tối đa 50 MB •{' '}
@@ -1374,6 +1439,7 @@ export default function CreateWizardPage() {
                     name="audioFile"
                     type="file"
                     accept=".wav,.mp3,.m4a,.ogg,.flac,audio/*"
+                    disabled={uploading || denoising}
                     className="sr-only"
                     onChange={(e) => {
                       const f = e.target.files?.[0];

@@ -30,6 +30,8 @@ const PlaybackContext = createContext<PlaybackContextValue | null>(null);
 export function PlaybackProvider({ children }: { children: React.ReactNode }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeSlugRef = useRef<string | null>(null);
+  const activeReleaseRef = useRef<PublishedRelease | null>(null);
+  const audioErrorRef = useRef<string | null>(null);
   const queueRef = useRef<PublishedRelease[]>([]);
   const pendingSeekRef = useRef<number | null>(null);
   const prevEnginePlayingRef = useRef<boolean>(false);
@@ -45,7 +47,9 @@ export function PlaybackProvider({ children }: { children: React.ReactNode }) {
   const [audioError, setAudioError] = useState<string | null>(null);
 
   queueRef.current = queue;
+  activeReleaseRef.current = activeRelease;
   activeSlugRef.current = activeRelease?.share_slug ?? null;
+  audioErrorRef.current = audioError;
 
   const volumeRef = useRef(volume);
   const mutedRef = useRef(muted);
@@ -70,11 +74,19 @@ export function PlaybackProvider({ children }: { children: React.ReactNode }) {
       if (!audio) return;
       const targetSlug = release.share_slug;
       const src = getPublicShareAudioUrl(targetSlug);
+      const needsReload =
+        audio.dataset.shareSlug !== targetSlug ||
+        Boolean(audio.error) ||
+        Boolean(audioErrorRef.current) ||
+        !audio.getAttribute('src');
+
       setAudioError(null);
+      audioErrorRef.current = null;
       setActiveRelease(release);
+      activeReleaseRef.current = release;
       activeSlugRef.current = targetSlug;
 
-      if (audio.dataset.shareSlug !== targetSlug) {
+      if (needsReload) {
         setLoadingAudio(true);
         setCurrentTimeSec(seekSec ?? 0);
         setDurationSec(0);
@@ -150,6 +162,8 @@ export function PlaybackProvider({ children }: { children: React.ReactNode }) {
     };
     const onTimeUpdate = () => setCurrentTimeSec(audio.currentTime || 0);
     const onPlay = () => {
+      setAudioError(null);
+      audioErrorRef.current = null;
       setIsPlaying(true);
       setLoadingAudio(false);
     };
@@ -163,9 +177,14 @@ export function PlaybackProvider({ children }: { children: React.ReactNode }) {
       }
     };
     const onError = () => {
+      if (!activeSlugRef.current || !audio.dataset.shareSlug || !audio.getAttribute('src')) {
+        return;
+      }
       setLoadingAudio(false);
       setIsPlaying(false);
-      setAudioError('Không thể tải luồng audio Master từ máy chủ.');
+      const errMsg = 'Không thể tải luồng audio Master từ máy chủ.';
+      audioErrorRef.current = errMsg;
+      setAudioError(errMsg);
     };
 
     audio.addEventListener('loadedmetadata', onLoadedMetadata);
@@ -203,8 +222,10 @@ export function PlaybackProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     return () => {
+      activeSlugRef.current = null;
       if (audioRef.current) {
         audioRef.current.pause();
+        delete audioRef.current.dataset.shareSlug;
         audioRef.current.removeAttribute('src');
         audioRef.current.load();
         audioRef.current = null;
@@ -224,8 +245,16 @@ export function PlaybackProvider({ children }: { children: React.ReactNode }) {
       }
 
       const audio = ensureAudio();
-      if (activeSlugRef.current === release.share_slug && audio && audio.dataset.shareSlug === release.share_slug) {
+      if (
+        activeSlugRef.current === release.share_slug &&
+        audio &&
+        audio.dataset.shareSlug === release.share_slug &&
+        !audio.error &&
+        !audioErrorRef.current &&
+        Boolean(audio.getAttribute('src'))
+      ) {
         if (audio.paused) {
+          setAudioError(null);
           const dawEngine = getAudioEngine();
           if (dawEngine.getSnapshot().isPlaying) dawEngine.pause();
           void audio.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
@@ -254,7 +283,14 @@ export function PlaybackProvider({ children }: { children: React.ReactNode }) {
   const togglePlay = useCallback(() => {
     const audio = audioRef.current;
     if (!audio || !activeSlugRef.current) return;
+    if (audio.error || audioErrorRef.current || !audio.getAttribute('src')) {
+      if (activeReleaseRef.current) {
+        loadAndPlay(activeReleaseRef.current);
+      }
+      return;
+    }
     if (audio.paused) {
+      setAudioError(null);
       const dawEngine = getAudioEngine();
       if (dawEngine.getSnapshot().isPlaying) dawEngine.pause();
       void audio.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
@@ -262,7 +298,7 @@ export function PlaybackProvider({ children }: { children: React.ReactNode }) {
       audio.pause();
       setIsPlaying(false);
     }
-  }, []);
+  }, [loadAndPlay]);
 
   const pause = useCallback(() => {
     const audio = audioRef.current;
@@ -307,14 +343,16 @@ export function PlaybackProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const closePlayer = useCallback(() => {
+    activeSlugRef.current = null;
+    activeReleaseRef.current = null;
+    audioErrorRef.current = null;
     if (audioRef.current) {
       audioRef.current.pause();
-      audioRef.current.removeAttribute('src');
       delete audioRef.current.dataset.shareSlug;
+      audioRef.current.removeAttribute('src');
       audioRef.current.load();
     }
     setActiveRelease(null);
-    activeSlugRef.current = null;
     pendingSeekRef.current = null;
     setLoadingAudio(false);
     setIsPlaying(false);

@@ -17,7 +17,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -75,7 +74,7 @@ public class VocalSynthesisService {
             String note
     ) {}
 
-    public SynthesisOutcome populateFullSongVocals(ProjectState state) {
+    public SynthesisOutcome populateFullSongVocals(ProjectState state) throws InterruptedException {
         if (state == null || state.getConfig() == null) {
             return new SynthesisOutcome(false, "skipped", 0, "Missing project config");
         }
@@ -120,6 +119,9 @@ public class VocalSynthesisService {
                     }
                     return new SynthesisOutcome(true, "lyria-3.5", 1, "Generated stereo song via lyria-3.5");
                 }
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw ex;
             } catch (Exception ex) {
                 log.info("Lyria 3.5 unavailable on current key ({}); proceeding with Gemini arrangement + gemini-3.8-flash-tts vocal track.", ex.getMessage());
             }
@@ -136,7 +138,6 @@ public class VocalSynthesisService {
         }
 
         TrackState vocalTrack = state.getTracks().computeIfAbsent("vocal", k -> TrackState.audioTrack(0.95, 0.0));
-        vocalTrack.setMute(false);
         List<AudioClip> clips = new ArrayList<>();
         if (vocalTrack.getClips() != null) {
             for (AudioClip existing : vocalTrack.getClips()) {
@@ -149,7 +150,13 @@ public class VocalSynthesisService {
         String primaryVocalRef = null;
         int added = 0;
         for (int i = 0; i < plans.size(); i++) {
-            if (Thread.currentThread().isInterrupted()) break;
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedException("Vocal synthesis interrupted");
+            }
+            if (!LlmContextHolder.hasRemainingBudget()) {
+                log.info("Stopping Gemini TTS vocal synthesis early due to exhausted job budget.");
+                break;
+            }
             SectionSpeechPlan plan = plans.get(i);
             try {
                 if (i > 0) {
@@ -181,12 +188,16 @@ public class VocalSynthesisService {
                     primaryVocalRef = audioRef;
                 }
                 added++;
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw ex;
             } catch (Exception ex) {
                 log.warn("Gemini TTS vocal synthesis failed for section '{}': {}", plan.sectionName(), ex.getMessage());
             }
         }
 
         if (added > 0) {
+            vocalTrack.setMute(false);
             vocalTrack.setClips(clips);
             if (state.getAudioAssets().getTunedVocalRef() == null || state.getAudioAssets().getTunedVocalRef().isBlank()) {
                 state.getAudioAssets().setTunedVocalRef(primaryVocalRef);
@@ -209,6 +220,9 @@ public class VocalSynthesisService {
     ) throws Exception {
         try {
             return geminiClient.synthesizeVocalTts(text, style, voice, apiKey, timeoutSeconds);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw ex;
         } catch (Exception firstEx) {
             String msg = firstEx.getMessage() != null ? firstEx.getMessage().toLowerCase(Locale.ROOT) : "";
             boolean transientErr = msg.contains("429") || msg.contains("503") || msg.contains("500")
@@ -262,6 +276,9 @@ public class VocalSynthesisService {
 
         TrackState vocalTrack = state.getTracks().computeIfAbsent("vocal", k -> TrackState.audioTrack(0.95, 0.0));
         vocalTrack.setMute(false);
+        if (vocalTrack.getClips() == null) {
+            vocalTrack.setClips(new ArrayList<>());
+        }
         vocalTrack.getClips().add(clip);
         if (state.getAudioAssets().getTunedVocalRef() == null || state.getAudioAssets().getTunedVocalRef().isBlank()) {
             state.getAudioAssets().setTunedVocalRef(audioRef);
@@ -282,13 +299,6 @@ public class VocalSynthesisService {
     private void persistAudioBytes(String ref, byte[] bytes) {
         if (store != null) {
             store.saveAudioBytes(ref, bytes);
-        }
-        if (objectStorage != null && ref != null && ref.startsWith("mem://")) {
-            String key = "audio/" + Base64.getUrlEncoder().withoutPadding().encodeToString(ref.getBytes()) + ".bin";
-            try {
-                objectStorage.putObject(key, bytes, "application/octet-stream");
-            } catch (Exception ignored) {
-            }
         }
     }
 
@@ -378,10 +388,13 @@ public class VocalSynthesisService {
     }
 
     private static float[] trimEdgeSilence(float[] samples, int sr) {
-        if (samples.length == 0) return samples;
+        if (samples == null || samples.length == 0) return samples;
         int start = 0;
         int end = samples.length - 1;
         while (start < end && Math.abs(samples[start]) < 0.008f) start++;
+        if (start == end && Math.abs(samples[start]) < 0.008f) {
+            return samples;
+        }
         while (end > start && Math.abs(samples[end]) < 0.008f) end--;
         int pad = Math.min(start, (int) (sr * 0.04));
         start = Math.max(0, start - pad);

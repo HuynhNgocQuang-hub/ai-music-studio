@@ -51,6 +51,9 @@ import java.util.UUID;
 @RequestMapping("/api/audio")
 public class AudioController {
 
+    private static final java.util.regex.Pattern PROJECT_ID_PATTERN =
+            java.util.regex.Pattern.compile("^[A-Za-z0-9_-]{1,80}$");
+
     private final AppProperties properties;
     private final ProjectStateStore store;
     private final AudioWorkerClient audioWorkerClient;
@@ -96,8 +99,18 @@ public class AudioController {
             @RequestParam(value = "title", required = false) String title,
             @RequestParam(value = "mode", defaultValue = "hum") String mode
     ) throws IOException {
-        String filename = (file.getOriginalFilename() != null && !file.getOriginalFilename().isBlank())
-                ? file.getOriginalFilename() : "upload.wav";
+        Optional<ProjectState> existingOpt = Optional.empty();
+        if (projectId != null && !projectId.isBlank()) {
+            if (!PROJECT_ID_PATTERN.matcher(projectId).matches()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid project_id format.");
+            }
+            existingOpt = projectAccess.findOrRehydrate(projectId);
+            existingOpt.ifPresent(prev -> projectAccess.requireWriteAccess(prev,
+                    "Cannot upload audio into another creator's private project."));
+        }
+
+        String sanitizedOriginal = sanitizeUploadFilename(file.getOriginalFilename(), "upload.wav");
+        String filename = sanitizedOriginal;
         double maxDur = "vocal".equalsIgnoreCase(mode)
                 ? properties.getMaxVocalDurationSec()
                 : properties.getMaxHumDurationSec();
@@ -130,8 +143,11 @@ public class AudioController {
         if (!"wav".equals(ext)) {
             Optional<Map<String, Object>> workerDecoded = audioWorkerClient.denoise(rawBytes, filename, false, false);
             if (workerDecoded.isPresent() && workerDecoded.get().get("wav_base64") instanceof String b64) {
-                bytesToValidate = Base64.getDecoder().decode(b64);
-                filename = filename.substring(0, dot) + ".wav";
+                byte[] decoded = decodeBase64Safely(b64);
+                if (decoded != null) {
+                    bytesToValidate = decoded;
+                    filename = filename.substring(0, dot) + ".wav";
+                }
             }
         }
 
@@ -148,11 +164,6 @@ public class AudioController {
                 ? (filename.lastIndexOf('.') > 0 ? filename.substring(0, filename.lastIndexOf('.')) : filename)
                 : title;
 
-        Optional<ProjectState> existingOpt = (projectId != null && !projectId.isBlank())
-                ? projectAccess.findOrRehydrate(projectId)
-                : Optional.empty();
-        existingOpt.ifPresent(prev -> projectAccess.requireWriteAccess(prev,
-                "Cannot upload audio into another creator's private project."));
         ProjectState project = existingOpt.orElseGet(() -> ProjectState.createDefault(projectId, resolvedTitle));
         projectAccess.bindOwnerOnSave(project, existingOpt);
 
@@ -180,7 +191,7 @@ public class AudioController {
         return new AudioUploadResponse(
                 project.getProjectId(),
                 rawRef,
-                file.getOriginalFilename() != null ? file.getOriginalFilename() : filename,
+                sanitizedOriginal,
                 meta.durationSec(),
                 meta.sampleRate(),
                 meta.channels(),
@@ -201,17 +212,20 @@ public class AudioController {
         if (projectId == null || projectId.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
         }
-        if (projectId == null || !projectId.matches("^[A-Za-z0-9_-]{1,80}$")) {
+        if (projectId == null || !PROJECT_ID_PATTERN.matcher(projectId).matches()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid projectId format.");
         }
         String normTrackId = (trackId == null || trackId.isBlank())
                 ? "texture" : trackId.trim().toLowerCase(Locale.ROOT);
-        if (!normTrackId.matches("^[A-Za-z0-9_-]{1,80}$")) {
+        if (!PROJECT_ID_PATTERN.matcher(normTrackId).matches()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid trackId format.");
         }
 
-        String filename = (file.getOriginalFilename() != null && !file.getOriginalFilename().isBlank())
-                ? file.getOriginalFilename() : "clip.wav";
+        Optional<ProjectState> existingOpt = projectAccess.findOrRehydrate(projectId);
+        existingOpt.ifPresent(prev -> projectAccess.requireWriteAccess(prev,
+                "Cannot upload audio clips into another creator's private project."));
+
+        String filename = sanitizeUploadFilename(file.getOriginalFilename(), "clip.wav");
         String ext = "";
         int dot = filename.lastIndexOf('.');
         if (dot >= 0 && dot < filename.length() - 1) {
@@ -240,8 +254,11 @@ public class AudioController {
         if (!"wav".equals(ext)) {
             Optional<Map<String, Object>> workerDecoded = audioWorkerClient.denoise(rawBytes, filename, false, false);
             if (workerDecoded.isPresent() && workerDecoded.get().get("wav_base64") instanceof String b64) {
-                bytesToValidate = Base64.getDecoder().decode(b64);
-                filename = filename.substring(0, dot) + ".wav";
+                byte[] decoded = decodeBase64Safely(b64);
+                if (decoded != null) {
+                    bytesToValidate = decoded;
+                    filename = filename.substring(0, dot) + ".wav";
+                }
             }
         }
 
@@ -254,9 +271,6 @@ public class AudioController {
                 properties.getSampleRate()
         );
 
-        Optional<ProjectState> existingOpt = projectAccess.findOrRehydrate(projectId);
-        existingOpt.ifPresent(prev -> projectAccess.requireWriteAccess(prev,
-                "Cannot upload audio clips into another creator's private project."));
         ProjectState project = existingOpt.orElseGet(() -> ProjectState.createDefault(projectId, "Untitled Project"));
         existingOpt.ifPresent(prev -> store.pushUndo(projectId, prev));
         projectAccess.bindOwnerOnSave(project, existingOpt);
@@ -314,9 +328,11 @@ public class AudioController {
 
         Optional<Map<String, Object>> workerResp = audioWorkerClient.denoise(
                 rawBytes, "raw.wav", req.isEnableDenoise(), req.isAutoTrim());
-        if (workerResp.isPresent() && workerResp.get().get("wav_base64") instanceof String b64) {
+        byte[] decodedWorker = workerResp.isPresent() && workerResp.get().get("wav_base64") instanceof String b64
+                ? decodeBase64Safely(b64) : null;
+        if (decodedWorker != null) {
             Map<String, Object> m = workerResp.get();
-            dryBytes = Base64.getDecoder().decode(b64);
+            dryBytes = decodedWorker;
             trimmedStart = toDouble(m.get("trimmed_start_sec"), 0.0);
             trimmedEnd = toDouble(m.get("trimmed_end_sec"), 0.0);
             durationSec = toDouble(m.get("duration_sec"), 0.0);
@@ -524,8 +540,10 @@ public class AudioController {
 
         byte[] tunedBytes;
         Optional<Map<String, Object>> workerResp = audioWorkerClient.autotune(srcBytes, effective);
-        if (workerResp.isPresent() && workerResp.get().get("wav_base64") instanceof String b64) {
-            tunedBytes = Base64.getDecoder().decode(b64);
+        byte[] decodedWorker = workerResp.isPresent() && workerResp.get().get("wav_base64") instanceof String b64
+                ? decodeBase64Safely(b64) : null;
+        if (decodedWorker != null) {
+            tunedBytes = decodedWorker;
         } else {
             tunedBytes = audioFallback.applyAutotune(srcBytes, effective);
         }
@@ -564,19 +582,24 @@ public class AudioController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid audio asset reference.");
         }
         String assetPid = extractProjectIdFromAudioRef(ref);
-        if (assetPid != null) {
-            projectAccess.findOrRehydrate(assetPid).ifPresent(p ->
-                    projectAccess.requireReadAccess(p, "You do not have permission to access this audio asset."));
+        if (assetPid == null || assetPid.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Unmapped audio asset reference.");
         }
+        projectAccess.findOrRehydrate(assetPid).ifPresent(p ->
+                projectAccess.requireReadAccess(p, "You do not have permission to access this audio asset."));
         byte[] data = store.getAudioBytes(ref)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "Audio asset '" + ref + "' not found."));
+        String contentType = ref.toLowerCase(Locale.ROOT).endsWith(".mp3") ? "audio/mpeg" : "audio/wav";
         return ResponseEntity.ok()
-                .contentType(MediaType.parseMediaType("audio/wav"))
+                .contentType(MediaType.parseMediaType(contentType))
                 .body(data);
     }
 
-    private static String extractProjectIdFromAudioRef(String ref) {
+    static String extractProjectIdFromAudioRef(String ref) {
+        if (ref == null) {
+            return null;
+        }
         if (ref.startsWith("mem://clips/")) {
             String rest = ref.substring("mem://clips/".length());
             int slash = rest.indexOf('/');
@@ -584,18 +607,17 @@ public class AudioController {
         }
         if (ref.startsWith("mem://raw/")) {
             String file = ref.substring("mem://raw/".length());
+            if (file.indexOf('/') >= 0) return null;
             int dot = file.lastIndexOf('.');
             return dot > 0 ? file.substring(0, dot) : null;
         }
-        if (ref.startsWith("mem://processed/")) {
-            String file = ref.substring("mem://processed/".length());
-            int idx = file.lastIndexOf('_');
-            return idx > 0 ? file.substring(0, idx) : null;
-        }
-        if (ref.startsWith("mem://stems/")) {
-            String file = ref.substring("mem://stems/".length());
-            int idx = file.lastIndexOf('_');
-            return idx > 0 ? file.substring(0, idx) : null;
+        for (String prefix : List.of("mem://processed/", "mem://stems/", "mem://ai_song/")) {
+            if (ref.startsWith(prefix)) {
+                String file = ref.substring(prefix.length());
+                if (file.indexOf('/') >= 0) return null;
+                int idx = file.lastIndexOf('_');
+                return idx > 0 ? file.substring(0, idx) : null;
+            }
         }
         return null;
     }
@@ -658,7 +680,7 @@ public class AudioController {
         if (file.getSize() > 50L * 1024L * 1024L) {
             throw new AudioValidationException("SoundFont (.sf2) exceeds maximum 50 MB.", HttpStatus.PAYLOAD_TOO_LARGE);
         }
-        String fname = file.getOriginalFilename() != null ? file.getOriginalFilename().trim() : "custom.sf2";
+        String fname = sanitizeUploadFilename(file.getOriginalFilename(), "custom.sf2");
         if (!fname.toLowerCase(Locale.ROOT).endsWith(".sf2")) {
             throw new AudioValidationException("SoundFont file must have .sf2 extension.", HttpStatus.BAD_REQUEST);
         }
@@ -676,6 +698,30 @@ public class AudioController {
         out.put("size_bytes", sf2Bytes.length);
         out.put("active_on_worker", activeOnWorker);
         return out;
+    }
+
+    private static String sanitizeUploadFilename(String originalFilename, String fallback) {
+        if (originalFilename == null || originalFilename.isBlank()) {
+            return fallback;
+        }
+        String base = originalFilename.replace('\\', '/');
+        int lastSlash = base.lastIndexOf('/');
+        if (lastSlash >= 0) {
+            base = base.substring(lastSlash + 1);
+        }
+        base = base.replace("..", "_").trim();
+        return base.isBlank() ? fallback : base;
+    }
+
+    private static byte[] decodeBase64Safely(String b64) {
+        if (b64 == null || b64.isBlank()) {
+            return null;
+        }
+        try {
+            return Base64.getDecoder().decode(b64);
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
     }
 
     private static final Set<String> SUPPORTED_SCALES = Set.of(

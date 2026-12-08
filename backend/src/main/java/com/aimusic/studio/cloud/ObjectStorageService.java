@@ -23,6 +23,7 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -258,7 +259,6 @@ public class ObjectStorageService {
         HttpRequest.Builder reqBuilder = HttpRequest.newBuilder()
                 .uri(URI.create(s3Endpoint + canonicalUri))
                 .timeout(Duration.ofSeconds(10))
-                .header("Host", host)
                 .header("x-amz-date", amzDate)
                 .header("x-amz-content-sha256", payloadHash)
                 .header("Authorization", authorization);
@@ -322,8 +322,11 @@ public class ObjectStorageService {
         if (endpointUri == null || endpointUri.getHost() == null) {
             return "";
         }
-        return endpointUri.getPort() > 0
-                ? endpointUri.getHost() + ":" + endpointUri.getPort()
+        int port = endpointUri.getPort();
+        String scheme = endpointUri.getScheme() != null ? endpointUri.getScheme().toLowerCase(Locale.ROOT) : "";
+        boolean defaultPort = (port == 80 && "http".equals(scheme)) || (port == 443 && "https".equals(scheme));
+        return (port > 0 && !defaultPort)
+                ? endpointUri.getHost() + ":" + port
                 : endpointUri.getHost();
     }
 

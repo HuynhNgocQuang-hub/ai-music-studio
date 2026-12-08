@@ -108,6 +108,25 @@ export class MultiTrackAudioEngine {
   private channelReverbSends: Map<string, GainNode> = new Map();
   private channelDelaySends: Map<string, GainNode> = new Map();
   private channelLastSat: Map<string, number> = new Map();
+  private channelLastApplied: Map<
+    string,
+    {
+      targetGain: number;
+      pan: number;
+      lowDb: number;
+      midDb: number;
+      highDb: number;
+      compThresholdDb: number;
+      compRatio: number;
+      stereoWidth: number;
+      reverbSend: number;
+      delaySend: number;
+      duckActive: boolean;
+      duckAmount: number;
+      filterReset: boolean;
+    }
+  > = new Map();
+  private automatedParamsActive: Set<string> = new Set();
   private masterLastWarmth = -1;
   private masterFxConfig: Required<MasterFxConfig> = {
     masterCompAmount: 0,
@@ -641,6 +660,9 @@ export class MultiTrackAudioEngine {
       this.stop();
       this.invalidateSlots();
       this.channelConfigs.clear();
+      this.channelLastSat.clear();
+      this.channelLastApplied.clear();
+      this.automatedParamsActive.clear();
       this.lastArrangementSig = '';
     }
     this.lastProjectId = project.project_id;
@@ -671,10 +693,29 @@ export class MultiTrackAudioEngine {
       this.lastArrangementSig !== '' && this.lastArrangementSig !== nextArrangementSig;
     this.lastArrangementSig = nextArrangementSig;
 
+    // Remove deleted tracks from channelConfigs so orphaned solo/mute flags never affect remaining tracks
+    const activeTrackIds = new Set(
+      Object.entries(project.tracks)
+        .filter(([, track]) => Boolean(track))
+        .map(([trackId]) => trackId)
+    );
+    for (const existingId of Array.from(this.channelConfigs.keys())) {
+      if (!activeTrackIds.has(existingId)) {
+        this.channelConfigs.delete(existingId);
+        this.channelLastSat.delete(existingId);
+        this.channelLastApplied.delete(existingId);
+        const gain = this.channelGains.get(existingId);
+        if (gain && this.ctx) {
+          gain.gain.cancelScheduledValues(this.ctx.currentTime);
+          gain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.015);
+        }
+      }
+    }
+
     // Update channel mute/solo/volume/pan/3-band EQ/Send FX/Channel FX Rack
     for (const [trackId, track] of Object.entries(project.tracks)) {
       if (!track) continue;
-      this.setChannelConfig({
+      this.mergeChannelConfig(trackId, {
         id: trackId,
         mute: Boolean(track.mute),
         solo: Boolean(track.solo),
@@ -692,6 +733,7 @@ export class MultiTrackAudioEngine {
         saturation: track.saturation ?? 0.0,
       });
     }
+    this.applyChannelRouting();
     this.setMasterFx({
       masterCompAmount: project.mastering?.master_comp_amount ?? 0.0,
       masterStereoWidth: project.mastering?.master_stereo_width ?? 1.0,
@@ -747,7 +789,9 @@ export class MultiTrackAudioEngine {
     await Promise.all(
       refs.map(async ([slot, ref]) => {
         if (!ref) {
-          if (this.buffers.has(slot)) {
+          const prevSource = this.bufferSources.get(slot);
+          const isBlobLoaded = Boolean(prevSource && prevSource.startsWith('blob:'));
+          if (this.buffers.has(slot) && !(slot === 'raw' && isBlobLoaded)) {
             this.invalidateSlots([slot]);
           }
           return;
@@ -1106,14 +1150,20 @@ export class MultiTrackAudioEngine {
     ctx: AudioContext,
     anchorTime: number,
     offsetSec: number,
-    playbackEndSec: number
+    playbackEndSec: number,
+    onlyTrackIds?: Set<string>
   ): void {
     const secPerBeat = this.getSecPerBeat();
     const releaseSec = Math.min(0.32, Math.max(0.12, secPerBeat * 0.48));
     const attackSec = 0.006;
     const kickTimes = this.getKickTriggerTimesSec(Math.max(0, offsetSec - releaseSec), playbackEndSec);
+    const futureKicks = kickTimes.filter((t) => t >= offsetSec);
+    const prevKicks = kickTimes.filter((t) => t < offsetSec);
+    const lastPrevKick = prevKicks.length > 0 ? prevKicks[prevKicks.length - 1] : null;
+    const firstFutureKickSec = futureKicks.length > 0 ? futureKicks[0] : Infinity;
 
     for (const [id, cfg] of this.channelConfigs.entries()) {
+      if (onlyTrackIds && !onlyTrackIds.has(id)) continue;
       const duckGain = this.channelDuckGains.get(id);
       if (!duckGain) continue;
       const duck = clampFinite(cfg.sidechainDuck, 0, 1, 0);
@@ -1124,21 +1174,57 @@ export class MultiTrackAudioEngine {
       }
 
       const minGain = Math.max(0.12, 1.0 - duck * 0.82);
-      duckGain.gain.setValueAtTime(1.0, anchorTime);
-      for (const kickSec of kickTimes) {
-        if (kickSec >= offsetSec) {
-          const when = anchorTime + (kickSec - offsetSec);
-          duckGain.gain.setValueAtTime(1.0, when);
-          duckGain.gain.linearRampToValueAtTime(minGain, when + attackSec);
-          duckGain.gain.exponentialRampToValueAtTime(1.0, when + releaseSec);
-        } else {
-          const elapsed = offsetSec - kickSec;
-          if (elapsed > 0 && elapsed < releaseSec) {
-            const frac = elapsed / releaseSec;
-            const cur = minGain * Math.pow(1.0 / minGain, frac);
-            duckGain.gain.setValueAtTime(Math.max(0.12, Math.min(1.0, cur)), anchorTime);
+      let prevEndedContinuous = false;
+
+      if (lastPrevKick !== null) {
+        const elapsed = offsetSec - lastPrevKick;
+        if (elapsed > 0 && elapsed < releaseSec) {
+          const frac = elapsed / releaseSec;
+          const cur = Math.max(minGain, Math.min(1.0, minGain * Math.pow(1.0 / minGain, frac)));
+          duckGain.gain.setValueAtTime(cur, anchorTime);
+          const releaseEndSec = lastPrevKick + releaseSec;
+          if (firstFutureKickSec < releaseEndSec) {
+            const nextWhen = anchorTime + (firstFutureKickSec - offsetSec);
+            const endFrac = (firstFutureKickSec - lastPrevKick) / releaseSec;
+            const endGain = Math.max(minGain, Math.min(1.0, minGain * Math.pow(1.0 / minGain, endFrac)));
+            if (nextWhen > anchorTime + 0.001) {
+              duckGain.gain.exponentialRampToValueAtTime(endGain, nextWhen);
+            }
+            prevEndedContinuous = true;
+          } else {
             duckGain.gain.exponentialRampToValueAtTime(1.0, anchorTime + (releaseSec - elapsed));
           }
+        } else {
+          duckGain.gain.setValueAtTime(1.0, anchorTime);
+        }
+      } else {
+        duckGain.gain.setValueAtTime(1.0, anchorTime);
+      }
+
+      for (let i = 0; i < futureKicks.length; i++) {
+        const kickSec = futureKicks[i];
+        const nextKickSec = i + 1 < futureKicks.length ? futureKicks[i + 1] : Infinity;
+        const spacing = nextKickSec - kickSec;
+        const when = anchorTime + (kickSec - offsetSec);
+        if (!prevEndedContinuous) {
+          duckGain.gain.setValueAtTime(1.0, when);
+        }
+        const effectiveAttack = Math.min(attackSec, Math.max(0.002, spacing * 0.35));
+        duckGain.gain.linearRampToValueAtTime(minGain, when + effectiveAttack);
+
+        if (kickSec + releaseSec <= nextKickSec) {
+          duckGain.gain.exponentialRampToValueAtTime(1.0, when + releaseSec);
+          prevEndedContinuous = false;
+        } else {
+          const nextWhen = anchorTime + (nextKickSec - offsetSec);
+          const spanAfterAttack = Math.max(0.001, releaseSec - effectiveAttack);
+          const elapsedAfterAttack = Math.max(0, spacing - effectiveAttack);
+          const frac = Math.min(1, elapsedAfterAttack / spanAfterAttack);
+          const endGain = Math.max(minGain, Math.min(1.0, minGain * Math.pow(1.0 / minGain, frac)));
+          if (nextWhen > when + effectiveAttack + 0.001) {
+            duckGain.gain.exponentialRampToValueAtTime(endGain, nextWhen);
+          }
+          prevEndedContinuous = true;
         }
       }
     }
@@ -1148,6 +1234,7 @@ export class MultiTrackAudioEngine {
     if (!this.ctx) return;
     const anySolo = Array.from(this.channelConfigs.values()).some((c) => c.solo);
     const now = this.ctx.currentTime;
+    const duckChangedTracks = new Set<string>();
 
     for (const [id, cfg] of this.channelConfigs.entries()) {
       const {
@@ -1164,26 +1251,42 @@ export class MultiTrackAudioEngine {
         reverbSendGain,
         delaySendGain,
       } = this.getOrCreateChannelNodes(id);
+      const prev = this.channelLastApplied.get(id);
       const audible = !cfg.mute && (!anySolo || cfg.solo);
       const targetGain = audible ? Math.max(0, Math.min(1.2, cfg.volume)) : 0;
-      gain.gain.cancelScheduledValues(now);
-      gain.gain.setTargetAtTime(targetGain, now, 0.015);
-      lowEq.gain.setTargetAtTime(this.clampEqDb(cfg.lowDb), now, 0.02);
-      midEq.gain.setTargetAtTime(this.clampEqDb(cfg.midDb), now, 0.02);
-      highEq.gain.setTargetAtTime(this.clampEqDb(cfg.highDb), now, 0.02);
-      filter.frequency.cancelScheduledValues(now);
-      filter.frequency.setTargetAtTime(20000, now, 0.02);
+
+      const gainAutoActive = this.isPlayingState && this.automatedParamsActive.has(`${id}:volume`) && audible;
+      if (!gainAutoActive && (!prev || Math.abs(prev.targetGain - targetGain) > 0.0005)) {
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setTargetAtTime(targetGain, now, 0.015);
+      }
+
+      const lowDb = this.clampEqDb(cfg.lowDb);
+      const midDb = this.clampEqDb(cfg.midDb);
+      const highDb = this.clampEqDb(cfg.highDb);
+      if (!prev || prev.lowDb !== lowDb) lowEq.gain.setTargetAtTime(lowDb, now, 0.02);
+      if (!prev || prev.midDb !== midDb) midEq.gain.setTargetAtTime(midDb, now, 0.02);
+      if (!prev || prev.highDb !== highDb) highEq.gain.setTargetAtTime(highDb, now, 0.02);
+
+      const filterAutoActive = this.isPlayingState && this.automatedParamsActive.has(`${id}:filter`);
+      const filterShouldReset = !filterAutoActive;
+      if (filterShouldReset && (!prev || !prev.filterReset)) {
+        filter.frequency.cancelScheduledValues(now);
+        filter.frequency.setTargetAtTime(20000, now, 0.02);
+      }
 
       const ratio = clampFinite(cfg.compRatio, 1, 20, 1);
       const thresholdDb = clampFinite(cfg.compThresholdDb, -60, 0, -18);
-      if (ratio <= 1.01) {
-        comp.threshold.setTargetAtTime(0, now, 0.02);
-        comp.ratio.setTargetAtTime(1, now, 0.02);
-        comp.knee.setTargetAtTime(0, now, 0.02);
-      } else {
-        comp.threshold.setTargetAtTime(thresholdDb, now, 0.02);
-        comp.ratio.setTargetAtTime(ratio, now, 0.02);
-        comp.knee.setTargetAtTime(6, now, 0.02);
+      if (!prev || prev.compRatio !== ratio || prev.compThresholdDb !== thresholdDb) {
+        if (ratio <= 1.01) {
+          comp.threshold.setTargetAtTime(0, now, 0.02);
+          comp.ratio.setTargetAtTime(1, now, 0.02);
+          comp.knee.setTargetAtTime(0, now, 0.02);
+        } else {
+          comp.threshold.setTargetAtTime(thresholdDb, now, 0.02);
+          comp.ratio.setTargetAtTime(ratio, now, 0.02);
+          comp.knee.setTargetAtTime(6, now, 0.02);
+        }
       }
 
       const sat = clampFinite(cfg.saturation, 0, 1, 0);
@@ -1192,34 +1295,69 @@ export class MultiTrackAudioEngine {
         this.channelLastSat.set(id, sat);
       }
 
-      panner.pan.cancelScheduledValues(now);
-      panner.pan.setTargetAtTime(Math.max(-1, Math.min(1, cfg.pan)), now, 0.015);
-      widthGain.gain.setTargetAtTime(clampFinite(cfg.stereoWidth, 0, 2, 1), now, 0.02);
-
-      const duck = clampFinite(cfg.sidechainDuck, 0, 1, 0);
-      if (!this.isPlayingState || duck <= 0.01) {
-        duckGain.gain.cancelScheduledValues(now);
-        duckGain.gain.setTargetAtTime(1.0, now, 0.02);
+      const targetPan = Math.max(-1, Math.min(1, cfg.pan));
+      const panAutoActive = this.isPlayingState && this.automatedParamsActive.has(`${id}:pan`);
+      if (!panAutoActive && (!prev || Math.abs(prev.pan - targetPan) > 0.0005)) {
+        panner.pan.cancelScheduledValues(now);
+        panner.pan.setTargetAtTime(targetPan, now, 0.015);
       }
 
-      reverbSendGain.gain.cancelScheduledValues(now);
-      reverbSendGain.gain.setTargetAtTime(
-        audible ? this.clampSend(cfg.reverbSend) * 0.55 : 0,
-        now,
-        0.02
-      );
-      delaySendGain.gain.setTargetAtTime(
-        audible ? this.clampSend(cfg.delaySend) * 0.5 : 0,
-        now,
-        0.02
-      );
+      const stereoWidth = clampFinite(cfg.stereoWidth, 0, 2, 1);
+      if (!prev || prev.stereoWidth !== stereoWidth) {
+        widthGain.gain.setTargetAtTime(stereoWidth, now, 0.02);
+      }
+
+      const duck = clampFinite(cfg.sidechainDuck, 0, 1, 0);
+      const duckActive = this.isPlayingState && duck > 0.01;
+      if (!duckActive) {
+        if (!prev || prev.duckActive) {
+          duckGain.gain.cancelScheduledValues(now);
+          duckGain.gain.setTargetAtTime(1.0, now, 0.02);
+        }
+      } else if (!prev || !prev.duckActive || Math.abs(prev.duckAmount - duck) > 0.001) {
+        duckChangedTracks.add(id);
+      }
+
+      const targetReverb = audible ? this.clampSend(cfg.reverbSend) * 0.55 : 0;
+      const reverbAutoActive = this.isPlayingState && this.automatedParamsActive.has(`${id}:reverb`) && audible;
+      if (!reverbAutoActive && (!prev || Math.abs(prev.reverbSend - targetReverb) > 0.0005)) {
+        reverbSendGain.gain.cancelScheduledValues(now);
+        reverbSendGain.gain.setTargetAtTime(targetReverb, now, 0.02);
+      }
+
+      const targetDelay = audible ? this.clampSend(cfg.delaySend) * 0.5 : 0;
+      if (!prev || Math.abs(prev.delaySend - targetDelay) > 0.0005) {
+        delaySendGain.gain.setTargetAtTime(targetDelay, now, 0.02);
+      }
+
+      this.channelLastApplied.set(id, {
+        targetGain: gainAutoActive && prev ? prev.targetGain : targetGain,
+        pan: panAutoActive && prev ? prev.pan : targetPan,
+        lowDb,
+        midDb,
+        highDb,
+        compThresholdDb: thresholdDb,
+        compRatio: ratio,
+        stereoWidth,
+        reverbSend: reverbAutoActive && prev ? prev.reverbSend : targetReverb,
+        delaySend: targetDelay,
+        duckActive,
+        duckAmount: duck,
+        filterReset: filterShouldReset,
+      });
     }
 
-    if (scheduleDucking && this.isPlayingState) {
+    if (scheduleDucking && this.isPlayingState && duckChangedTracks.size > 0) {
       const playbackEndSec = this.loopEnabled
         ? this.getActiveLoopBoundsSec().endSec
         : this.durationSec;
-      this.scheduleSidechainDucking(this.ctx, now, this.getCurrentTimeSec(), playbackEndSec);
+      this.scheduleSidechainDucking(
+        this.ctx,
+        now,
+        this.getCurrentTimeSec(),
+        playbackEndSec,
+        duckChangedTracks
+      );
     }
   }
 
@@ -1479,11 +1617,13 @@ export class MultiTrackAudioEngine {
 
       const { gain, panner, filter, reverbSendGain } = this.getOrCreateChannelNodes(trackId);
       const scheduleCurve = (
+        paramName: 'volume' | 'pan' | 'filter' | 'reverb',
         points: Array<{ bar: number; value: number }> | undefined,
         param: AudioParam,
         mapVal: (norm: number) => number
       ) => {
         if (!points || points.length === 0) return;
+        this.automatedParamsActive.add(`${trackId}:${paramName}`);
         const sorted = [...points].sort((a, b) => a.bar - b.bar);
         param.cancelScheduledValues(anchorTime);
         let initSet = false;
@@ -1500,10 +1640,10 @@ export class MultiTrackAudioEngine {
         }
       };
 
-      scheduleCurve(auto.volume, gain.gain, (v) => Math.max(0.02, Math.min(1.2, v * 1.15)));
-      scheduleCurve(auto.pan, panner.pan, (v) => Math.max(-1, Math.min(1, v * 2 - 1)));
-      scheduleCurve(auto.filter, filter.frequency, (v) => 380 * Math.pow(20000 / 380, v));
-      scheduleCurve(auto.reverb, reverbSendGain.gain, (v) => Math.max(0, Math.min(0.65, v * 0.55)));
+      scheduleCurve('volume', auto.volume, gain.gain, (v) => Math.max(0.02, Math.min(1.2, v * 1.15)));
+      scheduleCurve('pan', auto.pan, panner.pan, (v) => Math.max(-1, Math.min(1, v * 2 - 1)));
+      scheduleCurve('filter', auto.filter, filter.frequency, (v) => 380 * Math.pow(20000 / 380, v));
+      scheduleCurve('reverb', auto.reverb, reverbSendGain.gain, (v) => Math.max(0, Math.min(0.65, v * 0.55)));
     }
   }
 
@@ -2007,6 +2147,18 @@ export class MultiTrackAudioEngine {
         duckGain.gain.cancelScheduledValues(now);
         duckGain.gain.setTargetAtTime(1.0, now, 0.015);
       }
+      if (this.automatedParamsActive.size > 0) {
+        for (const key of this.automatedParamsActive) {
+          const [trackId, paramName] = key.split(':');
+          if (!trackId) continue;
+          this.channelLastApplied.delete(trackId);
+          if (paramName === 'volume') this.channelGains.get(trackId)?.gain.cancelScheduledValues(now);
+          if (paramName === 'pan') this.channelPanners.get(trackId)?.pan.cancelScheduledValues(now);
+          if (paramName === 'filter') this.channelFilter.get(trackId)?.frequency.cancelScheduledValues(now);
+          if (paramName === 'reverb') this.channelReverbSends.get(trackId)?.gain.cancelScheduledValues(now);
+        }
+        this.automatedParamsActive.clear();
+      }
     }
   }
 
@@ -2117,6 +2269,8 @@ export class MultiTrackAudioEngine {
     this.channelReverbSends.clear();
     this.channelDelaySends.clear();
     this.channelLastSat.clear();
+    this.channelLastApplied.clear();
+    this.automatedParamsActive.clear();
     this.channelConfigs.clear();
     this.buffers.clear();
     this.bufferSources.clear();

@@ -41,6 +41,7 @@ public class AgentOrchestrator {
 
     private static final Logger log = LoggerFactory.getLogger(AgentOrchestrator.class);
     private static final Set<String> TERMINAL_EVENTS = Set.of("completed", "error");
+    private static final Set<String> TERMINAL_JOB_STATUSES = Set.of("completed", "failed", "timeout", "cancelled");
 
     public static class JobCancelledException extends RuntimeException {
         public JobCancelledException(String message) { super(message); }
@@ -56,6 +57,7 @@ public class AgentOrchestrator {
         private final String jobId;
         private final String projectId;
         private final String jobType;
+        private volatile String ownerId;
         private volatile String status = "running";
         private volatile String error;
         private volatile ProjectState resultState;
@@ -74,6 +76,8 @@ public class AgentOrchestrator {
         public String getJobId() { return jobId; }
         public String getProjectId() { return projectId; }
         public String getJobType() { return jobType; }
+        public String getOwnerId() { return ownerId; }
+        public void setOwnerId(String ownerId) { this.ownerId = ownerId; }
         public String getStatus() { return status; }
         public void setStatus(String status) { this.status = status; }
         public String getError() { return error; }
@@ -111,16 +115,20 @@ public class AgentOrchestrator {
             try {
                 json = mapper.writeValueAsString(payload);
             } catch (Exception ex) {
-                return;
+                json = null;
             }
             for (SseEmitter emitter : targets) {
-                try {
-                    emitter.send(SseEmitter.event().name(eventName).data(json));
-                    if (terminal) {
-                        emitter.complete();
+                synchronized (emitter) {
+                    try {
+                        if (json != null) {
+                            emitter.send(SseEmitter.event().name(eventName).data(json));
+                        }
+                        if (terminal) {
+                            emitter.complete();
+                        }
+                    } catch (Exception ex) {
+                        subscribers.remove(emitter);
                     }
-                } catch (Exception ex) {
-                    subscribers.remove(emitter);
                 }
             }
         }
@@ -129,33 +137,40 @@ public class AgentOrchestrator {
             SseEmitter emitter = new SseEmitter(120_000L);
             List<SseEventRecord> backlog;
             boolean finished;
-            synchronized (this) {
-                backlog = new ArrayList<>(history);
-                finished = backlog.stream().anyMatch(e -> TERMINAL_EVENTS.contains(e.eventName()))
-                        || !"running".equals(status);
-                if (!finished) {
-                    subscribers.add(emitter);
-                    emitter.onCompletion(() -> subscribers.remove(emitter));
-                    emitter.onTimeout(() -> subscribers.remove(emitter));
-                    emitter.onError(ex -> subscribers.remove(emitter));
-                }
-            }
-
-            try {
-                for (SseEventRecord rec : backlog) {
-                    String json = mapper.writeValueAsString(rec.payload());
-                    emitter.send(SseEmitter.event().name(rec.eventName()).data(json));
-                    if (TERMINAL_EVENTS.contains(rec.eventName())) {
-                        emitter.complete();
-                        return emitter;
+            synchronized (emitter) {
+                synchronized (this) {
+                    backlog = new ArrayList<>(history);
+                    finished = backlog.stream().anyMatch(e -> TERMINAL_EVENTS.contains(e.eventName()))
+                            || !"running".equals(status);
+                    if (!finished) {
+                        subscribers.add(emitter);
+                        emitter.onCompletion(() -> subscribers.remove(emitter));
+                        emitter.onTimeout(() -> {
+                            subscribers.remove(emitter);
+                            synchronized (emitter) {
+                                emitter.complete();
+                            }
+                        });
+                        emitter.onError(ex -> subscribers.remove(emitter));
                     }
                 }
-                if (finished) {
-                    emitter.complete();
+
+                try {
+                    for (SseEventRecord rec : backlog) {
+                        String json = mapper.writeValueAsString(rec.payload());
+                        emitter.send(SseEmitter.event().name(rec.eventName()).data(json));
+                        if (TERMINAL_EVENTS.contains(rec.eventName())) {
+                            emitter.complete();
+                            return emitter;
+                        }
+                    }
+                    if (finished) {
+                        emitter.complete();
+                    }
+                } catch (Exception ex) {
+                    subscribers.remove(emitter);
+                    emitter.completeWithError(ex);
                 }
-            } catch (Exception ex) {
-                subscribers.remove(emitter);
-                emitter.completeWithError(ex);
             }
             return emitter;
         }
@@ -267,6 +282,14 @@ public class AgentOrchestrator {
     ) {
         String jobId = "job_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         JobRuntime job = new JobRuntime(jobId, projectId, jobType);
+        if (initialState != null && initialState.getOwnerId() != null && !initialState.getOwnerId().isBlank()) {
+            job.setOwnerId(initialState.getOwnerId());
+        } else {
+            String authOwner = com.aimusic.studio.cloud.AuthContextHolder.getOwnerId();
+            if (authOwner != null && !authOwner.isBlank() && !"guest".equals(authOwner)) {
+                job.setOwnerId(authOwner);
+            }
+        }
         jobs.put(jobId, job);
         syncJobToStore(job);
 
@@ -280,8 +303,13 @@ public class AgentOrchestrator {
                         store.pushUndo(projectId, prevCopy);
                         store.saveProject(updated);
                     }
-                    job.setResultState(updated);
-                    job.setStatus("completed");
+                    synchronized (job) {
+                        if (!"running".equals(job.getStatus()) || job.getCancelled().get() || job.getTimedOut().get()) {
+                            return;
+                        }
+                        job.setResultState(updated);
+                        job.setStatus("completed");
+                    }
                     syncJobToStore(job);
                 }
             }
@@ -345,6 +373,10 @@ public class AgentOrchestrator {
             if (store != null) {
                 Optional<Map<String, Object>> stored = store.getJob(jobId);
                 if (stored.isPresent()) {
+                    String storedStatus = String.valueOf(stored.get().getOrDefault("status", ""));
+                    if (TERMINAL_JOB_STATUSES.contains(storedStatus)) {
+                        return false;
+                    }
                     store.setCancelFlag(jobId, 3600);
                     Map<String, Object> updated = new LinkedHashMap<>(stored.get());
                     updated.put("status", "cancelled");
@@ -354,8 +386,11 @@ public class AgentOrchestrator {
             }
             return false;
         }
-        job.getCancelled().set(true);
-        if ("running".equals(job.getStatus())) {
+        synchronized (job) {
+            if (TERMINAL_JOB_STATUSES.contains(job.getStatus())) {
+                return false;
+            }
+            job.getCancelled().set(true);
             job.setStatus("cancelled");
             job.setError("Job cancelled by user.");
             job.publish("error", mapOf(
@@ -379,6 +414,9 @@ public class AgentOrchestrator {
         data.put("project_id", job.getProjectId());
         data.put("job_type", job.getJobType());
         data.put("status", job.getStatus());
+        if (job.getOwnerId() != null && !job.getOwnerId().isBlank()) {
+            data.put("owner_id", job.getOwnerId());
+        }
         if (job.getError() != null) data.put("error", job.getError());
         store.setJob(job.getJobId(), data, 3600);
     }
@@ -488,7 +526,9 @@ public class AgentOrchestrator {
                 }
 
                 TrackState existingVocal = state.getTracks() != null ? state.getTracks().get("vocal") : null;
-                boolean hasUserVocalClips = existingVocal != null && existingVocal.getClips() != null && !existingVocal.getClips().isEmpty();
+                boolean hasUserVocalClips = existingVocal != null && existingVocal.getClips() != null
+                        && existingVocal.getClips().stream().anyMatch(c -> c != null
+                                && (c.getId() == null || !c.getId().startsWith("clip_ai_vocal_")));
                 String existingRawRef = state.getAudioAssets() != null ? state.getAudioAssets().getRawInputRef() : null;
                 boolean hasUserRawVocal = existingRawRef != null && !existingRawRef.isBlank();
                 boolean explicitDisableAiVocal = Boolean.FALSE.equals(cfg.getEnableAiVocals());
@@ -505,7 +545,13 @@ public class AgentOrchestrator {
                             "message", "Synthesizing AI vocal track with Google Gemini",
                             "progress", 72
                     ));
-                    VocalSynthesisService.SynthesisOutcome synthOut = vocalSynthesisService.populateFullSongVocals(state);
+                    VocalSynthesisService.SynthesisOutcome synthOut;
+                    try {
+                        synthOut = vocalSynthesisService.populateFullSongVocals(state);
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        throw new JobCancelledException("Job interrupted during vocal synthesis.");
+                    }
                     checkGuards(jid, cancelToken, timeoutFlag);
                     if (synthOut.usedGeminiAudio()) {
                         emit(callback, "agent_step", mapOf(
@@ -858,6 +904,9 @@ public class AgentOrchestrator {
             if (effectiveTimeout.get()) {
                 throw new JobTimeoutException("Job " + jobId + " timed out after " + timeoutSeconds + "s");
             }
+            if (cancelToken != null && cancelToken.get()) {
+                throw new JobCancelledException("Job cancelled by user.");
+            }
             return result;
         } catch (JobTimeoutException ex) {
             emit(callback, "error", mapOf(
@@ -962,6 +1011,9 @@ public class AgentOrchestrator {
         if (src.getLanguage() != null) target.setLanguage(src.getLanguage());
         if (src.getAddCountInTail() != null) target.setAddCountInTail(src.getAddCountInTail());
         if (src.getGenerationMode() != null) target.setGenerationMode(src.getGenerationMode());
+        if (src.getEnableAiVocals() != null) target.setEnableAiVocals(src.getEnableAiVocals());
+        if (src.getVocalVoice() != null) target.setVocalVoice(src.getVocalVoice());
+        if (src.getGeminiMode() != null) target.setGeminiMode(src.getGeminiMode());
     }
 
     private ProjectState deepCopy(ProjectState state) {

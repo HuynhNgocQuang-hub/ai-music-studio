@@ -72,7 +72,9 @@ public class ArrangerAgent {
         List<ChordEvent> chords = structure.getChords() != null ? structure.getChords() : List.of();
         Map<Integer, String> chordByBar = new HashMap<>();
         for (ChordEvent c : chords) {
-            chordByBar.put(c.getBar(), c.getSymbol());
+            if (c != null && c.getSymbol() != null && !c.getSymbol().isBlank()) {
+                chordByBar.put(c.getBar(), c.getSymbol());
+            }
         }
         String fallbackChord = MusicTheory.chordNameFromRoot(
                 MusicTheory.parseKeyRoot(key),
@@ -132,7 +134,10 @@ public class ArrangerAgent {
 
         Map<String, TrackState> resultTracks = new LinkedHashMap<>();
         for (Map.Entry<String, TrackState> entry : existingTracks.entrySet()) {
-            resultTracks.put(entry.getKey(), copyTrack(entry.getValue()));
+            TrackState copied = copyTrack(entry.getValue());
+            if (copied != null) {
+                resultTracks.put(entry.getKey(), copied);
+            }
         }
 
         String vocalRef = resolveVocalRef(projectState);
@@ -168,7 +173,12 @@ public class ArrangerAgent {
         List<MidiNote> srcMelody = melodyNotes != null ? melodyNotes : analysis.getRawMelodyMidi();
         List<MidiNote> normalizedMelody = new ArrayList<>();
         if (srcMelody != null) {
-            for (MidiNote n : srcMelody) normalizedMelody.add(MusicTheory.normalizeMidiNote(n));
+            for (MidiNote n : srcMelody) {
+                MidiNote norm = MusicTheory.normalizeMidiNote(n);
+                if (norm != null) {
+                    normalizedMelody.add(norm);
+                }
+            }
         }
 
         for (String trackName : MIDI_TRACK_NAMES) {
@@ -236,7 +246,7 @@ public class ArrangerAgent {
                 double swingPct = isLofi ? 22.0 : (isExpressive ? 8.0 : 0.0);
                 double timingJitter = isLofi ? 0.015 : (isExpressive ? 0.010 : 0.004);
                 int velJitter = isLofi ? 6 : (isExpressive ? 5 : 4);
-                notes = MidiHumanizer.humanize(notes, swingPct, timingJitter, velJitter, Math.abs(trackName.hashCode() * 31L + totalBars));
+                notes = MidiHumanizer.humanize(notes, swingPct, timingJitter, velJitter, Math.abs(trackName.hashCode() * 31L + totalBars), beatsPerBar);
             }
             built.setNotes(notes);
             if (existingMeta != null && existingMeta.getAutomation() != null) {
@@ -306,6 +316,7 @@ public class ArrangerAgent {
     }
 
     private TrackState copyTrack(TrackState src) {
+        if (src == null) return null;
         TrackState t = new TrackState();
         t.setType(src.getType());
         t.setLocked(src.isLocked());
@@ -334,7 +345,9 @@ public class ArrangerAgent {
         }
         if (src.getNotes() != null) {
             List<MidiNote> notesCopy = new ArrayList<>(src.getNotes().size());
-            for (MidiNote n : src.getNotes()) notesCopy.add(n.copy());
+            for (MidiNote n : src.getNotes()) {
+                if (n != null) notesCopy.add(n.copy());
+            }
             t.setNotes(notesCopy);
         }
         if (src.getAutomation() != null) {
@@ -369,6 +382,7 @@ public class ArrangerAgent {
 
     private SongSection sectionForBar(List<SongSection> sections, int barNum) {
         for (SongSection sec : sections) {
+            if (sec == null) continue;
             int start = sec.getStartBar();
             int bars = sec.getBars();
             if (barNum >= start && barNum < start + bars) {
@@ -398,7 +412,10 @@ public class ArrangerAgent {
             if (idx > 0 && p <= voicing.get(voicing.size() - 1)) {
                 p += 12;
             }
-            voicing.add(Math.min(79, p));
+            while (p > 79) {
+                p -= 12;
+            }
+            voicing.add(p);
         }
         return voicing;
     }
@@ -697,7 +714,8 @@ public class ArrangerAgent {
                     notes.add(new MidiNote(voicing.get(0), barStart, beatsPerBar, Math.max(52, vel - 8), 1.0));
                     for (int beat = 0; beat < beatsPerBar; beat++) {
                         int arpPitch = voicing.get(beat % voicing.size()) + (beat == beatsPerBar - 1 ? 12 : 0);
-                        notes.add(new MidiNote(Math.min(84, arpPitch), barStart + beat, 0.85, vel, 1.0));
+                        while (arpPitch > 84) arpPitch -= 12;
+                        notes.add(new MidiNote(arpPitch, barStart + beat, 0.85, vel, 1.0));
                     }
                 }
             } else if ("sustained".equals(harmonyStyle) || (!"stabs".equals(harmonyStyle) && (isBallad || energy < 0.5))) {
@@ -742,7 +760,8 @@ public class ArrangerAgent {
             if (colour >= 0) {
                 int p = 60 + colour;
                 while (p <= v.get(v.size() - 1)) p += 12;
-                v.add(Math.min(86, p));
+                while (p > 86) p -= 12;
+                v.add(p);
             }
         }
         int base = (int) Math.max(46, Math.min(86, 50 + energy * 26));
@@ -764,16 +783,19 @@ public class ArrangerAgent {
             }
         }
         if (energy >= 0.85) {
-            int top = Math.min(91, v.get(Math.min(2, v.size() - 1)) + 12);
+            int top = v.get(Math.min(2, v.size() - 1)) + 12;
+            while (top > 91) top -= 12;
             notes.add(new MidiNote(top, barStart, 2.0, Math.max(40, base - 12), 1.0));
-            notes.add(new MidiNote(Math.min(91, v.get(0) + 12), barStart + 2.0, 2.0, Math.max(40, base - 16), 1.0));
+            int top2 = v.get(0) + 12;
+            while (top2 > 91) top2 -= 12;
+            notes.add(new MidiNote(top2, barStart + 2.0, 2.0, Math.max(40, base - 16), 1.0));
         }
     }
 
     private List<MidiNote> generateLead(int totalBars, int beatsPerBar, Map<Integer, String> chordByBar,
                                         List<SongSection> sections, List<MidiNote> melodyNotes, List<Integer> scalePcs,
                                         String genre) {
-        boolean hasMotif = sections.stream().anyMatch(SongSection::isHasUserMotif)
+        boolean hasMotif = sections.stream().anyMatch(s -> s != null && s.isHasUserMotif())
                 && melodyNotes != null && !melodyNotes.isEmpty();
         if (isChillGenre(genre) && beatsPerBar == 4 && !hasMotif) {
             return generateDreamyLead(totalBars, chordByBar, sections, scalePcs);
@@ -859,14 +881,14 @@ public class ArrangerAgent {
                                         List<SongSection> sections, List<MidiNote> melodyNotes, List<Integer> scalePcs) {
         List<MidiNote> notes = new ArrayList<>();
         double totalBeats = (double) totalBars * beatsPerBar;
-        List<SongSection> motifSections = sections.stream().filter(SongSection::isHasUserMotif).toList();
+        List<SongSection> motifSections = sections.stream().filter(s -> s != null && s.isHasUserMotif()).toList();
 
         if (!motifSections.isEmpty() && melodyNotes != null && !melodyNotes.isEmpty()) {
             for (SongSection motifSec : motifSections) {
                 double motifStartBeat = (motifSec.getStartBar() - 1) * (double) beatsPerBar;
                 double motifLenBeats = Math.max(1.0, motifSec.getBars() * (double) beatsPerBar);
                 for (MidiNote n : melodyNotes) {
-                    if (n.getStartBeat() >= motifLenBeats) continue;
+                    if (n == null || n.getStartBeat() >= motifLenBeats) continue;
                     double shiftedStart = motifStartBeat + n.getStartBeat();
                     if (shiftedStart < totalBeats) {
                         double maxDur = Math.min(n.getDuration(), totalBeats - shiftedStart);
@@ -917,7 +939,8 @@ public class ArrangerAgent {
                 int p1 = chordPcs.isEmpty() ? 0 : chordPcs.get(0);
                 int p2 = chordPcs.size() > 1 ? chordPcs.get(1) : p1;
                 int p3 = chordPcs.size() > 2 ? chordPcs.get(2) : p1;
-                int leadAnchor = Math.min(84, 72 + p1);
+                int leadAnchor = 72 + p1;
+                while (leadAnchor > 84) leadAnchor -= 12;
                 int vel = (int) Math.max(66, Math.min(98, 66 + energy * 30));
                 double barStart = (double) barIdx * beatsPerBar;
 

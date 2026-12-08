@@ -154,11 +154,15 @@ public class CollabRoomService {
         Map<String, Object> closePayload = Map.of("type", "room_closed", "project_id", projectId);
         for (PeerPresence peer : peersToClose) {
             sendDirect(peer.wsSession, closePayload);
-            try {
-                if (peer.wsSession != null && peer.wsSession.isOpen()) {
-                    peer.wsSession.close(CloseStatus.NORMAL);
+            if (peer.wsSession != null) {
+                synchronized (peer.wsSession) {
+                    try {
+                        if (peer.wsSession.isOpen()) {
+                            peer.wsSession.close(CloseStatus.NORMAL);
+                        }
+                    } catch (IOException ignored) {
+                    }
                 }
-            } catch (IOException ignored) {
             }
         }
         return true;

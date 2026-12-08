@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   Check,
@@ -34,14 +34,15 @@ import {
   deleteShareComment,
   getProject,
   getPublicShare,
-  getPublicShareAudioUrl,
   listCreators,
   listPublicReleases,
   postShareComment,
   toggleFollowCreator,
   toggleShareLike,
+  triggerBlobDownload,
   unpublishProject,
 } from '@/lib/api/client';
+import { requestBlob } from '@/lib/api/http';
 import { estimateReleaseDurationSec, getBeatsPerBar } from '@/lib/music/presets';
 import type { CreatorProfile, PublishedRelease, ReleaseComment } from '@/types/project';
 
@@ -84,10 +85,13 @@ export default function SharePage() {
   const [followBusy, setFollowBusy] = useState(false);
   const [commentBusy, setCommentBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [remixing, setRemixing] = useState(false);
   const [unpublishing, setUnpublishing] = useState(false);
+  const galleryReqSeqRef = useRef(0);
 
   const loadGallery = useCallback(async () => {
+    const seq = ++galleryReqSeqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -95,14 +99,18 @@ export default function SharePage() {
         listPublicReleases({ page, limit: 12, search, genre, sort, scope: feedScope }),
         listCreators(8).catch(() => ({ items: [], total: 0 })),
       ]);
+      if (seq !== galleryReqSeqRef.current) return;
       setGallery(res.items || []);
       setTotalReleases(res.total || 0);
       setTotalPages(Math.max(1, res.total_pages || 1));
       setTopCreators(creatorsRes.items || []);
     } catch (err) {
+      if (seq !== galleryReqSeqRef.current) return;
       setError(err instanceof ApiError ? err.detail : 'Không thể tải danh sách bản phát hành.');
     } finally {
-      setLoading(false);
+      if (seq === galleryReqSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [page, search, genre, sort, feedScope]);
 
@@ -247,6 +255,23 @@ export default function SharePage() {
     }
   };
 
+  const handleDownloadMaster = async () => {
+    if (!release || downloading) return;
+    setActionError(null);
+    setDownloading(true);
+    try {
+      const blob = await requestBlob(
+        `/api/share/${encodeURIComponent(release.share_slug)}/audio`,
+        { method: 'GET' }
+      );
+      triggerBlobDownload(blob, `${release.share_slug}.${release.master_format}`);
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.detail : 'Không thể tải xuống file Master.');
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   const handleCopyShareLink = async () => {
     if (typeof window === 'undefined' || !release) return;
     try {
@@ -311,7 +336,7 @@ export default function SharePage() {
     }
   };
 
-  if (loading && !slug && gallery.length === 0 && !search && !genre && feedScope === 'all' && sort === 'recent') {
+  if (loading && !slug && gallery.length === 0) {
     return (
       <div className="flex min-h-[300px] items-center justify-center gap-2 text-sm text-slate-300">
         <Loader2 className="h-5 w-5 animate-spin text-amber-400" />
@@ -482,7 +507,7 @@ export default function SharePage() {
           </div>
         )}
 
-        {gallery.length === 0 ? (
+        {gallery.length === 0 && !loading ? (
           <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/10 bg-[#16191f] py-16 text-center">
             <Disc3 className="h-10 w-10 text-slate-500" />
             <p className="mt-3 text-sm font-semibold text-white">
@@ -502,7 +527,13 @@ export default function SharePage() {
           </div>
         ) : (
           <>
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {loading && (
+              <div className="flex items-center gap-2 text-xs text-amber-300">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>Đang cập nhật danh sách...</span>
+              </div>
+            )}
+            <div className={`grid gap-4 sm:grid-cols-2 lg:grid-cols-3 transition-opacity ${loading ? 'opacity-65' : 'opacity-100'}`}>
               {gallery.map((item) => {
                 const isCardActive = playback.activeRelease?.share_slug === item.share_slug;
                 const isCardPlaying = isCardActive && playback.isPlaying;
@@ -661,7 +692,6 @@ export default function SharePage() {
     );
   }
 
-  const audioUrl = getPublicShareAudioUrl(release.share_slug);
   const isOwner = authenticated && release.owner_id === user.user_id;
   const canFollowOwner = Boolean(release.owner_id) && !(authenticated && release.owner_id === user.user_id) && !( !authenticated && release.owner_id === 'guest' );
 
@@ -837,13 +867,15 @@ export default function SharePage() {
               <Share2 className="h-3.5 w-3.5 text-amber-400" />
               <span>{copied ? 'Đã copy link!' : 'Copy Share Link'}</span>
             </button>
-            <a
-              href={audioUrl}
-              download={`${release.share_slug}.${release.master_format}`}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#20242e] px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-white/10"
+            <button
+              type="button"
+              disabled={downloading}
+              onClick={() => void handleDownloadMaster()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#20242e] px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-white/10 disabled:opacity-50"
             >
-              <Download className="h-3.5 w-3.5" /> Tải Master ({release.master_format.toUpperCase()})
-            </a>
+              {downloading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+              <span>{downloading ? 'Đang tải...' : `Tải Master (${release.master_format.toUpperCase()})`}</span>
+            </button>
             {isOwner && (
               <button
                 type="button"

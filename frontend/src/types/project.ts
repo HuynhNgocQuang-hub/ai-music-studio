@@ -459,8 +459,11 @@ export interface CloudInfraStatus {
   object_storage_backend?: string;
   object_storage_connected?: boolean;
   bucket?: string;
+  presigned_urls_supported?: boolean;
   auth_mode?: string;
   https_proxy_ready?: boolean;
+  oauth_providers_configured?: { google: boolean; github: boolean };
+  phase?: string;
 }
 
 export interface HealthResponse {

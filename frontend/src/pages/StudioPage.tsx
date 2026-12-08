@@ -84,6 +84,14 @@ import {
   getBeatsPerBar,
   type DrumGrooveStyle,
 } from '@/lib/music/presets';
+import {
+  applyDrumTurnaroundFills,
+  generateArpeggioFromChords,
+  humanizeMidiNotes,
+  revoiceChordNotes,
+  type ArpPattern,
+  type ChordVoicingStyle,
+} from '@/lib/music/midiTransforms';
 import { isForeignReadOnlyProject } from '@/lib/music/projectOwnership';
 import { getAudioBlob, getDraft, markDraftSaved, saveAudioBlob } from '@/lib/storage/indexeddb';
 import { useProjectSession } from '@/components/providers/ProjectProvider';
@@ -366,6 +374,7 @@ export default function StudioPage() {
   const [bpmDraft, setBpmDraft] = useState<string | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const autoFollowTimerRef = useRef<number | null>(null);
+  const lastApiErrorRef = useRef<string | null>(null);
 
   const beatsPerBarNow = getBeatsPerBar(project.analysis.time_signature);
   const currentUserId = authenticated ? user.user_id : 'guest';
@@ -401,10 +410,28 @@ export default function StudioPage() {
         }
         setProject(incoming);
         latestProjectRef.current = incoming;
+        void engine.syncFromProject(incoming);
       },
-      [setProject]
+      [engine, setProject]
     ),
   });
+
+  const getTrackLockReason = useCallback(
+    (trackId: string, stateOverride?: ProjectState): string | null => {
+      const tid = trackId.toLowerCase();
+      const st = stateOverride ?? latestProjectRef.current;
+      const tr = st.tracks[tid];
+      if (tr?.locked) {
+        return `Track ${tid.toUpperCase()} đang bị khóa (Locked). Hãy mở khóa trước khi chỉnh sửa.`;
+      }
+      const collabLock = collab.trackLocks[tid];
+      if (collabLock && collabLock.client_id !== collab.clientId) {
+        return `Track ${tid.toUpperCase()} đang được ${collabLock.display_name || 'cộng tác viên'} khóa (Collab Lock).`;
+      }
+      return null;
+    },
+    [collab.clientId, collab.trackLocks]
+  );
 
   const queueBroadcastState = collab.queueBroadcastState;
   const sendMidiDelta = collab.sendMidiDelta;
@@ -1000,7 +1027,16 @@ export default function StudioPage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo, engine, handleManualSave, shortcutsOpen]);
+  }, [
+    handleUndo,
+    handleRedo,
+    engine,
+    handleManualSave,
+    shortcutsOpen,
+    publishModalOpen,
+    isOverdubbing,
+    countInBeatLeft,
+  ]);
 
   // Keep loop start/end bars clamped to project total_bars and sync to audio engine
   const prevMaxEndRef = useRef(Math.max(2, (project.song_structure.total_bars || 8) + 1));
@@ -1070,10 +1106,23 @@ export default function StudioPage() {
     });
   };
 
-  const handleRegenerateTrack = async (trackId: string) => {
+  const handleRegenerateTrack = async (rawTrackId: string): Promise<boolean> => {
+    const trackId = rawTrackId.toLowerCase();
     const current = latestProjectRef.current;
     const track = current.tracks[trackId];
-    if (!track || track.type !== 'midi' || track.locked) return;
+    if (!track || track.type !== 'midi') {
+      const msg = `Track ${trackId.toUpperCase()} không phải track MIDI.`;
+      lastApiErrorRef.current = msg;
+      setStudioNotice(msg);
+      return false;
+    }
+    const lockMsg = getTrackLockReason(trackId, current);
+    if (lockMsg) {
+      lastApiErrorRef.current = lockMsg;
+      setStudioNotice(lockMsg);
+      return false;
+    }
+    lastApiErrorRef.current = null;
     setBusyJobTrack(trackId);
     setStudioNotice(`Đang tạo lại track ${trackId}...`);
     try {
@@ -1106,20 +1155,27 @@ export default function StudioPage() {
           setStudioNotice(`Mất kết nối SSE khi tạo lại track ${trackId}.`);
         }
       );
+      return true;
     } catch (err) {
       setBusyJobTrack(null);
-      setStudioNotice(err instanceof ApiError ? err.detail : 'Không thể gọi API regenerate-track.');
+      const msg = err instanceof ApiError ? err.detail : 'Không thể gọi API regenerate-track.';
+      lastApiErrorRef.current = msg;
+      setStudioNotice(msg);
+      return false;
     }
   };
 
-  const handleRearrangeChords = async () => {
-    const current = latestProjectRef.current;
+  const handleRearrangeChords = async (): Promise<boolean> => {
+    lastApiErrorRef.current = null;
     setBusyJobTrack('rearrange');
     setStudioNotice('Đang đồng bộ hòa âm cho các track chưa khóa...');
     try {
       const saved = await saveNow(true, undefined, collabCodeFromUrl);
       const lockedTracks = Object.entries(saved.tracks)
-        .filter(([, t]) => Boolean(t?.locked))
+        .filter(([k, t]) => {
+          const collabLock = collab.trackLocks[k];
+          return Boolean(t?.locked || (collabLock && collabLock.client_id !== collab.clientId));
+        })
         .map(([k]) => k);
       const { job_id } = await rearrangeChordsJob({
         project_id: saved.project_id,
@@ -1152,14 +1208,19 @@ export default function StudioPage() {
           setStudioNotice('Mất kết nối SSE khi đồng bộ hợp âm.');
         }
       );
+      return true;
     } catch (err) {
       setBusyJobTrack(null);
-      setStudioNotice(err instanceof ApiError ? err.detail : 'Không thể kết nối API rearrange.');
+      const msg = err instanceof ApiError ? err.detail : 'Không thể kết nối API rearrange.';
+      lastApiErrorRef.current = msg;
+      setStudioNotice(msg);
+      return false;
     }
   };
 
-  const handleRegenerateFullSong = async () => {
+  const handleRegenerateFullSong = async (): Promise<boolean> => {
     const current = latestProjectRef.current;
+    lastApiErrorRef.current = null;
     setRegenFullBusy(true);
     setRegenProgress(8);
     setStudioNotice(`Đang phối lại toàn bài (${current.config.genre} • ${current.config.mood})...`);
@@ -1200,10 +1261,14 @@ export default function StudioPage() {
           setStudioNotice('Mất kết nối SSE khi phối lại bài hát.');
         }
       );
+      return true;
     } catch (err) {
       setRegenFullBusy(false);
       setRegenJobId(null);
-      setStudioNotice(err instanceof ApiError ? err.detail : 'Không thể gọi API phối lại toàn bài.');
+      const msg = err instanceof ApiError ? err.detail : 'Không thể gọi API phối lại toàn bài.';
+      lastApiErrorRef.current = msg;
+      setStudioNotice(msg);
+      return false;
     }
   };
 
@@ -1225,6 +1290,11 @@ export default function StudioPage() {
     if (isOverdubbing) {
       overdubRecorderRef.current?.stop();
       setIsOverdubbing(false);
+      return;
+    }
+    const lockMsg = getTrackLockReason('vocal');
+    if (lockMsg) {
+      setStudioNotice(lockMsg);
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -1315,9 +1385,16 @@ export default function StudioPage() {
     }
   };
 
-  const handleApplyOneClickFix = async (fix: OneClickFix) => {
+  const handleApplyOneClickFix = async (fix: OneClickFix): Promise<boolean> => {
     const current = latestProjectRef.current;
+    lastApiErrorRef.current = null;
     if (fix.action_type === 'shift_timing') {
+      const lockMsg = getTrackLockReason('vocal', current);
+      if (lockMsg) {
+        lastApiErrorRef.current = lockMsg;
+        setStudioNotice(lockMsg);
+        return false;
+      }
       const shiftMs = Number(fix.value) || 0;
       mutateWithUndo((prev) => {
         const clips = [...(prev.tracks.vocal?.clips || [])];
@@ -1350,7 +1427,7 @@ export default function StudioPage() {
         };
       });
       setStudioNotice(`Đã dịch timing vocal ${shiftMs > 0 ? `+${shiftMs}` : shiftMs} ms.`);
-      return;
+      return true;
     }
 
     if (fix.action_type === 'adjust_gain') {
@@ -1373,7 +1450,7 @@ export default function StudioPage() {
         pan: current.tracks.vocal?.pan ?? 0.0,
       });
       setStudioNotice(`Đã chỉnh Gain vocal (${deltaDb > 0 ? `+${deltaDb}` : deltaDb} dB → ${Math.round(nextVol * 100)}%).`);
-      return;
+      return true;
     }
 
     if (fix.action_type === 'apply_autotune') {
@@ -1408,10 +1485,15 @@ export default function StudioPage() {
         await engine.syncFromProject(updated, { forceSlots: ['autotune'] });
         engine.setABMode('autotune');
         setStudioNotice(`Đã bật Auto-Tune (${preset}) theo ${nextSettings.key} ${nextSettings.scale}.`);
+        return true;
       } catch (err) {
-        setStudioNotice(err instanceof ApiError ? err.detail : 'Lỗi áp dụng Auto-Tune 1-Click Fix.');
+        const msg = err instanceof ApiError ? err.detail : 'Lỗi áp dụng Auto-Tune 1-Click Fix.';
+        lastApiErrorRef.current = msg;
+        setStudioNotice(msg);
+        return false;
       }
     }
+    return false;
   };
 
   const handleApplyAutotunePro = async () => {
@@ -1454,6 +1536,7 @@ export default function StudioPage() {
     topicOverride?: string,
     languageOverride?: string
   ): Promise<number> => {
+    lastApiErrorRef.current = null;
     setLyricLoading(true);
     try {
       let targetPid = latestProjectRef.current.project_id;
@@ -1512,7 +1595,9 @@ export default function StudioPage() {
       setStudioNotice(`Đã gợi ý lời đoạn ${sectionOverride} (Bar ${secStart}–${secEnd}).`);
       return alignedLines.length;
     } catch (err) {
-      setStudioNotice(err instanceof ApiError ? err.detail : 'Lỗi gợi ý lời bài hát.');
+      const msg = err instanceof ApiError ? err.detail : 'Lỗi gợi ý lời bài hát.';
+      lastApiErrorRef.current = msg;
+      setStudioNotice(msg);
       return 0;
     } finally {
       setLyricLoading(false);
@@ -1526,56 +1611,80 @@ export default function StudioPage() {
     const current = latestProjectRef.current;
 
     if (act.action === 'apply_fit_fix' && payload.fix) {
-      await handleApplyOneClickFix(payload.fix as OneClickFix);
+      const ok = await handleApplyOneClickFix(payload.fix as OneClickFix);
+      if (!ok) {
+        throw new Error(lastApiErrorRef.current || `Không thể áp dụng Fit Fix: ${act.label}`);
+      }
       return { notice: `Đã áp dụng Fit Fix: ${act.label}`, revertable: true };
     }
     if (act.action === 'auto_mix') {
-      await handleAutoMix();
+      const ok = await handleAutoMix();
+      if (!ok) {
+        throw new Error(lastApiErrorRef.current || 'Lỗi chạy AI Auto-Mix.');
+      }
       return { notice: 'Đã chạy AI Auto-Mix (-1.0 dBFS).', revertable: true };
     }
     if (act.action === 'auto_trim_vocal') {
-      await handleAutoTrimVocal();
+      const ok = await handleAutoTrimVocal();
+      if (!ok) {
+        throw new Error(lastApiErrorRef.current || 'Lỗi chạy AI Auto-Trim Vocal.');
+      }
       return { notice: 'Đã chạy AI Auto-Trim Vocal.', revertable: true };
     }
     if (act.action === 'separate_stems') {
-      await handleSeparateStems(typeof payload.source_ref === 'string' ? payload.source_ref : undefined);
+      const ok = await handleSeparateStems(
+        typeof payload.source_ref === 'string' ? payload.source_ref : undefined
+      );
+      if (!ok) {
+        throw new Error(lastApiErrorRef.current || 'Không thể tách Stem từ audio dự án.');
+      }
       return { notice: 'Đã tách Stem Vocal & Beat lên Timeline.', revertable: true };
     }
     if (act.action === 'set_automation') {
-      const tid = String(payload.track_id || 'vocal');
+      const tid = String(payload.track_id || 'vocal').toLowerCase();
+      const lockMsg = getTrackLockReason(tid, current);
+      if (lockMsg) {
+        throw new Error(lockMsg);
+      }
       const rawParam = String(payload.parameter || 'volume').toLowerCase();
       const param: TrackAutomationParam =
         rawParam === 'pan' || rawParam === 'filter' || rawParam === 'reverb' ? rawParam : 'volume';
       const rawPts = Array.isArray(payload.points) ? payload.points : [];
       const points: AutomationPoint[] = rawPts
         .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
-        .map((p, idx) => ({
-          bar: Math.max(1, Number(p.bar) || idx + 1),
-          value: Math.max(0, Math.min(1, Number(p.value) ?? 0.8)),
-        }));
-      if (points.length > 0 && current.tracks[tid]) {
-        const nextState = mutateWithUndo((prev) => {
-          const targetTrack = prev.tracks[tid];
-          if (!targetTrack) return prev;
+        .map((p, idx) => {
+          const rawBar = Number(p.bar);
+          const rawVal = Number(p.value);
           return {
-            ...prev,
-            tracks: {
-              ...prev.tracks,
-              [tid]: {
-                ...targetTrack,
-                automation: {
-                  ...(targetTrack.automation || {}),
-                  [param]: points,
-                },
-              },
-            },
+            bar: Math.max(1, Number.isFinite(rawBar) ? rawBar : idx + 1),
+            value: Math.max(0, Math.min(1, Number.isFinite(rawVal) ? rawVal : 0.8)),
           };
         });
-        await saveNow(true, nextState);
-        setStudioMode('pro');
-        setStudioNotice(`Đã vẽ Automation Curve (${param}) cho track ${tid.toUpperCase()}.`);
-        return { notice: `Đã đặt Automation ${param} (${points.length} điểm).`, revertable: true };
+      if (points.length === 0 || !current.tracks[tid]) {
+        throw new Error(`Không tìm thấy track ${tid.toUpperCase()} hoặc điểm automation không hợp lệ.`);
       }
+      const nextState = mutateWithUndo((prev) => {
+        const targetTrack = prev.tracks[tid];
+        if (!targetTrack || targetTrack.locked) return prev;
+        return {
+          ...prev,
+          tracks: {
+            ...prev.tracks,
+            [tid]: {
+              ...targetTrack,
+              automation: {
+                ...(targetTrack.automation || {}),
+                [param]: points,
+              },
+            },
+          },
+        };
+      });
+      await saveNow(true, nextState);
+      await engine.syncFromProject(nextState);
+      setStudioMode('pro');
+      setStudioNotice(`Đã vẽ Automation Curve (${param}) cho track ${tid.toUpperCase()}.`);
+      return { notice: `Đã đặt Automation ${param} (${points.length} điểm).`, revertable: true };
     }
     if (act.action === 'switch_studio_mode') {
       const nextMode = payload.studio_mode === 'quick' ? 'quick' : 'pro';
@@ -1636,28 +1745,50 @@ export default function StudioPage() {
       return { notice: 'Đã mở Pro DAW Dock.', revertable: false };
     }
     if (act.action === 'set_mastering') {
-      const nextState = mutateWithUndo((prev) => ({
-        ...prev,
-        mastering: {
-          auto_mix_enabled:
-            typeof payload.auto_mix_enabled === 'boolean'
-              ? payload.auto_mix_enabled
-              : prev.mastering.auto_mix_enabled,
-          limiter_ceiling_db:
-            typeof payload.limiter_ceiling_db === 'number'
-              ? Math.min(-1.0, Math.max(-3.0, payload.limiter_ceiling_db))
-              : prev.mastering.limiter_ceiling_db,
-          target_lufs:
-            typeof payload.target_lufs === 'number'
-              ? Math.max(-20, Math.min(-8, payload.target_lufs))
-              : prev.mastering.target_lufs,
-        },
-      }));
+      const nextState = mutateWithUndo((prev) => {
+        const m = prev.mastering;
+        return {
+          ...prev,
+          mastering: {
+            ...m,
+            auto_mix_enabled:
+              typeof payload.auto_mix_enabled === 'boolean'
+                ? payload.auto_mix_enabled
+                : m.auto_mix_enabled,
+            limiter_ceiling_db:
+              typeof payload.limiter_ceiling_db === 'number' && Number.isFinite(payload.limiter_ceiling_db)
+                ? Math.min(-1.0, Math.max(-3.0, payload.limiter_ceiling_db))
+                : m.limiter_ceiling_db,
+            target_lufs:
+              typeof payload.target_lufs === 'number' && Number.isFinite(payload.target_lufs)
+                ? Math.max(-20, Math.min(-8, payload.target_lufs))
+                : m.target_lufs,
+            ...(typeof payload.master_comp_amount === 'number' && Number.isFinite(payload.master_comp_amount)
+              ? { master_comp_amount: Math.max(0, Math.min(1, payload.master_comp_amount)) }
+              : {}),
+            ...(typeof payload.master_stereo_width === 'number' && Number.isFinite(payload.master_stereo_width)
+              ? { master_stereo_width: Math.max(0.5, Math.min(2, payload.master_stereo_width)) }
+              : {}),
+            ...(typeof payload.master_warmth === 'number' && Number.isFinite(payload.master_warmth)
+              ? { master_warmth: Math.max(0, Math.min(1, payload.master_warmth)) }
+              : {}),
+          },
+        };
+      });
+      engine.setMasterFx({
+        masterCompAmount: nextState.mastering.master_comp_amount ?? 0,
+        masterStereoWidth: nextState.mastering.master_stereo_width ?? 1,
+        masterWarmth: nextState.mastering.master_warmth ?? 0,
+      });
       await saveNow(true, nextState);
       setStudioNotice(`Đã cập nhật Mastering (${nextState.mastering.target_lufs} LUFS / ${nextState.mastering.limiter_ceiling_db} dBFS).`);
       return { notice: `Đã chỉnh Mastering (${nextState.mastering.target_lufs} LUFS).`, revertable: true };
     }
     if (act.action === 'apply_drum_groove') {
+      const lockMsg = getTrackLockReason('drums', current);
+      if (lockMsg) {
+        throw new Error(lockMsg);
+      }
       const styleRaw = String(payload.style || 'pop').toLowerCase();
       const style: DrumGrooveStyle =
         styleRaw === 'trap' || styleRaw === 'lofi' || styleRaw === 'edm' || styleRaw === 'clear'
@@ -1667,6 +1798,7 @@ export default function StudioPage() {
       const notes = generateDrumPattern(style, bars, beatsPerBar);
       const nextState = mutateWithUndo((prev) => {
         const drums = prev.tracks.drums;
+        if (drums?.locked) return prev;
         const nextDrums = drums
           ? {
             ...drums,
@@ -1698,9 +1830,216 @@ export default function StudioPage() {
       setStudioNotice(`Copilot đã nạp điệu trống ${style.toUpperCase()} (${notes.length} hit).`);
       return { notice: `Đã đổi điệu trống ${style.toUpperCase()}.`, revertable: true };
     }
+    if (act.action === 'humanize_track') {
+      const tid = String(payload.track_id || 'harmony').toLowerCase();
+      const tr = current.tracks[tid];
+      if (!tr || tr.type !== 'midi') {
+        throw new Error(`Track ${tid.toUpperCase()} không phải track MIDI.`);
+      }
+      const lockMsg = getTrackLockReason(tid, current);
+      if (lockMsg) {
+        throw new Error(lockMsg);
+      }
+      if (!tr.notes?.length) {
+        throw new Error(`Track ${tid.toUpperCase()} chưa có nốt MIDI để Humanize.`);
+      }
+      const swingPct =
+        typeof payload.swing_pct === 'number' && Number.isFinite(payload.swing_pct)
+          ? payload.swing_pct
+          : 22;
+      const velocityJitter =
+        typeof payload.velocity_jitter === 'number' && Number.isFinite(payload.velocity_jitter)
+          ? payload.velocity_jitter
+          : 8;
+      const nextState = mutateWithUndo((prev) => {
+        const curr = prev.tracks[tid];
+        if (!curr || curr.type !== 'midi' || curr.locked || !curr.notes?.length) return prev;
+        return {
+          ...prev,
+          tracks: {
+            ...prev.tracks,
+            [tid]: {
+              ...curr,
+              notes: humanizeMidiNotes(curr.notes, {
+                swingPct,
+                timingJitterBeats: 0.014,
+                velocityJitter,
+                seed: Date.now(),
+              }),
+            },
+          },
+        };
+      });
+      await saveNow(true, nextState);
+      await engine.syncFromProject(nextState);
+      setStudioNotice(`Copilot đã Humanize & Swing (${swingPct}%) cho track ${tid.toUpperCase()}.`);
+      return { notice: `Đã Humanize track ${tid.toUpperCase()}.`, revertable: true };
+    }
+    if (act.action === 'transform_midi') {
+      const tid = String(payload.track_id || 'harmony').toLowerCase();
+      const tr = current.tracks[tid];
+      if (!tr || tr.type !== 'midi') {
+        throw new Error(`Track ${tid.toUpperCase()} không phải track MIDI.`);
+      }
+      const lockMsg = getTrackLockReason(tid, current);
+      if (lockMsg) {
+        throw new Error(lockMsg);
+      }
+      const op = String(payload.operation || 'revoice').toLowerCase();
+      const pattern = String(payload.pattern || '');
+      const nextState = mutateWithUndo((prev) => {
+        const curr = prev.tracks[tid];
+        if (!curr || curr.type !== 'midi' || curr.locked) return prev;
+        const bpb = getBeatsPerBar(prev.analysis.time_signature);
+        const totalBars = Math.max(1, prev.song_structure.total_bars || 8);
+        let nextNotes = curr.notes || [];
+        if (op === 'arpeggiate') {
+          const arpPat: ArpPattern =
+            pattern === 'up' || pattern === 'down' || pattern === 'up_down' || pattern === 'broken_chill'
+              ? pattern
+              : 'broken_chill';
+          nextNotes = generateArpeggioFromChords(
+            prev.song_structure.chords || [],
+            totalBars,
+            bpb,
+            arpPat,
+            0.5
+          );
+        } else if (op === 'drum_fill') {
+          nextNotes = applyDrumTurnaroundFills(
+            nextNotes,
+            prev.song_structure.sections || [],
+            bpb,
+            prev.config.genre || 'Pop'
+          );
+        } else {
+          const vStyle: ChordVoicingStyle =
+            pattern === 'open' || pattern === 'octave_up' || pattern === 'octave_down' || pattern === 'drop2'
+              ? pattern
+              : 'drop2';
+          nextNotes = revoiceChordNotes(nextNotes, vStyle);
+        }
+        return {
+          ...prev,
+          tracks: {
+            ...prev.tracks,
+            [tid]: { ...curr, notes: nextNotes },
+          },
+        };
+      });
+      await saveNow(true, nextState);
+      await engine.syncFromProject(nextState);
+      setStudioNotice(`Copilot đã biến đổi MIDI (${op}) trên track ${tid.toUpperCase()}.`);
+      return { notice: `Đã biến đổi MIDI (${op}) cho ${tid.toUpperCase()}.`, revertable: true };
+    }
+    if (act.action === 'set_fx_rack') {
+      const clampOpt = (val: unknown, min: number, max: number): number | undefined =>
+        typeof val === 'number' && Number.isFinite(val) ? Math.max(min, Math.min(max, val)) : undefined;
+
+      const tid =
+        typeof payload.track_id === 'string' && payload.track_id.trim()
+          ? payload.track_id.trim().toLowerCase()
+          : 'vocal';
+      const nextThreshold = clampOpt(payload.comp_threshold_db, -60, 0);
+      const nextRatio = clampOpt(payload.comp_ratio, 1, 20);
+      const nextWidth = clampOpt(payload.stereo_width, 0, 2);
+      const nextDuck = clampOpt(payload.sidechain_duck, 0, 1);
+      const nextSat = clampOpt(payload.saturation, 0, 1);
+      const hasTrackFx =
+        nextThreshold !== undefined ||
+        nextRatio !== undefined ||
+        nextWidth !== undefined ||
+        nextDuck !== undefined ||
+        nextSat !== undefined;
+
+      const nextMasterComp = clampOpt(payload.master_comp_amount, 0, 1);
+      const nextMasterWidth = clampOpt(payload.master_stereo_width, 0.5, 2);
+      const nextMasterWarmth = clampOpt(payload.master_warmth, 0, 1);
+      const hasMasterFx =
+        nextMasterComp !== undefined ||
+        nextMasterWidth !== undefined ||
+        nextMasterWarmth !== undefined;
+
+      if (!hasTrackFx && !hasMasterFx) {
+        throw new Error('Không có thông số FX Rack hợp lệ để áp dụng.');
+      }
+      if (hasTrackFx && current.tracks[tid]) {
+        const collabLock = collab.trackLocks[tid];
+        if (collabLock && collabLock.client_id !== collab.clientId) {
+          throw new Error(
+            `Track ${tid.toUpperCase()} đang được ${collabLock.display_name || 'cộng tác viên'} khóa (Collab Lock).`
+          );
+        }
+      }
+
+      const nextState = mutateWithUndo((prev) => {
+        const currTrack = prev.tracks[tid];
+        return {
+          ...prev,
+          ...(currTrack && hasTrackFx
+            ? {
+                tracks: {
+                  ...prev.tracks,
+                  [tid]: {
+                    ...currTrack,
+                    ...(nextThreshold !== undefined ? { comp_threshold_db: nextThreshold } : {}),
+                    ...(nextRatio !== undefined ? { comp_ratio: nextRatio } : {}),
+                    ...(nextWidth !== undefined ? { stereo_width: nextWidth } : {}),
+                    ...(nextDuck !== undefined ? { sidechain_duck: nextDuck } : {}),
+                    ...(nextSat !== undefined ? { saturation: nextSat } : {}),
+                  },
+                },
+              }
+            : {}),
+          ...(hasMasterFx
+            ? {
+                mastering: {
+                  ...prev.mastering,
+                  ...(nextMasterComp !== undefined ? { master_comp_amount: nextMasterComp } : {}),
+                  ...(nextMasterWidth !== undefined ? { master_stereo_width: nextMasterWidth } : {}),
+                  ...(nextMasterWarmth !== undefined ? { master_warmth: nextMasterWarmth } : {}),
+                },
+              }
+            : {}),
+        };
+      });
+
+      if (current.tracks[tid] && hasTrackFx) {
+        engine.setChannelFx(tid, {
+          compThresholdDb: nextThreshold,
+          compRatio: nextRatio,
+          stereoWidth: nextWidth,
+          sidechainDuck: nextDuck,
+          saturation: nextSat,
+        });
+      }
+      if (hasMasterFx) {
+        engine.setMasterFx({
+          masterCompAmount: nextMasterComp,
+          masterStereoWidth: nextMasterWidth,
+          masterWarmth: nextMasterWarmth,
+        });
+      }
+      await saveNow(true, nextState);
+      setStudioNotice(`Copilot đã cập nhật FX Rack (${act.label}).`);
+      return { notice: `Đã chỉnh FX Rack: ${act.label}.`, revertable: true };
+    }
     if (act.action === 'manage_track') {
       const op = String(payload.operation || 'add').toLowerCase();
-      const tid = String(payload.track_id || 'texture');
+      const tid = String(payload.track_id || 'texture').toLowerCase();
+      if (op === 'set_instrument' || op === 'clear' || op === 'remove') {
+        const lockMsg = getTrackLockReason(tid, current);
+        if (lockMsg) {
+          throw new Error(lockMsg);
+        }
+      } else if (op === 'toggle_lock') {
+        const collabLock = collab.trackLocks[tid];
+        if (collabLock && collabLock.client_id !== collab.clientId) {
+          throw new Error(
+            `Track ${tid.toUpperCase()} đang được ${collabLock.display_name || 'cộng tác viên'} khóa (Collab Lock).`
+          );
+        }
+      }
       const nextState = mutateWithUndo((prev) => {
         const existing = prev.tracks[tid];
         if (op === 'toggle_lock' && existing) {
@@ -1708,10 +2047,12 @@ export default function StudioPage() {
           return { ...prev, tracks: { ...prev.tracks, [tid]: { ...existing, locked: nextLocked } } };
         }
         if (op === 'set_instrument' && existing && existing.type === 'midi') {
+          if (existing.locked) return prev;
           const inst = typeof payload.instrument === 'string' && payload.instrument ? payload.instrument : 'grand_piano';
           return { ...prev, tracks: { ...prev.tracks, [tid]: { ...existing, instrument: inst } } };
         }
         if (op === 'clear' && existing) {
+          if (existing.locked) return prev;
           return {
             ...prev,
             tracks: {
@@ -1721,6 +2062,7 @@ export default function StudioPage() {
           };
         }
         if (op === 'remove' && tid !== 'vocal' && prev.tracks[tid]) {
+          if (existing?.locked) return prev;
           const copy = { ...prev.tracks };
           delete copy[tid];
           return { ...prev, tracks: copy };
@@ -1786,22 +2128,41 @@ export default function StudioPage() {
           },
         }));
       }
-      await handleRegenerateFullSong();
+      const ok = await handleRegenerateFullSong();
+      if (!ok) {
+        throw new Error(lastApiErrorRef.current || 'Không thể phối lại toàn bài.');
+      }
       return { notice: 'Đang phối lại toàn bộ bài hát bằng Multi-Agent...', revertable: true };
     }
     if (act.action === 'export_project') {
       const fmt = String(payload.format || 'mp3').toLowerCase();
       if (fmt === 'aimusic') {
-        await handleSaveAimusic();
+        const ok = await handleSaveAimusic();
+        if (!ok) {
+          throw new Error(lastApiErrorRef.current || 'Lỗi lưu file .aimusic');
+        }
         return { notice: 'Đang tải xuống file .aimusic.', revertable: false };
       }
-      const kind = fmt === 'wav' || fmt === 'stems' || fmt === 'midi' ? fmt : 'mp3';
+      const kind = fmt === 'wav' || fmt === 'flac' || fmt === 'stems' || fmt === 'midi' ? fmt : 'mp3';
       const bitrate = payload.bitrate === '192k' ? '192k' : '320k';
-      await handleExport(kind, bitrate);
+      const ok = await handleExport(kind, bitrate);
+      if (!ok) {
+        throw new Error(lastApiErrorRef.current || `Lỗi xuất ${kind.toUpperCase()}.`);
+      }
       return { notice: `Đã xuất file ${kind.toUpperCase()}.`, revertable: false };
     }
     if (act.action === 'set_track_mix') {
-      const tid = String(payload.track_id || 'vocal');
+      const tid = String(payload.track_id || 'vocal').toLowerCase();
+      const collabLock = collab.trackLocks[tid];
+      if (collabLock && collabLock.client_id !== collab.clientId) {
+        throw new Error(
+          `Track ${tid.toUpperCase()} đang được ${collabLock.display_name || 'cộng tác viên'} khóa (Collab Lock).`
+        );
+      }
+      if (typeof payload.instrument === 'string' && current.tracks[tid]?.locked) {
+        throw new Error(`Track ${tid.toUpperCase()} đang bị khóa (Locked). Hãy mở khóa trước khi đổi nhạc cụ.`);
+      }
+      const finiteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
       const nextState = mutateWithUndo((prev) => {
         const currTrack = prev.tracks[tid] ?? (tid === 'texture'
           ? {
@@ -1820,34 +2181,27 @@ export default function StudioPage() {
           }
           : undefined);
         if (!currTrack) return prev;
-        const nextVol =
-          typeof payload.volume === 'number'
-            ? Math.max(0, Math.min(1.2, payload.volume))
-            : currTrack.volume ?? 0.85;
-        const nextPan =
-          typeof payload.pan === 'number'
-            ? Math.max(-1, Math.min(1, payload.pan))
-            : currTrack.pan ?? 0;
-        const nextLow =
-          typeof payload.low_db === 'number'
-            ? Math.max(-12, Math.min(12, payload.low_db))
-            : currTrack.low_db ?? 0;
-        const nextMid =
-          typeof payload.mid_db === 'number'
-            ? Math.max(-12, Math.min(12, payload.mid_db))
-            : currTrack.mid_db ?? 0;
-        const nextHigh =
-          typeof payload.high_db === 'number'
-            ? Math.max(-12, Math.min(12, payload.high_db))
-            : currTrack.high_db ?? 0;
-        const nextRev =
-          typeof payload.reverb_send === 'number'
-            ? Math.max(0, Math.min(1, payload.reverb_send))
-            : currTrack.reverb_send ?? 0;
-        const nextDly =
-          typeof payload.delay_send === 'number'
-            ? Math.max(0, Math.min(1, payload.delay_send))
-            : currTrack.delay_send ?? 0;
+        const nextVol = finiteNum(payload.volume)
+          ? Math.max(0, Math.min(1.2, payload.volume))
+          : currTrack.volume ?? 0.85;
+        const nextPan = finiteNum(payload.pan)
+          ? Math.max(-1, Math.min(1, payload.pan))
+          : currTrack.pan ?? 0;
+        const nextLow = finiteNum(payload.low_db)
+          ? Math.max(-12, Math.min(12, payload.low_db))
+          : currTrack.low_db ?? 0;
+        const nextMid = finiteNum(payload.mid_db)
+          ? Math.max(-12, Math.min(12, payload.mid_db))
+          : currTrack.mid_db ?? 0;
+        const nextHigh = finiteNum(payload.high_db)
+          ? Math.max(-12, Math.min(12, payload.high_db))
+          : currTrack.high_db ?? 0;
+        const nextRev = finiteNum(payload.reverb_send)
+          ? Math.max(0, Math.min(1, payload.reverb_send))
+          : currTrack.reverb_send ?? 0;
+        const nextDly = finiteNum(payload.delay_send)
+          ? Math.max(0, Math.min(1, payload.delay_send))
+          : currTrack.delay_send ?? 0;
         const nextMute = typeof payload.mute === 'boolean' ? payload.mute : Boolean(currTrack.mute);
         const nextSolo = typeof payload.solo === 'boolean' ? payload.solo : Boolean(currTrack.solo);
         const nextLocked = typeof payload.locked === 'boolean' ? payload.locked : Boolean(currTrack.locked);
@@ -1872,7 +2226,7 @@ export default function StudioPage() {
               high_db: nextHigh,
               reverb_send: nextRev,
               delay_send: nextDly,
-              ...(currTrack.type === 'midi' && typeof payload.instrument === 'string'
+              ...(currTrack.type === 'midi' && !currTrack.locked && typeof payload.instrument === 'string'
                 ? { instrument: payload.instrument }
                 : {}),
             },
@@ -1976,7 +2330,10 @@ export default function StudioPage() {
         ? payload.label.trim()
         : `Copilot Checkpoint (${Math.round(current.analysis.bpm)} BPM)`;
       const saved = await saveNow(true, undefined, collabCodeFromUrl);
-      await collab.saveCheckpoint(lbl, saved, saved.project_id);
+      const cp = await collab.saveCheckpoint(lbl, saved, saved.project_id);
+      if (!cp) {
+        throw new Error('Không thể lưu Checkpoint trên CloudDB.');
+      }
       setCollabDrawerTab('versions');
       setCollabOpen(true);
       return { notice: `Đã lưu Checkpoint "${lbl}" trên CloudDB.`, revertable: false };
@@ -1996,14 +2353,20 @@ export default function StudioPage() {
       const targetTopic = typeof payload.topic === 'string' ? payload.topic : lyricTopic || 'Ký ức & Hy vọng';
       const targetLang = typeof payload.language === 'string' ? payload.language : current.lyrics.language || 'vi';
       const count = await handleSuggestLyrics(targetSec, undefined, targetTopic, targetLang);
+      if (count <= 0) {
+        throw new Error(lastApiErrorRef.current || 'Lỗi gợi ý lời bài hát.');
+      }
       setStudioMode('pro');
       setDockOpen(true);
       setActiveTab('lyrics');
       return { notice: `Đã gợi ý ${count} câu lời mới (${targetSec}).`, revertable: true };
     }
     if (act.action === 'regenerate_track') {
-      const targetTrack = typeof payload.target_track === 'string' ? payload.target_track : 'drums';
-      await handleRegenerateTrack(targetTrack);
+      const targetTrack = (typeof payload.target_track === 'string' ? payload.target_track : 'drums').toLowerCase();
+      const ok = await handleRegenerateTrack(targetTrack);
+      if (!ok) {
+        throw new Error(lastApiErrorRef.current || `Không thể tạo lại track ${targetTrack.toUpperCase()}.`);
+      }
       return { notice: `Đang tái tạo lại track ${targetTrack.toUpperCase()}...`, revertable: true };
     }
     if (act.action === 'apply_autotune' || act.action === 'update_autotune' || payload.autotune_settings || payload.preset) {
@@ -2102,70 +2465,77 @@ export default function StudioPage() {
       setChordsDirty(true);
       await saveNow(true, nextState);
       setStudioNotice(`Đã cập nhật hợp âm theo Copilot (${act.label}). Đang đồng bộ hòa âm...`);
-      await handleRearrangeChords();
+      const ok = await handleRearrangeChords();
+      if (!ok) {
+        throw new Error(lastApiErrorRef.current || 'Không thể đồng bộ hợp âm.');
+      }
       return { notice: 'Đã đổi hợp âm & đồng bộ track đệm.', revertable: true };
     }
 
-    const nextState = mutateWithUndo((prev) => {
-      const nextConfig = { ...prev.config };
-      const nextAnalysis = { ...prev.analysis };
-      let nextAutotune = prev.autotune_settings;
+    if (act.action === 'update_config') {
+      const nextState = mutateWithUndo((prev) => {
+        const nextConfig = { ...prev.config };
+        const nextAnalysis = { ...prev.analysis };
+        let nextAutotune = prev.autotune_settings;
 
-      if (typeof payload.motif_position === 'string') {
-        nextConfig.motif_position = payload.motif_position as MotifPosition;
-      }
-      if (typeof payload.output_mode === 'string') {
-        nextConfig.output_mode = payload.output_mode as OutputMode;
-      }
-      if (typeof payload.melody_mode === 'string') {
-        nextConfig.melody_mode = payload.melody_mode as MelodyMode;
-      }
-      if (typeof payload.structure_preset === 'string') {
-        nextConfig.structure_preset = payload.structure_preset as StructurePreset;
-      }
-      if (typeof payload.genre === 'string') nextConfig.genre = payload.genre;
-      if (typeof payload.mood === 'string') nextConfig.mood = payload.mood;
-      const nextTitle =
-        typeof payload.title === 'string' && payload.title.trim()
-          ? payload.title.trim()
-          : prev.title;
-      if (typeof payload.title === 'string' && payload.title.trim()) {
-        nextConfig.title = payload.title.trim();
-      }
-
-      if (typeof payload.bpm === 'number' && Number.isFinite(payload.bpm)) {
-        const clampedBpm = Math.max(40, Math.min(220, Math.round(payload.bpm)));
-        nextAnalysis.bpm = clampedBpm;
-        nextAnalysis.bpm_locked = true;
-        engine.setBpm(clampedBpm);
-      }
-      if (typeof payload.key === 'string') {
-        nextAnalysis.detected_key = payload.key;
-        nextAnalysis.key_locked = true;
-        if (nextAutotune.auto_follow_project_key) {
-          nextAutotune = { ...nextAutotune, key: payload.key };
+        if (typeof payload.motif_position === 'string') {
+          nextConfig.motif_position = payload.motif_position as MotifPosition;
         }
-      }
-      if (typeof payload.scale === 'string') {
-        nextAnalysis.detected_scale = payload.scale;
-        nextAnalysis.key_locked = true;
-        if (nextAutotune.auto_follow_project_key) {
-          nextAutotune = { ...nextAutotune, scale: payload.scale };
+        if (typeof payload.output_mode === 'string') {
+          nextConfig.output_mode = payload.output_mode as OutputMode;
         }
-      }
+        if (typeof payload.melody_mode === 'string') {
+          nextConfig.melody_mode = payload.melody_mode as MelodyMode;
+        }
+        if (typeof payload.structure_preset === 'string') {
+          nextConfig.structure_preset = payload.structure_preset as StructurePreset;
+        }
+        if (typeof payload.genre === 'string') nextConfig.genre = payload.genre;
+        if (typeof payload.mood === 'string') nextConfig.mood = payload.mood;
+        const nextTitle =
+          typeof payload.title === 'string' && payload.title.trim()
+            ? payload.title.trim()
+            : prev.title;
+        if (typeof payload.title === 'string' && payload.title.trim()) {
+          nextConfig.title = payload.title.trim();
+        }
 
-      return {
-        ...prev,
-        title: nextTitle,
-        config: nextConfig,
-        analysis: nextAnalysis,
-        autotune_settings: nextAutotune,
-      };
-    });
+        if (typeof payload.bpm === 'number' && Number.isFinite(payload.bpm)) {
+          const clampedBpm = Math.max(40, Math.min(220, Math.round(payload.bpm)));
+          nextAnalysis.bpm = clampedBpm;
+          nextAnalysis.bpm_locked = true;
+          engine.setBpm(clampedBpm);
+        }
+        if (typeof payload.key === 'string') {
+          nextAnalysis.detected_key = payload.key;
+          nextAnalysis.key_locked = true;
+          if (nextAutotune.auto_follow_project_key) {
+            nextAutotune = { ...nextAutotune, key: payload.key };
+          }
+        }
+        if (typeof payload.scale === 'string') {
+          nextAnalysis.detected_scale = payload.scale;
+          nextAnalysis.key_locked = true;
+          if (nextAutotune.auto_follow_project_key) {
+            nextAutotune = { ...nextAutotune, scale: payload.scale };
+          }
+        }
 
-    await saveNow(true, nextState);
-    setStudioNotice(`Đã áp dụng đề xuất Copilot: ${act.label}`);
-    return { notice: `Đã áp dụng: ${act.label}`, revertable: true };
+        return {
+          ...prev,
+          title: nextTitle,
+          config: nextConfig,
+          analysis: nextAnalysis,
+          autotune_settings: nextAutotune,
+        };
+      });
+
+      await saveNow(true, nextState);
+      setStudioNotice(`Đã áp dụng đề xuất Copilot: ${act.label}`);
+      return { notice: `Đã áp dụng: ${act.label}`, revertable: true };
+    }
+
+    throw new Error(`Hành động không được hỗ trợ trên Studio: ${act.action}`);
   };
 
   const coachExecutorRef = useRef(handleExecuteStudioCoachAction);
@@ -2176,8 +2546,14 @@ export default function StudioPage() {
     return () => registerCoachExecutor(null);
   }, [registerCoachExecutor]);
 
-  const handleAutoTrimVocal = async () => {
-    const current = latestProjectRef.current;
+  const handleAutoTrimVocal = async (): Promise<boolean> => {
+    lastApiErrorRef.current = null;
+    const lockMsg = getTrackLockReason('vocal');
+    if (lockMsg) {
+      lastApiErrorRef.current = lockMsg;
+      setStudioNotice(lockMsg);
+      return false;
+    }
     setAutoTrimBusy(true);
     setStudioNotice('AI đang phân tích khoảng lặng & căn nhịp Vocal...');
     try {
@@ -2190,15 +2566,19 @@ export default function StudioPage() {
       setStudioNotice(
         res.summary || 'Đã chạy AI Auto-Trim Vocal và cập nhật trim/offset trên timeline.'
       );
+      return true;
     } catch (err) {
-      setStudioNotice(err instanceof ApiError ? err.detail : 'Lỗi chạy AI Auto-Trim Vocal.');
+      const msg = err instanceof ApiError ? err.detail : 'Lỗi chạy AI Auto-Trim Vocal.';
+      lastApiErrorRef.current = msg;
+      setStudioNotice(msg);
+      return false;
     } finally {
       setAutoTrimBusy(false);
     }
   };
 
-  const handleAutoMix = async () => {
-    const current = latestProjectRef.current;
+  const handleAutoMix = async (): Promise<boolean> => {
+    lastApiErrorRef.current = null;
     setAutoMixBusy(true);
     setStudioNotice('AI đang cân bằng Gain, Pan và Master Limiter (-1.0 dBFS)...');
     try {
@@ -2213,15 +2593,31 @@ export default function StudioPage() {
         (res.mix_notes && res.mix_notes.length > 0 ? res.mix_notes.join(' • ') : null) ||
         'Đã hoàn tất AI Auto-Mix & Master Limiter (-1.0 dBFS).';
       setStudioNotice(detail);
+      return true;
     } catch (err) {
-      setStudioNotice(err instanceof ApiError ? err.detail : 'Lỗi chạy AI Auto-Mix.');
+      const msg = err instanceof ApiError ? err.detail : 'Lỗi chạy AI Auto-Mix.';
+      lastApiErrorRef.current = msg;
+      setStudioNotice(msg);
+      return false;
     } finally {
       setAutoMixBusy(false);
     }
   };
 
-  const handleSeparateStems = async (sourceRef?: string) => {
-    const current = latestProjectRef.current;
+  const handleSeparateStems = async (sourceRef?: string): Promise<boolean> => {
+    lastApiErrorRef.current = null;
+    const vocalLock = getTrackLockReason('vocal');
+    if (vocalLock) {
+      lastApiErrorRef.current = vocalLock;
+      setStudioNotice(vocalLock);
+      return false;
+    }
+    const textureLock = getTrackLockReason('texture');
+    if (textureLock) {
+      lastApiErrorRef.current = textureLock;
+      setStudioNotice(textureLock);
+      return false;
+    }
     setStemsBusy(true);
     setStudioNotice('AI DSP đang tách riêng Stem Vocal & Beat/Texture...');
     try {
@@ -2233,8 +2629,12 @@ export default function StudioPage() {
       loadProjectIntoSession(res.project_state, { dirty: false });
       await engine.syncFromProject(res.project_state);
       setStudioNotice(res.summary || 'Đã tách riêng 2 Stems (Vocal + Beat/Texture).');
+      return true;
     } catch (err) {
-      setStudioNotice(err instanceof ApiError ? err.detail : 'Không thể tách Stem từ audio dự án.');
+      const msg = err instanceof ApiError ? err.detail : 'Không thể tách Stem từ audio dự án.';
+      lastApiErrorRef.current = msg;
+      setStudioNotice(msg);
+      return false;
     } finally {
       setStemsBusy(false);
     }
@@ -2246,6 +2646,11 @@ export default function StudioPage() {
       setCountInBeatLeft(null);
       overdubRecorderRef.current?.stop();
       setIsOverdubbing(false);
+      return;
+    }
+    const lockMsg = getTrackLockReason('vocal');
+    if (lockMsg) {
+      setStudioNotice(lockMsg);
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -2398,6 +2803,11 @@ export default function StudioPage() {
   };
 
   const handleUploadVocalClip = async (file: File, explicitStartBar?: number) => {
+    const lockMsg = getTrackLockReason('vocal');
+    if (lockMsg) {
+      setStudioNotice(lockMsg);
+      return;
+    }
     setClipUploadBusy(true);
     const startBar = Math.max(1, explicitStartBar ?? currentBarNow);
     const offsetMs = Math.round(overdubOffsetMs * 10) / 10;
@@ -2433,6 +2843,11 @@ export default function StudioPage() {
 
   const handleSynthesizeAiVocal = async (text: string, startBar: number, voice?: string) => {
     if (!text.trim()) return;
+    const lockMsg = getTrackLockReason('vocal');
+    if (lockMsg) {
+      setStudioNotice(lockMsg);
+      return;
+    }
     setAiSynthBusy(true);
     setStudioNotice(`Gemini AI đang hát thử (${voice || selectedAiVoice}) cho Bar ${startBar}...`);
     try {
@@ -2479,6 +2894,11 @@ export default function StudioPage() {
   };
 
   const handleUploadTextureClip = async (file: File) => {
+    const lockMsg = getTrackLockReason('texture');
+    if (lockMsg) {
+      setStudioNotice(lockMsg);
+      return;
+    }
     setClipUploadBusy(true);
     setStudioNotice(`Đang import audio sample "${file.name}" vào track Texture...`);
     try {
@@ -2510,8 +2930,9 @@ export default function StudioPage() {
     [engine, project.analysis.duration_sec, transport.durationSec]
   );
 
-  const handleSaveAimusic = async () => {
-    if (exportBusy) return;
+  const handleSaveAimusic = async (): Promise<boolean> => {
+    if (exportBusy) return false;
+    lastApiErrorRef.current = null;
     setExportBusy(true);
     setStudioNotice('Đang đóng gói project (.aimusic)...');
     try {
@@ -2521,8 +2942,12 @@ export default function StudioPage() {
       triggerBlobDownload(blob, `${safeName}.aimusic`);
       await markDraftSaved(saved.project_id);
       setStudioNotice(`Đã lưu ${safeName}.aimusic`);
+      return true;
     } catch (err) {
-      setStudioNotice(err instanceof ApiError ? err.detail : 'Lỗi lưu file .aimusic');
+      const msg = err instanceof ApiError ? err.detail : 'Lỗi lưu file .aimusic';
+      lastApiErrorRef.current = msg;
+      setStudioNotice(msg);
+      return false;
     } finally {
       setExportBusy(false);
     }
@@ -2531,12 +2956,15 @@ export default function StudioPage() {
   const handleExport = async (
     kind: 'wav' | 'mp3' | 'flac' | 'stems' | 'midi',
     bitrate: '192k' | '320k' = '320k'
-  ) => {
-    if (exportBusy) return;
+  ): Promise<boolean> => {
+    if (exportBusy) return false;
+    lastApiErrorRef.current = null;
     setExportMenuOpen(false);
     if (allTracksMuted) {
-      setStudioNotice('Cảnh báo: Tất cả các track đang bị Mute. Hãy bỏ Mute ít nhất 1 track trước khi Export!');
-      return;
+      const msg = 'Cảnh báo: Tất cả các track đang bị Mute. Hãy bỏ Mute ít nhất 1 track trước khi Export!';
+      lastApiErrorRef.current = msg;
+      setStudioNotice(msg);
+      return false;
     }
     setExportBusy(true);
     setStudioNotice(`Đang xuất file ${kind.toUpperCase()}...`);
@@ -2571,8 +2999,12 @@ export default function StudioPage() {
             ? `Đã xuất file Master Lossless FLAC (${saved.mastering.target_lufs} LUFS).`
             : `Đã xuất file ${kind.toUpperCase()} thành công.`
       );
+      return true;
     } catch (err) {
-      setStudioNotice(err instanceof ApiError ? err.detail : `Lỗi xuất ${kind.toUpperCase()}.`);
+      const msg = err instanceof ApiError ? err.detail : `Lỗi xuất ${kind.toUpperCase()}.`;
+      lastApiErrorRef.current = msg;
+      setStudioNotice(msg);
+      return false;
     } finally {
       setExportBusy(false);
     }
@@ -2723,19 +3155,21 @@ export default function StudioPage() {
             notes,
           };
 
+      const bassLocked = Boolean(getTrackLockReason('bass'));
+      const harmLocked = Boolean(getTrackLockReason('harmony'));
       return {
         ...prev,
         song_structure: { ...prev.song_structure, chords: nextChords },
         tracks: {
           ...prev.tracks,
-          bass: prev.tracks.bass?.locked
+          bass: bassLocked
             ? prev.tracks.bass
             : updateTrackNotes(prev.tracks.bass, bassNotes, {
               volume: 0.85,
               pan: 0,
               instrument: 'finger_bass',
             }),
-          harmony: prev.tracks.harmony?.locked
+          harmony: harmLocked
             ? prev.tracks.harmony
             : updateTrackNotes(prev.tracks.harmony, harmNotes, {
               volume: 0.8,
@@ -3525,21 +3959,28 @@ export default function StudioPage() {
                         <select
                           id="inspector-inst-select"
                           name="inspectorInstrument"
+                          disabled={Boolean(getTrackLockReason(inspectedTrackId))}
                           value={inspectedTrack.instrument || ''}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const lockMsg = getTrackLockReason(inspectedTrackId);
+                            if (lockMsg) {
+                              setStudioNotice(lockMsg);
+                              return;
+                            }
+                            const nextInst = e.target.value;
                             mutateWithUndo((p) => {
                               const prevTrack = p.tracks[inspectedTrackId];
-                              if (!prevTrack) return p;
+                              if (!prevTrack || prevTrack.locked) return p;
                               return {
                                 ...p,
                                 tracks: {
                                   ...p.tracks,
-                                  [inspectedTrackId]: { ...prevTrack, instrument: e.target.value },
+                                  [inspectedTrackId]: { ...prevTrack, instrument: nextInst },
                                 },
                               };
-                            })
-                          }
-                          className="w-full rounded border border-white/15 bg-[#0b0d11] px-2 py-1.5 text-xs text-white"
+                            });
+                          }}
+                          className="w-full rounded border border-white/15 bg-[#0b0d11] px-2 py-1.5 text-xs text-white disabled:opacity-50"
                         >
                           {(
                             INSTRUMENTS[inspectedTrackId] ||
@@ -3914,6 +4355,7 @@ export default function StudioPage() {
                         snapGrid={snapGrid}
                         onSelectTrack={setSelectedTrack}
                         onMutateWithUndo={mutateWithUndo}
+                        onUpdateProject={updateProject}
                         onAuditionNote={(pitch, trackId) => engine.auditionMidiNote(pitch, trackId)}
                         onNotice={setStudioNotice}
                       />

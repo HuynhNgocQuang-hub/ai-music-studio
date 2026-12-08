@@ -26,12 +26,18 @@ export default function AuthModal() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (authModalOpen) {
-      setError(null);
-      setPassword('');
-      setBusy(false);
-    }
-  }, [authModalOpen]);
+    if (!authModalOpen) return;
+    setError(null);
+    setPassword('');
+    setBusy(false);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setAuthModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [authModalOpen, setAuthModalOpen]);
 
   if (!authModalOpen) return null;
 
@@ -81,14 +87,19 @@ export default function AuthModal() {
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Tài khoản Cloud & Quota"
+      aria-labelledby="auth-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          setAuthModalOpen(false);
+        }
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
     >
       <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[#16191f] p-5 shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/10 pb-3">
           <div className="flex items-center gap-2">
             <Cloud className="h-4.5 w-4.5 text-amber-400" />
-            <h2 className="font-display text-sm font-bold text-white">
+            <h2 id="auth-modal-title" className="font-display text-sm font-bold text-white">
               {authenticated ? 'Cloud Workspace & Quota' : 'Đăng nhập / Đồng bộ Cloud SaaS'}
             </h2>
           </div>

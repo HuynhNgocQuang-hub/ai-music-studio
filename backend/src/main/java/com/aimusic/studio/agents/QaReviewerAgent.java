@@ -17,6 +17,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 @Service
@@ -56,6 +57,7 @@ public class QaReviewerAgent {
         Map<Integer, Set<Integer>> chordPcsByBar = new HashMap<>();
         if (structure.getChords() != null) {
             for (ChordEvent c : structure.getChords()) {
+                if (c == null) continue;
                 MusicTheory.ParsedChord parsed = MusicTheory.parseChordSymbol(c.getSymbol());
                 chordPcsByBar.put(c.getBar(), new HashSet<>(parsed.pitchClasses()));
             }
@@ -91,6 +93,7 @@ public class QaReviewerAgent {
             boolean bassTooHigh = false;
 
             for (MidiNote n : notes) {
+                if (n == null) continue;
                 double sb = n.getStartBeat();
                 double dur = n.getDuration();
                 int pitch = n.getPitch();
@@ -139,8 +142,14 @@ public class QaReviewerAgent {
                 && analysis.getRawMelodyMidi() != null && !analysis.getRawMelodyMidi().isEmpty()
                 && projectState.getMelodyNotes() != null && !projectState.getMelodyNotes().isEmpty()
                 && (targetTrack == null || targetTrack.isBlank())) {
-            List<MidiNote> raw = analysis.getRawMelodyMidi().stream().map(MusicTheory::normalizeMidiNote).toList();
-            List<MidiNote> comp = projectState.getMelodyNotes().stream().map(MusicTheory::normalizeMidiNote).toList();
+            List<MidiNote> raw = analysis.getRawMelodyMidi().stream()
+                    .map(MusicTheory::normalizeMidiNote)
+                    .filter(Objects::nonNull)
+                    .toList();
+            List<MidiNote> comp = projectState.getMelodyNotes().stream()
+                    .map(MusicTheory::normalizeMidiNote)
+                    .filter(Objects::nonNull)
+                    .toList();
             double expectedShiftBeats = ("accompaniment".equalsIgnoreCase(cfg.getOutputMode())
                     && Boolean.TRUE.equals(cfg.getAddCountInTail())) ? beatsPerBar : 0.0;
             if (raw.size() != comp.size()) {
@@ -169,10 +178,10 @@ public class QaReviewerAgent {
                 score -= 0.25;
             } else {
                 double maxVerse = sections.stream()
-                        .filter(s -> s.getName() != null && s.getName().toLowerCase(Locale.ROOT).contains("verse"))
+                        .filter(s -> s != null && s.getName() != null && s.getName().toLowerCase(Locale.ROOT).contains("verse"))
                         .mapToDouble(SongSection::getEnergy).max().orElse(-1.0);
                 double maxChorus = sections.stream()
-                        .filter(s -> s.getName() != null && s.getName().toLowerCase(Locale.ROOT).contains("chorus"))
+                        .filter(s -> s != null && s.getName() != null && s.getName().toLowerCase(Locale.ROOT).contains("chorus"))
                         .mapToDouble(SongSection::getEnergy).max().orElse(-1.0);
                 if (maxVerse >= 0.0 && maxChorus >= 0.0 && maxChorus < maxVerse) {
                     issues.add("Chorus energy must be greater than or equal to Verse energy.");
@@ -181,7 +190,7 @@ public class QaReviewerAgent {
                 }
                 if (!"short".equalsIgnoreCase(cfg.getStructurePreset())) {
                     boolean hasBridge = sections.stream()
-                            .anyMatch(s -> s.getName() != null && s.getName().toLowerCase(Locale.ROOT).contains("bridge"));
+                            .anyMatch(s -> s != null && s.getName() != null && s.getName().toLowerCase(Locale.ROOT).contains("bridge"));
                     if (!hasBridge) {
                         issues.add("Standard full song structure must include a Bridge section.");
                         fixTarget = "composer";

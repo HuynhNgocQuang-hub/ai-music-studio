@@ -882,8 +882,9 @@ public class JavaAudioFallbackService {
         if (stereo == null || stereo.length == 0) return -120.0;
         double peak = 0.0;
         for (float[] frame : stereo) {
-            peak = Math.max(peak, Math.abs(frame[0]));
-            peak = Math.max(peak, Math.abs(frame[1]));
+            if (frame == null || frame.length < 2) continue;
+            if (Float.isFinite(frame[0])) peak = Math.max(peak, Math.abs(frame[0]));
+            if (Float.isFinite(frame[1])) peak = Math.max(peak, Math.abs(frame[1]));
         }
         if (peak <= 1e-12) return -120.0;
         return 20.0 * Math.log10(peak);
@@ -893,36 +894,41 @@ public class JavaAudioFallbackService {
         if (stereo == null || stereo.length == 0) return new float[0][2];
         float[][] x = new float[stereo.length][2];
         for (int i = 0; i < stereo.length; i++) {
-            x[i][0] = stereo[i] != null && Float.isFinite(stereo[i][0]) ? stereo[i][0] : 0.0f;
-            x[i][1] = stereo[i] != null && Float.isFinite(stereo[i][1]) ? stereo[i][1] : 0.0f;
+            boolean validFrame = stereo[i] != null && stereo[i].length >= 2;
+            x[i][0] = validFrame && Float.isFinite(stereo[i][0]) ? stereo[i][0] : 0.0f;
+            x[i][1] = validFrame && Float.isFinite(stereo[i][1]) ? stereo[i][1] : 0.0f;
         }
         return applyMasterLimiterInPlace(x, ceilingDb, targetLufs);
     }
 
     private float[][] applyMasterLimiterInPlace(float[][] x, double ceilingDb, double targetLufs) {
         if (x == null || x.length == 0) return new float[0][2];
-        double safeCeilingDb = Math.min(ceilingDb, -1.0);
-        double ceilingLinear = Math.pow(10.0, safeCeilingDb / 20.0);
+        double safeCeilingDb = Double.isFinite(ceilingDb) ? Math.max(-24.0, Math.min(ceilingDb, -1.0)) : -1.0;
+        double safeTargetLufs = Double.isFinite(targetLufs) ? Math.max(-30.0, Math.min(-5.0, targetLufs)) : -14.0;
+        double ceilingLinear = Math.max(1e-4, Math.pow(10.0, safeCeilingDb / 20.0));
 
         double sumSq = 0.0;
         for (int i = 0; i < x.length; i++) {
-            float l = x[i] != null && Float.isFinite(x[i][0]) ? x[i][0] : 0.0f;
-            float r = x[i] != null && Float.isFinite(x[i][1]) ? x[i][1] : 0.0f;
-            if (x[i] != null) {
-                x[i][0] = l;
-                x[i][1] = r;
+            if (x[i] == null || x[i].length < 2) {
+                x[i] = new float[]{0.0f, 0.0f};
             }
-            sumSq += l * l + r * r;
+            float l = Float.isFinite(x[i][0]) ? x[i][0] : 0.0f;
+            float r = Float.isFinite(x[i][1]) ? x[i][1] : 0.0f;
+            x[i][0] = l;
+            x[i][1] = r;
+            sumSq += (double) l * l + (double) r * r;
         }
 
         double rms = Math.sqrt(sumSq / (x.length * 2.0));
-        if (rms > 1e-5) {
+        if (Double.isFinite(rms) && rms > 1e-5) {
             double rmsDb = 20.0 * Math.log10(rms);
-            double desiredGainDb = Math.max(-12.0, Math.min(12.0, targetLufs - rmsDb));
+            double desiredGainDb = Math.max(-12.0, Math.min(12.0, safeTargetLufs - rmsDb));
             float gain = (float) Math.pow(10.0, desiredGainDb / 20.0);
-            for (int i = 0; i < x.length; i++) {
-                x[i][0] *= gain;
-                x[i][1] *= gain;
+            if (Float.isFinite(gain)) {
+                for (int i = 0; i < x.length; i++) {
+                    x[i][0] *= gain;
+                    x[i][1] *= gain;
+                }
             }
         }
 
@@ -939,8 +945,10 @@ public class JavaAudioFallbackService {
 
         float hardCap = (float) (ceilingLinear * 0.994);
         for (int i = 0; i < x.length; i++) {
-            x[i][0] = Math.max(-hardCap, Math.min(hardCap, x[i][0]));
-            x[i][1] = Math.max(-hardCap, Math.min(hardCap, x[i][1]));
+            float l = Float.isFinite(x[i][0]) ? x[i][0] : 0.0f;
+            float r = Float.isFinite(x[i][1]) ? x[i][1] : 0.0f;
+            x[i][0] = Math.max(-hardCap, Math.min(hardCap, l));
+            x[i][1] = Math.max(-hardCap, Math.min(hardCap, r));
         }
         return x;
     }
@@ -1123,7 +1131,7 @@ public class JavaAudioFallbackService {
         int maxSamples = Math.max(sampleRate, sampleRate * 360);
         int totalSamples = (int) Math.max(1L, Math.min(maxSamples, rawSamples));
 
-        boolean anySolo = tracks != null && tracks.values().stream().anyMatch(TrackState::isSolo);
+        boolean anySolo = tracks != null && tracks.values().stream().anyMatch(t -> t != null && t.isSolo());
         Map<String, float[][]> stems = new LinkedHashMap<>();
         float[][] mix = new float[totalSamples][2];
         float[][] reverbSendBus = null;
@@ -1138,12 +1146,25 @@ public class JavaAudioFallbackService {
             float[] triggerMono = null;
             float[] duckTriggerEnv = null;
             if (needsSidechain) {
-                Map.Entry<String, TrackState> triggerEntry = findSidechainTriggerTrack(tracks);
+                Map.Entry<String, TrackState> triggerEntry = findSidechainTriggerTrack(tracks, anySolo);
                 if (triggerEntry != null) {
                     triggerTrackKey = triggerEntry.getKey();
                     triggerMono = renderTrackMono(triggerTrackKey, triggerEntry.getValue(), effectiveProject, store,
                             totalSamples, sampleRate, normMode, bpm, beatsPerBar);
                     duckTriggerEnv = computeSidechainEnvelope(triggerMono, sampleRate);
+                    if (duckTriggerEnv == null && "drums".equalsIgnoreCase(triggerTrackKey)) {
+                        Map.Entry<String, TrackState> vocalFallback = findTriggerEntryByName(tracks, "vocal", anySolo);
+                        if (vocalFallback != null) {
+                            float[] vocalMono = renderTrackMono(vocalFallback.getKey(), vocalFallback.getValue(), effectiveProject, store,
+                                    totalSamples, sampleRate, normMode, bpm, beatsPerBar);
+                            float[] vocalEnv = computeSidechainEnvelope(vocalMono, sampleRate);
+                            if (vocalEnv != null) {
+                                triggerTrackKey = vocalFallback.getKey();
+                                triggerMono = vocalMono;
+                                duckTriggerEnv = vocalEnv;
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1242,30 +1263,37 @@ public class JavaAudioFallbackService {
         }
 
         for (AudioClip clip : clips) {
+            if (clip == null) continue;
             byte[] wavBytes = resolveClipBytes(clip.getSource(), project, store, mode);
             if (wavBytes == null) continue;
             DecodedWav decoded = decodeWavBytes(wavBytes);
             float[] samples = decoded.sampleRate() != sr
                     ? resampleLinear(decoded.mono(), decoded.sampleRate(), sr)
                     : decoded.mono();
-            int tStart = Math.max(0, (int) Math.round(clip.getTrimStartSec() * sr));
-            int tEnd = clip.getTrimEndSec() != null ? (int) Math.round(clip.getTrimEndSec() * sr) : samples.length;
+            double trimStartSec = Double.isFinite(clip.getTrimStartSec()) ? Math.max(0.0, clip.getTrimStartSec()) : 0.0;
+            int tStart = Math.max(0, (int) Math.round(trimStartSec * sr));
+            Double trimEndObj = clip.getTrimEndSec();
+            int tEnd = (trimEndObj != null && Double.isFinite(trimEndObj))
+                    ? (int) Math.round(trimEndObj * sr) : samples.length;
             tEnd = Math.min(samples.length, Math.max(tStart, tEnd));
             if (tEnd <= tStart) continue;
 
             float[] seg = Arrays.copyOfRange(samples, tStart, tEnd);
-            int fi = Math.min(seg.length, (int) Math.round((clip.getFadeInMs() / 1000.0) * sr));
-            int fo = Math.min(seg.length, (int) Math.round((clip.getFadeOutMs() / 1000.0) * sr));
+            double fadeInMs = Double.isFinite(clip.getFadeInMs()) ? Math.max(0.0, clip.getFadeInMs()) : 0.0;
+            double fadeOutMs = Double.isFinite(clip.getFadeOutMs()) ? Math.max(0.0, clip.getFadeOutMs()) : 0.0;
+            int fi = Math.min(seg.length, (int) Math.round((fadeInMs / 1000.0) * sr));
+            int fo = Math.min(seg.length, (int) Math.round((fadeOutMs / 1000.0) * sr));
             for (int i = 0; i < fi; i++) seg[i] *= (float) i / Math.max(1, fi);
             for (int i = 0; i < fo; i++) seg[seg.length - 1 - i] *= (float) i / Math.max(1, fo);
 
-            double startSec = (clip.getStartBar() - 1.0) * secPerBar + (clip.getOffsetMs() / 1000.0);
-            int startIdx = (int) Math.round(startSec * sr);
-            int segOffset = 0;
-            if (startIdx < 0) {
-                segOffset = -startIdx;
-                startIdx = 0;
-            }
+            double startBar = Double.isFinite(clip.getStartBar()) ? clip.getStartBar() : 1.0;
+            double offsetMs = Double.isFinite(clip.getOffsetMs()) ? clip.getOffsetMs() : 0.0;
+            double startSec = (startBar - 1.0) * secPerBar + (offsetMs / 1000.0);
+            if (!Double.isFinite(startSec)) continue;
+            long rawStartIdx = Math.round(startSec * sr);
+            if (rawStartIdx <= -(long) seg.length || rawStartIdx >= totalSamples) continue;
+            int segOffset = rawStartIdx < 0L ? (int) (-rawStartIdx) : 0;
+            int startIdx = rawStartIdx < 0L ? 0 : (int) rawStartIdx;
             if (startIdx >= totalSamples || segOffset >= seg.length) continue;
             int copyLen = Math.min(totalSamples - startIdx, seg.length - segOffset);
             for (int i = 0; i < copyLen; i++) {
@@ -1326,9 +1354,15 @@ public class JavaAudioFallbackService {
         boolean isDrums = "drums".equalsIgnoreCase(trackName);
 
         for (MidiNote note : notes) {
-            int startIdx = (int) Math.round(note.getStartBeat() * secPerBeat * sr);
-            if (startIdx < 0 || startIdx >= totalSamples) continue;
-            int durSamples = Math.max(64, (int) Math.round(note.getDuration() * secPerBeat * sr));
+            if (note == null || !Double.isFinite(note.getStartBeat()) || !Double.isFinite(note.getDuration())) {
+                continue;
+            }
+            long rawStart = Math.round(note.getStartBeat() * secPerBeat * sr);
+            if (rawStart < 0L || rawStart >= totalSamples) continue;
+            int startIdx = (int) rawStart;
+            int remaining = totalSamples - startIdx;
+            long rawDur = Math.round(Math.max(0.0, note.getDuration()) * secPerBeat * sr);
+            int durSamples = (int) Math.max(64L, Math.min((long) remaining, rawDur));
             float vel = Math.max(0.05f, Math.min(1.0f, note.getVelocity() / 127.0f));
             float[] voice = isDrums
                     ? synthesizeDrumHit(note.getPitch(), Math.max(durSamples, (int) (0.25 * sr)), sr, vel)
@@ -1375,7 +1409,9 @@ public class JavaAudioFallbackService {
     }
 
     private float[] synthesizeTonalNote(int pitch, int durSamples, int sr, float velocity, String trackName) {
-        int n = Math.max(64, durSamples);
+        int safeSr = Math.max(8000, sr);
+        int maxNoteSamples = safeSr * 60;
+        int n = Math.max(64, Math.min(durSamples, maxNoteSamples));
         float[] out = new float[n];
         double freq = 440.0 * Math.pow(2.0, (pitch - 69) / 12.0);
         double attackS = "bass".equals(trackName) ? 0.008 : ("lead".equals(trackName) ? 0.015 : 0.01);
@@ -1406,14 +1442,17 @@ public class JavaAudioFallbackService {
     }
 
     private float[][] panStereo(float[] mono, double pan, double volume) {
-        double p = Math.max(-1.0, Math.min(1.0, pan));
+        double safePan = Double.isFinite(pan) ? pan : 0.0;
+        double safeVol = Double.isFinite(volume) ? Math.max(0.0, volume) : 1.0;
+        double p = Math.max(-1.0, Math.min(1.0, safePan));
         double angle = (p + 1.0) * (Math.PI / 4.0);
-        float lg = (float) (Math.cos(angle) * volume);
-        float rg = (float) (Math.sin(angle) * volume);
+        float lg = (float) (Math.cos(angle) * safeVol);
+        float rg = (float) (Math.sin(angle) * safeVol);
         float[][] stereo = new float[mono.length][2];
         for (int i = 0; i < mono.length; i++) {
-            stereo[i][0] = mono[i] * lg;
-            stereo[i][1] = mono[i] * rg;
+            float sample = Float.isFinite(mono[i]) ? mono[i] : 0.0f;
+            stereo[i][0] = sample * lg;
+            stereo[i][1] = sample * rg;
         }
         return stereo;
     }
@@ -1425,12 +1464,30 @@ public class JavaAudioFallbackService {
                 : synthesizeMidiTrack(name, track.getNotes(), bpm, totalSamples, sampleRate);
     }
 
-    private Map.Entry<String, TrackState> findSidechainTriggerTrack(Map<String, TrackState> tracks) {
+    private static boolean hasTriggerTrackContent(TrackState t) {
+        if ("audio".equalsIgnoreCase(t.getType())) {
+            return t.getClips() == null || !t.getClips().isEmpty();
+        }
+        return t.getNotes() != null && !t.getNotes().isEmpty();
+    }
+
+    private Map.Entry<String, TrackState> findTriggerEntryByName(Map<String, TrackState> tracks, String targetName, boolean anySolo) {
+        for (Map.Entry<String, TrackState> entry : tracks.entrySet()) {
+            TrackState t = entry.getValue();
+            if (t == null || t.isMute() || (anySolo && !t.isSolo())) continue;
+            if (targetName.equalsIgnoreCase(entry.getKey())) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    private Map.Entry<String, TrackState> findSidechainTriggerTrack(Map<String, TrackState> tracks, boolean anySolo) {
         Map.Entry<String, TrackState> vocalCandidate = null;
         for (Map.Entry<String, TrackState> entry : tracks.entrySet()) {
             TrackState t = entry.getValue();
-            if (t == null || t.isMute()) continue;
-            if ("drums".equalsIgnoreCase(entry.getKey())) {
+            if (t == null || t.isMute() || (anySolo && !t.isSolo())) continue;
+            if ("drums".equalsIgnoreCase(entry.getKey()) && hasTriggerTrackContent(t)) {
                 return entry;
             }
             if (vocalCandidate == null && "vocal".equalsIgnoreCase(entry.getKey())) {
@@ -1456,7 +1513,7 @@ public class JavaAudioFallbackService {
             if (v > maxEnv) maxEnv = v;
         }
         if (maxEnv <= 1e-4f) return null;
-        float invMax = 1.0f / maxEnv;
+        float invMax = 1.0f / Math.max(maxEnv, 0.15f);
         for (int i = 0; i < env.length; i++) {
             env[i] = Math.min(1.0f, env[i] * invMax);
         }
@@ -1499,7 +1556,9 @@ public class JavaAudioFallbackService {
         double satDrive = doSat ? Math.max(0.0, Math.min(1.0, saturation)) : 0.0;
         double satK = 1.0 + satDrive * 3.0;
         double satInvNorm = doSat ? 1.0 / Math.tanh(satK) : 1.0;
-        double compThreshDb = Double.isFinite(track.getCompThresholdDb()) ? track.getCompThresholdDb() : -18.0;
+        double safeCompRatio = doComp ? Math.max(1.0, Math.min(20.0, compRatio)) : 1.0;
+        double compThreshDb = Double.isFinite(track.getCompThresholdDb())
+                ? Math.max(-60.0, Math.min(0.0, track.getCompThresholdDb())) : -18.0;
         int sr = Math.max(8000, sampleRate);
         double att = Math.exp(-1.0 / (0.010 * sr));
         double rel = Math.exp(-1.0 / (0.100 * sr));
@@ -1516,16 +1575,17 @@ public class JavaAudioFallbackService {
                 double absX = Math.abs(x);
                 env = absX > env ? att * env + (1.0 - att) * absX : rel * env + (1.0 - rel) * absX;
                 double envDb = 20.0 * Math.log10(Math.max(env, 1e-6));
-                double gainDb = computeSoftKneeGainDb(envDb, compThreshDb, compRatio, 6.0);
+                double gainDb = computeSoftKneeGainDb(envDb, compThreshDb, safeCompRatio, 6.0);
                 if (gainDb < -1e-4) {
                     x *= Math.pow(10.0, gainDb / 20.0);
                 }
             }
             if (doDuck) {
-                double gain = Math.max(0.0, 1.0 - duckAmt * duckTriggerEnv[i] * 0.72);
+                double envVal = Float.isFinite(duckTriggerEnv[i]) ? Math.max(0.0, Math.min(1.0, duckTriggerEnv[i])) : 0.0;
+                double gain = Math.max(0.0, 1.0 - duckAmt * envVal * 0.72);
                 x *= gain;
             }
-            out[i] = (float) x;
+            out[i] = Double.isFinite(x) ? (float) x : 0.0f;
         }
         return out;
     }
@@ -1539,8 +1599,9 @@ public class JavaAudioFallbackService {
         }
         double w = Math.max(0.0, Math.min(2.0, width));
         for (int i = 0; i < stereo.length; i++) {
-            double l = stereo[i][0];
-            double r = stereo[i][1];
+            if (stereo[i] == null || stereo[i].length < 2) continue;
+            double l = Float.isFinite(stereo[i][0]) ? stereo[i][0] : 0.0;
+            double r = Float.isFinite(stereo[i][1]) ? stereo[i][1] : 0.0;
             double mid = 0.5 * (l + r);
             double side = 0.5 * (l - r) * w;
             stereo[i][0] = (float) (mid + side);
@@ -1584,6 +1645,9 @@ public class JavaAudioFallbackService {
             double env = 0.0;
 
             for (int i = 0; i < mix.length; i++) {
+                if (mix[i] == null || mix[i].length < 2) {
+                    mix[i] = new float[]{0.0f, 0.0f};
+                }
                 double l = Float.isFinite(mix[i][0]) ? mix[i][0] : 0.0;
                 double r = Float.isFinite(mix[i][1]) ? mix[i][1] : 0.0;
                 if (doWarmth) {
@@ -1605,8 +1669,8 @@ public class JavaAudioFallbackService {
                         r *= g;
                     }
                 }
-                mix[i][0] = (float) l;
-                mix[i][1] = (float) r;
+                mix[i][0] = Double.isFinite(l) ? (float) l : 0.0f;
+                mix[i][1] = Double.isFinite(r) ? (float) r : 0.0f;
             }
         }
 

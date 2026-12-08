@@ -34,7 +34,7 @@ final class CoachMusicAdvisor {
     private static final Pattern DB_PATTERN = Pattern.compile(
             "([+-]?\\s*\\d+(?:\\.\\d+)?)\\s*db\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern KEY_NORM_PATTERN = Pattern.compile(
-            "\\b(?:chuyen\\s+(?:tone|key|giong)\\s+(?:sang|ve|qua)|sang\\s+(?:tone|key|giong)|doi\\s+(?:tone|key|giong)\\s+(?:sang|thanh)|chuyen\\s+(?:sang|ve|qua)|key|tone|giong)\\s+([a-g](?:#|b)?)(m|min|minor|maj|major)?\\b",
+            "\\b(?:chuyen\\s+(?:tone|key|giong)\\s+(?:sang|ve|qua)|sang\\s+(?:tone|key|giong)|doi\\s+(?:tone|key|giong)\\s+(?:sang|thanh)|chuyen\\s+(?:sang|ve|qua)|key|tone|giong)\\s+(?<![A-Za-z])([a-g](?:#|b)?)(?:(m|min|minor|maj|major)|\\s+(min|minor|maj|major))?(?=\\s|$|[,.;!?])",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern CHORD_SEQUENCE_PATTERN = Pattern.compile(
             "(?:^|[\\s:,])([A-G](?:#|b)?(?:maj7|m7|dim|sus[24]|m|7)?(?:\\s*[-–,]\\s*[A-G](?:#|b)?(?:maj7|m7|dim|sus[24]|m|7)?){2,7})");
@@ -226,13 +226,17 @@ final class CoachMusicAdvisor {
         String norm = normText(rawMessage);
         String lang = norm.contains("tieng anh") || norm.contains("english") ? "en"
                 : norm.contains("song ngu") || norm.contains("bilingual") ? "bilingual" : "vi";
-        String targetSection = norm.contains("verse") ? "Verse 1"
+        String targetSection = (norm.contains("pre-chorus") || norm.contains("pre chorus")) ? "Pre-Chorus"
+                : norm.contains("verse") ? "Verse 1"
                 : norm.contains("bridge") ? "Bridge" : "Chorus";
 
         int startBar = 1;
         if (projectState.getSongStructure() != null && projectState.getSongStructure().getSections() != null) {
+            String needle = targetSection.split("\\s+")[0].toLowerCase(Locale.ROOT);
             for (SongSection sec : projectState.getSongStructure().getSections()) {
-                if (sec.getName() != null && sec.getName().toLowerCase(Locale.ROOT).contains(targetSection.split("\\s+")[0].toLowerCase(Locale.ROOT))) {
+                if (sec == null || sec.getName() == null) continue;
+                String lower = sec.getName().toLowerCase(Locale.ROOT);
+                if (lower.contains(needle) && (!"chorus".equals(needle) || (!lower.contains("pre-chorus") && !lower.contains("pre chorus")))) {
                     startBar = Math.max(1, sec.getStartBar());
                     break;
                 }
@@ -361,7 +365,8 @@ final class CoachMusicAdvisor {
                 String normRoot = root.substring(0, 1).toUpperCase(Locale.ROOT) + (root.length() > 1 ? root.substring(1) : "");
                 if (MusicTheory.NOTE_NAME_TO_PC.containsKey(normRoot.toUpperCase(Locale.ROOT))) {
                     parsedKey = normRoot;
-                    String qual = km.group(2) != null ? km.group(2).toLowerCase(Locale.ROOT) : "";
+                    String rawQual = km.group(2) != null ? km.group(2) : km.group(3);
+                    String qual = rawQual != null ? rawQual.toLowerCase(Locale.ROOT) : "";
                     parsedScale = (qual.startsWith("m") && !qual.startsWith("maj")) ? "minor" : "major";
                 }
             }

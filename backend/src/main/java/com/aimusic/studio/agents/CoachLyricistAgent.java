@@ -21,9 +21,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.regex.Pattern;
 
 @Service
 public class CoachLyricistAgent {
+
+    private static final Pattern PHO_WORD_PATTERN = Pattern.compile("\\bpho\\b");
 
     private final LlmAdapter llm;
     private final JavaAudioFallbackService audioFallback;
@@ -49,7 +53,7 @@ public class CoachLyricistAgent {
 
         if (section != null && !section.isBlank()) {
             List<SongSection> filtered = sections.stream()
-                    .filter(s -> s.getName() != null && s.getName().equalsIgnoreCase(section.trim()))
+                    .filter(s -> s != null && s.getName() != null && s.getName().equalsIgnoreCase(section.trim()))
                     .toList();
             if (!filtered.isEmpty()) {
                 sections = filtered;
@@ -59,7 +63,8 @@ public class CoachLyricistAgent {
         String lang = (language != null && !language.isBlank()) ? language : "vi";
         String effectiveTopic = (topic != null && !topic.isBlank()) ? topic : cfg.getMood();
 
-        int rawNoteCount = analysis.getRawMelodyMidi() != null ? analysis.getRawMelodyMidi().size() : 0;
+        int rawNoteCount = analysis.getRawMelodyMidi() != null
+                ? (int) analysis.getRawMelodyMidi().stream().filter(Objects::nonNull).count() : 0;
         int totalStructBars = Math.max(1, structure.getTotalBars());
         double notesPerBar = rawNoteCount > 0
                 ? (double) rawNoteCount / Math.max(1, analysis.getBars() > 0 ? analysis.getBars() : totalStructBars)
@@ -67,6 +72,7 @@ public class CoachLyricistAgent {
         int targetSyllablesPerLine = Math.max(6, Math.min(16, (int) Math.round(notesPerBar * 2.2)));
 
         String sectionSummary = sections.stream()
+                .filter(Objects::nonNull)
                 .map(s -> s.getName() + " (bars " + s.getStartBar() + "-" + (s.getStartBar() + s.getBars() - 1) + ")")
                 .toList()
                 .toString();
@@ -94,7 +100,7 @@ public class CoachLyricistAgent {
                         String secName = map.get("section") != null ? map.get("section").toString()
                                 : (primaryTarget.getName() != null ? primaryTarget.getName() : "Main");
                         SongSection matchedSec = sections.stream()
-                                .filter(s -> s.getName() != null && s.getName().equalsIgnoreCase(secName.trim()))
+                                .filter(s -> s != null && s.getName() != null && s.getName().equalsIgnoreCase(secName.trim()))
                                 .findFirst()
                                 .orElse(primaryTarget);
                         int rawBar = 1;
@@ -122,6 +128,7 @@ public class CoachLyricistAgent {
         List<LyricLine> lines = new ArrayList<>();
 
         for (SongSection sec : sections) {
+            if (sec == null) continue;
             String secName = sec.getName() != null ? sec.getName() : "Section";
             String lower = secName.toLowerCase(Locale.ROOT);
             if (lower.contains("intro") || lower.contains("outro")) continue;
@@ -180,16 +187,23 @@ public class CoachLyricistAgent {
         ProjectConfig cfg = projectState.getConfig() != null ? projectState.getConfig() : new ProjectConfig();
         SongStructure structure = projectState.getSongStructure() != null ? projectState.getSongStructure() : new SongStructure();
         List<ChordEvent> chords = structure.getChords() != null ? structure.getChords() : List.of();
-        List<String> chordSyms = chords.stream().limit(8).map(ChordEvent::getSymbol).toList();
+        List<String> chordSyms = chords.stream()
+                .filter(Objects::nonNull)
+                .limit(8)
+                .map(ChordEvent::getSymbol)
+                .filter(Objects::nonNull)
+                .toList();
         List<SongSection> sections = structure.getSections() != null ? structure.getSections() : List.of();
         List<LyricLine> lyricLines = projectState.getLyrics() != null && projectState.getLyrics().getLines() != null
                 ? projectState.getLyrics().getLines() : List.of();
 
         String trackSnapshot = summarizeTracks(projectState.getTracks());
         String sectionSnapshot = sections.stream()
+                .filter(Objects::nonNull)
                 .map(s -> s.getName() + "(" + s.getBars() + "b," + Math.round(s.getEnergy() * 100) + "%)")
                 .toList().toString();
         String lyricPreview = lyricLines.stream()
+                .filter(Objects::nonNull)
                 .limit(6)
                 .map(l -> "[" + l.getSection() + " b" + l.getBar() + "] " + l.getText())
                 .reduce((a, b) -> a + " | " + b)
@@ -484,7 +498,7 @@ public class CoachLyricistAgent {
                 ));
             }
         }
-        boolean hasBridge = sections.stream().anyMatch(s -> s.getName() != null && s.getName().toLowerCase(Locale.ROOT).contains("bridge"));
+        boolean hasBridge = sections.stream().anyMatch(s -> s != null && s.getName() != null && s.getName().toLowerCase(Locale.ROOT).contains("bridge"));
         if (!hasBridge) {
             actions.add(new CoachSuggestedAction(
                     "audit_add_bridge",
@@ -494,6 +508,7 @@ public class CoachLyricistAgent {
             ));
         }
         boolean lowChorus = sections.stream().anyMatch(s -> {
+            if (s == null) return false;
             String n = s.getName() != null ? s.getName().toLowerCase(Locale.ROOT) : "";
             return n.contains("chorus") && !n.contains("pre-chorus") && !n.contains("pre chorus") && s.getEnergy() < 0.90;
         });
@@ -703,7 +718,7 @@ public class CoachLyricistAgent {
             actions.add(new CoachSuggestedAction("regen_full_song", "Phối lại toàn bộ bài hát bằng Multi-Agent", "regenerate_song", Map.of()));
         }
 
-        String exportScan = normMsg.replace("de xuat", "").replace("san xuat", "");
+        String exportScan = normMsg.replace("de xuat", "").replace("san xuat", "").replace("xuat ban", "");
         if (exportScan.contains("xuat") || normMsg.contains("tai file") || normMsg.contains("tai ve") || normMsg.contains("tai xuong")
                 || normMsg.contains("export") || normMsg.contains("download") || normMsg.contains("mp3")
                 || normMsg.contains("wav") || normMsg.contains("stems") || normMsg.contains("midi") || normMsg.contains("aimusic")) {
@@ -749,7 +764,9 @@ public class CoachLyricistAgent {
                     Map.of("chords", anthemProg)
             ));
         }
-        if ((!instrumental || mentionsVocalExplicitly) && ("mix".equals(mode) || normMsg.contains("auto-tune") || normMsg.contains("autotune") || normMsg.contains("pho") || normMsg.contains("cao do") || normMsg.contains("tune"))) {
+        boolean mentionsPho = normMsg.contains("chinh pho") || normMsg.contains("lech pho")
+                || (PHO_WORD_PATTERN.matcher(normMsg).find() && !lowerMsg.contains("phố"));
+        if ((!instrumental || mentionsVocalExplicitly) && ("mix".equals(mode) || normMsg.contains("auto-tune") || normMsg.contains("autotune") || mentionsPho || normMsg.contains("cao do") || normMsg.contains("tune"))) {
             String tunePreset = normMsg.contains("hien dai") || normMsg.contains("robot") ? "modern"
                     : normMsg.contains("tu nhien") || normMsg.contains("nhe") ? "natural" : "balanced";
             actions.add(new CoachSuggestedAction(
@@ -898,10 +915,10 @@ public class CoachLyricistAgent {
                             "operation", Map.of("type", "STRING", "description", "revoice|arpeggiate|drum_fill"),
                             "pattern", Map.of("type", "STRING", "description", "drop2|open|octave_up|octave_down|up|down|up_down|broken_chill")
                     ), List.of("track_id", "operation")),
-            toolDecl("edit_structure_and_dynamics", "Adjust time signature (4/4, 3/4, 6/8), total_bars (4-64), section energy (0.1-1.0), add or delete a section",
+            toolDecl("edit_structure_and_dynamics", "Adjust time signature (4/4, 3/4, 6/8), total_bars (4-256), section energy (0.1-1.0), add or delete a section",
                     Map.of(
                             "time_signature", Map.of("type", "STRING", "description", "4/4|3/4|6/8"),
-                            "total_bars", Map.of("type", "INTEGER", "description", "4 to 64"),
+                            "total_bars", Map.of("type", "INTEGER", "description", "4 to 256"),
                             "target_section", Map.of("type", "STRING", "description", "Existing section name e.g. Chorus"),
                             "section_energy", Map.of("type", "NUMBER", "description", "0.1 to 1.0"),
                             "add_section_name", Map.of("type", "STRING", "description", "New section name e.g. Bridge"),
@@ -959,7 +976,7 @@ public class CoachLyricistAgent {
             toolDecl("navigate_tab", "Switch bottom dock tab in Studio",
                     Map.of("tab", Map.of("type", "STRING", "description", "sequencer|piano_roll|mixer|autotune|lyrics")), List.of("tab")),
             toolDecl("navigate_route", "Navigate to any application screen",
-                    Map.of("route", Map.of("type", "STRING", "description", "/|/create|/library|/share|/creators|/settings|/studio")), List.of("route")),
+                    Map.of("route", Map.of("type", "STRING", "description", "/|/create|/library|/share|/creators|/settings|/studio|/login")), List.of("route")),
             toolDecl("switch_studio_mode", "Toggle between Quick preview mode and Pro DAW workstation",
                     Map.of("studio_mode", Map.of("type", "STRING", "description", "quick|pro")), List.of("studio_mode")),
             toolDecl("create_template", "Create a new starter DAW project and open Studio",

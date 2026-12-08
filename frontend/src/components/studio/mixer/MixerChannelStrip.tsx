@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { getAudioEngine } from '@/lib/audio/player';
 import type { AudioTrackState, MidiTrackState, ProjectState } from '@/types/project';
 import type { ChannelFxPatch } from '../ConsoleMixerPanel';
@@ -44,6 +44,8 @@ export default function MixerChannelStrip({
   onTrackVolumePan,
 }: MixerChannelStripProps) {
   const [fxOpen, setFxOpen] = useState(false);
+  const fxDragOriginRef = useRef<ChannelFxPatch | null>(null);
+  const fxDragLatestRef = useRef<ChannelFxPatch | null>(null);
   const volPct = Math.round((track.volume ?? 0.85) * 100);
   const panVal = Math.round((track.pan ?? 0) * 100);
   const approxDb = volPct <= 0 ? '-∞ dB' : `${(20 * Math.log10(volPct / 100)).toFixed(1)} dB`;
@@ -59,6 +61,7 @@ export default function MixerChannelStrip({
   const dlyPct = Math.round((track.delay_send ?? 0) * 100);
   const hasSendChange = revPct > 0 || dlyPct > 0;
 
+  const compThreshDb = Math.round(track.comp_threshold_db ?? -18);
   const compRatio = Number((track.comp_ratio ?? 1.0).toFixed(1));
   const satPct = Math.round((track.saturation ?? 0) * 100);
   const widthPct = Math.round((track.stereo_width ?? 1.0) * 100);
@@ -70,7 +73,18 @@ export default function MixerChannelStrip({
     widthPct !== 100 ||
     duckPct > 0;
 
+  const currentFxSnapshot = (): ChannelFxPatch => ({
+    comp_threshold_db: track.comp_threshold_db ?? -18,
+    comp_ratio: track.comp_ratio ?? 1,
+    stereo_width: track.stereo_width ?? 1,
+    sidechain_duck: track.sidechain_duck ?? 0,
+    saturation: track.saturation ?? 0,
+  });
+
   const applyChannelFx = (fxPatch: ChannelFxPatch, withUndo = false) => {
+    if (fxDragOriginRef.current && !withUndo) {
+      fxDragLatestRef.current = { ...(fxDragLatestRef.current ?? fxDragOriginRef.current), ...fxPatch };
+    }
     if (onChannelFx) {
       onChannelFx(trackId, fxPatch, withUndo);
       return;
@@ -99,7 +113,34 @@ export default function MixerChannelStrip({
     });
   };
 
+  const commitFxDrag = () => {
+    const origin = fxDragOriginRef.current;
+    const latest = fxDragLatestRef.current;
+    fxDragOriginRef.current = null;
+    fxDragLatestRef.current = null;
+    if (!origin || !latest || (!onChannelFx && !onUpdateProject)) return;
+    const changed = (Object.keys(origin) as Array<keyof ChannelFxPatch>).some(
+      (k) => origin[k] !== latest[k]
+    );
+    if (!changed) return;
+    applyChannelFx(origin, false);
+    applyChannelFx(latest, true);
+  };
+
   const fxSliders = [
+    {
+      id: 'comp-thresh',
+      code: 'THR',
+      label: `Comp Thresh ${trackId}`,
+      min: -60,
+      max: 0,
+      step: 1,
+      value: compThreshDb,
+      display: `${compThreshDb}dB`,
+      accent: 'accent-teal-400',
+      labelCls: 'text-teal-300',
+      onChange: (val: number) => applyChannelFx({ comp_threshold_db: val }),
+    },
     {
       id: 'comp-ratio',
       code: 'CMP',
@@ -195,12 +236,13 @@ export default function MixerChannelStrip({
             id={`mixer-inst-${trackId}`}
             name={`mixerInstrument_${trackId}`}
             aria-label={`Nhạc cụ ${trackId}`}
+            disabled={track.locked}
             value={track.instrument || ''}
             onChange={(e) => {
               const nextInstrument = e.target.value;
               onMutateWithUndo((p) => {
                 const currentTrack = p.tracks[trackId];
-                if (!currentTrack || currentTrack.type !== 'midi') return p;
+                if (!currentTrack || currentTrack.type !== 'midi' || currentTrack.locked) return p;
                 return {
                   ...p,
                   tracks: {
@@ -210,7 +252,7 @@ export default function MixerChannelStrip({
                 };
               });
             }}
-            className="w-full rounded border border-white/10 bg-[#0b0d11] px-1.5 py-0.5 text-[10px] text-slate-200"
+            className="w-full rounded border border-white/10 bg-[#0b0d11] px-1.5 py-0.5 text-[10px] text-slate-200 disabled:opacity-50"
           >
             {instruments.map((inst) => (
               <option key={inst} value={inst}>
@@ -371,6 +413,13 @@ export default function MixerChannelStrip({
                     max={ctrl.max}
                     step={ctrl.step}
                     value={ctrl.value}
+                    onPointerDown={() => {
+                      const snap = currentFxSnapshot();
+                      fxDragOriginRef.current = snap;
+                      fxDragLatestRef.current = { ...snap };
+                    }}
+                    onPointerUp={commitFxDrag}
+                    onPointerCancel={commitFxDrag}
                     onChange={(e) => ctrl.onChange(Number(e.target.value))}
                     className={`min-h-[24px] w-full min-w-0 flex-1 cursor-pointer ${ctrl.accent}`}
                   />

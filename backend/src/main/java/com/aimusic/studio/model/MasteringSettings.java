@@ -34,11 +34,13 @@ public class MasteringSettings {
 
     public double getLimiterCeilingDb() { return limiterCeilingDb; }
     public void setLimiterCeilingDb(double limiterCeilingDb) {
-        this.limiterCeilingDb = Math.min(limiterCeilingDb, -1.0);
+        this.limiterCeilingDb = clampFinite(limiterCeilingDb, -24.0, -1.0, -1.0);
     }
 
     public double getTargetLufs() { return targetLufs; }
-    public void setTargetLufs(double targetLufs) { this.targetLufs = targetLufs; }
+    public void setTargetLufs(double targetLufs) {
+        this.targetLufs = clampFinite(targetLufs, -30.0, -5.0, -14.0);
+    }
 
     public double getMasterCompAmount() { return masterCompAmount; }
     public void setMasterCompAmount(double masterCompAmount) {

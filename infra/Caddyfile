@@ -2,7 +2,7 @@
 	local_certs
 }
 
-:443 {
+localhost:443, 127.0.0.1:443 {
 	tls internal
 
 	@api path /api/*

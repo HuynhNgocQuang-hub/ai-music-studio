@@ -80,9 +80,7 @@ export default function LoginPage() {
 
   const storageMb = quota ? (quota.storage_used_bytes / (1024 * 1024)).toFixed(2) : '0.00';
   const storageLimitMb = quota ? Math.round(quota.storage_limit_bytes / (1024 * 1024)) : 100;
-  const oauthProvidersConfigured = (
-    cloud as { oauth_providers_configured?: { google?: boolean; github?: boolean } } | null
-  )?.oauth_providers_configured;
+  const oauthProvidersConfigured = cloud?.oauth_providers_configured;
 
   return (
     <div className="mx-auto flex min-h-[calc(100vh-8rem)] max-w-md flex-col justify-center py-4">
@@ -281,20 +279,20 @@ export default function LoginPage() {
 
             <div className="mt-4 border-t border-white/10 pt-3.5">
               <p className="mb-2.5 text-[10px] text-slate-400">
-                Đăng nhập nhanh qua OAuth2 hoặc Local OAuth Sandbox:
+                Đăng nhập nhanh qua Local OAuth Sandbox:
               </p>
               <div className="space-y-2">
                 {(
                   [
                     {
                       id: 'google',
-                      label: oauthProvidersConfigured?.google ? 'Google OAuth' : 'Google Sandbox',
+                      label: 'Google Sandbox',
                       configured: Boolean(oauthProvidersConfigured?.google),
                       icon: <Sparkles className="h-3.5 w-3.5 text-amber-400" />,
                     },
                     {
                       id: 'github',
-                      label: oauthProvidersConfigured?.github ? 'GitHub OAuth' : 'GitHub Sandbox',
+                      label: 'GitHub Sandbox',
                       configured: Boolean(oauthProvidersConfigured?.github),
                       icon: <Cloud className="h-3.5 w-3.5 text-sky-400" />,
                     },
@@ -317,7 +315,9 @@ export default function LoginPage() {
                           : 'border-white/10 bg-white/[0.04] text-slate-400'
                       }`}
                     >
-                      {provider.configured ? 'Live OAuth Configured' : 'Local Sandbox Mode'}
+                      {provider.configured
+                        ? 'OAuth Env Configured (Local Sandbox Fallback)'
+                        : 'Local Sandbox Mode'}
                     </span>
                   </div>
                 ))}

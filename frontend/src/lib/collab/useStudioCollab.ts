@@ -114,6 +114,8 @@ export function useStudioCollab({
   projectRef.current = project;
   const peersRef = useRef<CollabPeerPresence[]>([]);
   peersRef.current = peers;
+  const voicePeersRef = useRef<string[]>([]);
+  voicePeersRef.current = voicePeers;
   const voiceJoinedRef = useRef(false);
   const localStreamRef = useRef<MediaStream | null>(null);
   const peerConnectionsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
@@ -216,6 +218,7 @@ export function useStudioCollab({
           oldPc.close();
         }
         peerConnectionsRef.current.delete(peerId);
+        pendingIceRef.current.delete(peerId);
       }
       const existing = peerConnectionsRef.current.get(peerId);
       if (existing) return existing;
@@ -300,6 +303,18 @@ export function useStudioCollab({
         const joined = Boolean(payloadObj?.joined ?? msg.joined);
         if (joined) {
           setVoicePeers((prev) => (prev.includes(fromId) ? prev : [...prev, fromId]));
+          if (voiceJoinedRef.current) {
+            if (!payloadObj?.reply) {
+              sendVoiceSignal({
+                signal_type: 'voice_state',
+                to_client_id: fromId,
+                payload: { joined: true, reply: true },
+              });
+            }
+            if (!peerConnectionsRef.current.has(fromId) && clientId < fromId) {
+              void initiateOfferToPeer(fromId);
+            }
+          }
         } else {
           cleanupPeerVoice(fromId);
         }
@@ -313,28 +328,38 @@ export function useStudioCollab({
         if (!sdp) return;
         setVoicePeers((prev) => (prev.includes(fromId) ? prev : [...prev, fromId]));
         const existingPc = peerConnectionsRef.current.get(fromId);
-        const pc = getOrCreatePeerConnection(
-          fromId,
-          Boolean(existingPc && existingPc.signalingState !== 'stable')
-        );
+        const offerCollision = Boolean(existingPc && existingPc.signalingState !== 'stable');
+        const isPolite = clientId < fromId;
+        if (offerCollision && !isPolite) {
+          return;
+        }
+        const pc = getOrCreatePeerConnection(fromId, offerCollision);
         if (!pc) return;
-        await pc.setRemoteDescription(new RTCSessionDescription(sdp));
-        await flushPendingIce(fromId, pc);
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        sendVoiceSignal({
-          signal_type: 'answer',
-          to_client_id: fromId,
-          payload: { sdp: answer },
-        });
+        try {
+          await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+          await flushPendingIce(fromId, pc);
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          sendVoiceSignal({
+            signal_type: 'answer',
+            to_client_id: fromId,
+            payload: { sdp: answer },
+          });
+        } catch {
+          cleanupPeerVoice(fromId);
+        }
       } else if (signalType === 'answer') {
         const sdp = (payloadObj?.sdp ?? msg.sdp) as RTCSessionDescriptionInit | undefined;
         if (!sdp) return;
         setVoicePeers((prev) => (prev.includes(fromId) ? prev : [...prev, fromId]));
         const pc = peerConnectionsRef.current.get(fromId);
         if (!pc || pc.signalingState !== 'have-local-offer') return;
-        await pc.setRemoteDescription(new RTCSessionDescription(sdp));
-        await flushPendingIce(fromId, pc);
+        try {
+          await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+          await flushPendingIce(fromId, pc);
+        } catch {
+          cleanupPeerVoice(fromId);
+        }
       } else if (signalType === 'ice') {
         const candidateInit = (payloadObj?.candidate ?? msg.candidate ?? msg.ice) as
           | RTCIceCandidateInit
@@ -350,8 +375,14 @@ export function useStudioCollab({
         }
       }
     },
-    [cleanupPeerVoice, clientId, flushPendingIce, getOrCreatePeerConnection, sendVoiceSignal]
+    [cleanupPeerVoice, clientId, flushPendingIce, getOrCreatePeerConnection, initiateOfferToPeer, sendVoiceSignal]
   );
+
+  useEffect(() => {
+    if (!panelOpen && voiceJoinedRef.current) {
+      cleanupAllVoice(true);
+    }
+  }, [panelOpen, cleanupAllVoice]);
 
   useEffect(() => {
     return () => {
@@ -427,6 +458,7 @@ export function useStudioCollab({
 
   useEffect(() => {
     if (!shouldConnectWs || !project.project_id) {
+      cleanupAllVoice(true);
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
@@ -590,6 +622,7 @@ export function useStudioCollab({
         if (wsRef.current === ws) {
           wsRef.current = null;
           setWsConnected(false);
+          cleanupAllVoice(false);
           if (!disposed && !roomClosedRef.current && ev.code !== 1000 && ev.code !== 1008) {
             window.setTimeout(() => {
               if (!disposed && !roomClosedRef.current) {
@@ -615,6 +648,7 @@ export function useStudioCollab({
       }
       if (syncTimerRef.current) {
         window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
       }
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
@@ -659,6 +693,7 @@ export function useStudioCollab({
       window.clearTimeout(syncTimerRef.current);
     }
     syncTimerRef.current = window.setTimeout(() => {
+      syncTimerRef.current = null;
       const currentWs = wsRef.current;
       if (currentWs && currentWs.readyState === WebSocket.OPEN && !applyingRemoteRef.current) {
         currentWs.send(JSON.stringify({ type: 'state_sync', state }));
@@ -669,6 +704,10 @@ export function useStudioCollab({
   const sendMidiDelta = useCallback(
     (trackId: string, op: MidiDeltaOp, notes: MidiNote[]) => {
       if (applyingRemoteRef.current) return;
+      if (syncTimerRef.current) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
       ws.send(
@@ -703,9 +742,11 @@ export function useStudioCollab({
       setVoiceMuted(false);
       sendVoiceSignal({ signal_type: 'voice_state', payload: { joined: true } });
 
-      const activePeers = peersRef.current.filter((p) => p.client_id !== clientId);
-      for (const peer of activePeers) {
-        void initiateOfferToPeer(peer.client_id);
+      const joinedVoicePeers = voicePeersRef.current.filter(
+        (id) => id !== clientId && !peerConnectionsRef.current.has(id)
+      );
+      for (const peerId of joinedVoicePeers) {
+        void initiateOfferToPeer(peerId);
       }
     } catch (err) {
       const message =

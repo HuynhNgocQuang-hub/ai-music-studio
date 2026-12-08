@@ -158,11 +158,21 @@ public final class MusicTheory {
     }
 
     public static MidiNote normalizeMidiNote(MidiNote note) {
+        if (note == null) {
+            return null;
+        }
         int pitch = Math.max(0, Math.min(127, note.getPitch()));
-        double startBeat = Math.round(Math.max(0.0, note.getStartBeat()) * 10000.0) / 10000.0;
-        double dur = Math.round(Math.max(0.125, note.getDuration()) * 10000.0) / 10000.0;
+        double startBeat = Double.isFinite(note.getStartBeat())
+                ? Math.round(Math.max(0.0, note.getStartBeat()) * 10000.0) / 10000.0
+                : 0.0;
+        double dur = Double.isFinite(note.getDuration())
+                ? Math.round(Math.max(0.125, note.getDuration()) * 10000.0) / 10000.0
+                : 0.125;
         int vel = Math.max(1, Math.min(127, note.getVelocity()));
-        return new MidiNote(pitch, startBeat, dur, vel, note.getConfidence());
+        double conf = Double.isFinite(note.getConfidence())
+                ? Math.max(0.0, Math.min(1.0, note.getConfidence()))
+                : 1.0;
+        return new MidiNote(pitch, startBeat, dur, vel, conf);
     }
 
     public static int snapPitchToScale(int pitch, List<Integer> scalePcs) {

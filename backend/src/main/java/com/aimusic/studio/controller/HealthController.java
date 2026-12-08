@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 @RestController
 public class HealthController {
@@ -27,6 +28,7 @@ public class HealthController {
     private final LlmAdapter llmAdapter;
     private final CloudDatabaseService cloudDb;
     private final ObjectStorageService objectStorage;
+    private final Map<String, Boolean> binaryAvailabilityCache = new ConcurrentHashMap<>();
 
     public HealthController(
             AppProperties properties,
@@ -76,8 +78,8 @@ public class HealthController {
 
             Map<String, Object> engines = new LinkedHashMap<>();
             engines.put("audio_worker_available", workerHealthy);
-            engines.put("ffmpeg_available", workerFfmpeg || isBinaryOnPath("ffmpeg"));
-            engines.put("fluidsynth_available", workerFluidsynth || isBinaryOnPath("fluidsynth"));
+            engines.put("ffmpeg_available", workerFfmpeg || isBinaryAvailableCached("ffmpeg"));
+            engines.put("fluidsynth_available", workerFluidsynth || isBinaryAvailableCached("fluidsynth"));
             engines.put("soundfont_available", workerSoundfont);
             engines.put("custom_soundfont_active", customSoundfontActive);
             engines.put("java_fallback_available", true);
@@ -86,9 +88,18 @@ public class HealthController {
             Map<String, Object> cloudStatus = new LinkedHashMap<>();
             if (cloudDb != null) {
                 cloudStatus.putAll(cloudDb.status());
+            } else {
+                cloudStatus.put("database_backend", "unavailable");
+                cloudStatus.put("database_ready", false);
+                cloudStatus.put("postgres_connected", false);
             }
             if (objectStorage != null) {
                 cloudStatus.putAll(objectStorage.status());
+            } else {
+                cloudStatus.put("object_storage_backend", "unavailable");
+                cloudStatus.put("object_storage_connected", false);
+                cloudStatus.put("bucket", "");
+                cloudStatus.put("presigned_urls_supported", false);
             }
             cloudStatus.put("auth_mode", "hybrid_jwt");
             cloudStatus.put("https_proxy_ready", true);
@@ -130,7 +141,11 @@ public class HealthController {
         return res;
     }
 
-    private boolean isBinaryOnPath(String binary) {
+    private boolean isBinaryAvailableCached(String binary) {
+        return binaryAvailabilityCache.computeIfAbsent(binary, HealthController::isBinaryOnPath);
+    }
+
+    private static boolean isBinaryOnPath(String binary) {
         Process p = null;
         try {
             String cmd = System.getProperty("os.name").toLowerCase().contains("win") ? "where" : "which";

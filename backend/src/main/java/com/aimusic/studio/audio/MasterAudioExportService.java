@@ -51,32 +51,39 @@ public class MasterAudioExportService {
         String normalizedFormat = (params.format() != null && !params.format().isBlank())
                 ? params.format().trim().toLowerCase(Locale.ROOT)
                 : "wav";
+        String normMode = audioFallback.normalizePreviewMode(params.mode());
         int sampleRate = properties.getSampleRate();
-        Map<String, byte[]> audioAssets = store.collectAudioAssets(project);
 
-        Optional<byte[]> workerExport = audioWorkerClient.exportAudio(
-                project,
-                audioAssets,
-                normalizedFormat,
-                params.mode(),
-                params.applyMastering(),
-                sampleRate,
-                params.bitrate(),
-                params.title(),
-                params.artist(),
-                params.album(),
-                params.genre()
-        );
-        if (workerExport.isPresent()) {
-            return new ExportResult(workerExport.get(), normalizedFormat);
+        if (audioWorkerClient.isHealthy()) {
+            ProjectState prepared = audioFallback.preparePreviewProject(project, normMode);
+            String workerMode = audioFallback.toWorkerRenderMode(normMode);
+            Map<String, byte[]> audioAssets = store.collectAudioAssets(prepared);
+            Optional<byte[]> workerExport = audioWorkerClient.exportAudio(
+                    prepared,
+                    audioAssets,
+                    normalizedFormat,
+                    workerMode,
+                    params.applyMastering(),
+                    sampleRate,
+                    params.bitrate(),
+                    params.title(),
+                    params.artist(),
+                    params.album(),
+                    params.genre()
+            );
+            if (workerExport.isPresent()) {
+                return new ExportResult(workerExport.get(), normalizedFormat);
+            }
         }
 
+        boolean includeStems = "stems".equals(normalizedFormat);
         JavaAudioFallbackService.RenderedMix rendered = audioFallback.renderProjectMix(
                 project,
                 store,
-                params.mode(),
+                normMode,
                 params.applyMastering(),
-                sampleRate
+                sampleRate,
+                includeStems
         );
 
         return encodeFallbackMix(rendered, normalizedFormat, params);

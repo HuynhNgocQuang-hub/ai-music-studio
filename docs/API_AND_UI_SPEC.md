@@ -33,7 +33,7 @@ Giao diện dùng `react-router-dom` (`BrowserRouter`, `Routes`, `Route`) bọc 
 | **4. Cộng đồng Demo** | `/share` & `/share/:slug` | Trang Showcase & Trình phát **Master Release** công khai (`-9\|-14\|-16 LUFS`, MP3/FLAC/WAV) tích hợp `GlobalMiniPlayer`, **Tìm kiếm, Lọc thể loại, Sort `recent\|trending\|likes\|plays`, Feed Đang theo dõi & Phân trang**, Likes, Timestamp Comments, badge **`Remix từ ...`**, nút **Thu hồi Publish** cho chính tác giả và nút **Remix trong Studio**. |
 | **5. Hồ sơ Producer** | `/creators` & `/creators/:id` | Bảng xếp hạng Producer nổi bật (`/creators`) & trang hồ sơ cá nhân (`/creators/:id`) hiển thị Bio, Followers/Following, Tổng lượt phát/thích, bản phát hành kèm phát thử inline & nút **Theo dõi**. |
 | **6. Audio Engine & API** | `/settings` | Cấu hình Gemini/OpenAI Key, phân vai Agent, Test API Key, nạp **Custom `.sf2` SoundFont**, kiểm tra Cloud DB/S3 (Presigned URLs)/Redis/`FluidR3_GM.sf2`/Phase Telemetry (`11A-11D`), xem **3 thanh tiến độ Daily Quota**, **Đổi mật khẩu (`POST /api/auth/change-password`)** & **Xuất dữ liệu cá nhân JSON (`GET /api/auth/export-data`)**. |
-| **7. Tài khoản Cloud** | `/login` & `/register` | Trang Đăng nhập / Đăng ký riêng biệt (`LoginPage.tsx`), hỗ trợ `?redirect=...`, hiển thị **OAuth2 Readiness (`Live OAuth Configured` vs `Local Sandbox Mode`)**, xem Quota & **Đăng xuất (thu hồi JWT)**. |
+| **7. Tài khoản Cloud** | `/login` & `/register` | Trang Đăng nhập / Đăng ký riêng biệt (`LoginPage.tsx`), hỗ trợ `?redirect=...`, hiển thị **OAuth2 Readiness (`OAuth Env Configured (Local Sandbox Fallback)` vs `Local Sandbox Mode`)**, xem Quota & **Đăng xuất (thu hồi JWT)**. |
 | **8. Trang Lỗi 404** | `*` | Trang **`NotFoundPage.tsx`** xử lý mọi đường dẫn không tồn tại kèm nút quay lại Home/Studio. |
 
 > **Chuyển trang thông minh (Seamless Handoff):** Từ trang `/create` sau khi AI tạo xong bản nghe thử (Bước 4), người dùng bấm **"Mở trong Studio"** $\rightarrow$ điều hướng sang `/studio/:id` bằng `useNavigate()` mà giữ nguyên toàn bộ State trong `ProjectProvider`.
@@ -101,12 +101,12 @@ Bố cục **4 vùng chuẩn DAW** được code-split qua `React.lazy` + `Suspe
 ### 3.1. Nhóm Health, Audio Input, Denoise & Auto-Tune
 | Method & Endpoint | Mục đích | Payload / Output chính |
 | :--- | :--- | :--- |
-| `GET /api/health` | Kiểm tra sức khỏe Backend, Redis, Audio Worker (gồm `custom_soundfont_active`), Engines, LLM & Cloud Telemetry | `{ status, redis: { backend, connected }, audio_worker, engines, llm_providers, cloud: { phase: "11A-11D", presigned_urls_supported, oauth_providers_configured, ... } }` |
+| `GET /api/health` | Kiểm tra sức khỏe Backend, Redis, Audio Worker (gồm `custom_soundfont_active`), Engines, LLM & Cloud Telemetry | `{ status, app, version, redis: { backend, connected }, engines: { audio_worker_available, ffmpeg_available, fluidsynth_available, soundfont_available, custom_soundfont_active, java_fallback_available }, llm_providers, cloud: { phase: "11A-11D", presigned_urls_supported, oauth_providers_configured, ... } }` |
 | `POST /api/health/llm-test` | Kiểm tra kết nối API Key Gemini/OpenAI theo header hiện tại | `{ ok, is_mock, provider, model, latency_ms, message }` |
 | `POST /api/settings/cache/clear` | Dọn cache tạm trong Backend State Store | `{ status: "cleared", cleared_assets }` |
 | `POST /api/audio/upload` | Tải hoặc gửi bản thu Mic WAV lên Backend | Form-data audio $\rightarrow$ `project_id`, `raw_input_ref`, `filename`, `duration_sec`, `warnings` |
 | `POST /api/audio/clip-upload` | Tải clip overdub / sample phụ lên track `vocal` hoặc `texture` | Form-data audio + `project_id`, `track_id`, `start_bar` $\rightarrow$ `project_state`, `clip`, `audio_ref` |
-| `POST /api/audio/soundfont` | Nạp SoundFont `.sf2` tùy chọn (`<= 50 MB`, xác thực header `RIFF`/`sfbk`) vào `audio-worker` | Form-data `.sf2` $\rightarrow$ `{ status, filename, size_bytes, custom_soundfont_active }` |
+| `POST /api/audio/soundfont` | Nạp SoundFont `.sf2` tùy chọn (`<= 50 MB`, xác thực header `RIFF`/`sfbk`) vào `audio-worker` | Form-data `.sf2` $\rightarrow$ `{ status, filename, size_bytes, active_on_worker }` |
 | `POST /api/audio/denoise` | Chạy AI Denoise & Auto-Trim | `{ project_id, enable_denoise, auto_trim }` $\rightarrow$ `dry_denoised_ref`, `warnings` |
 | `POST /api/audio/analyze` | Trích xuất BPM, Key/Scale, Pitch MIDI | `{ project_id, source_ref }` $\rightarrow$ `bpm`, `key`, `scale`, `raw_melody_midi` |
 | `POST /api/audio/autotune` | Render giọng qua Auto-Tune DSP | `{ project_id, autotune_settings }` $\rightarrow$ `tuned_vocal_ref` |
@@ -127,7 +127,7 @@ Bố cục **4 vùng chuẩn DAW** được code-split qua `React.lazy` + `Suspe
 | :--- | :--- | :--- |
 | `POST /api/studio/auto-trim-vocal` | AI cắt khoảng lặng & căn nhịp clip Vocal trong Studio | `{ project_id }` $\rightarrow$ `project_state`, `trim_start_sec`, `trim_end_sec`, `trimmed_clips` |
 | `POST /api/studio/auto-mix` | Cân bằng Gain, Pan từng track & bật Master Limiter (`<= -1.0 dBFS`) | `{ project_id }` $\rightarrow$ `project_state`, `mix_notes`, `summary` |
-| `POST /api/studio/separate-stems` | Tách audio thành 2 stem riêng (`vocal` & `accompaniment`, librosa HPSS/Mid-Side + Java DSP fallback) | `{ project_id }` $\rightarrow$ `project_state`, `vocal_stem_ref`, `beat_stem_ref`, `engine` |
+| `POST /api/studio/separate-stems` | Tách audio thành 2 stem riêng (`vocal` & `accompaniment`, librosa HPSS/Mid-Side + Java DSP fallback) | `{ project_id, source_ref? }` $\rightarrow$ `{ project_id, vocal_ref, beat_ref, method, duration_sec, summary, project_state }` |
 | `POST /api/studio/synthesize-vocal` | Tổng hợp vocal AI cho từng section qua Gemini TTS / Vocal Synthesis | `{ project_id, text, start_bar, voice?, style? }` $\rightarrow$ `clip`, `audio_ref`, `duration_sec`, `project_state` |
 | `POST /api/studio/midi-transform` | **Phase 11A:** Humanize/Swing, Drop-2/Open Voicing, Arpeggiator & Section Turnaround Drum Fill trên track MIDI | `{ project_id, track_id, operation, swing_pct?, arp_pattern?, voicing_style? }` $\rightarrow$ `note_count`, `summary`, `project_state` |
 | `POST /api/studio/overdub-fit-check` | Upload clip thu đè lên beat & chạy AI Fit Check | Trả về `timing_offset_ms`, `pitch_issues[]`, `gain_suggestion`, danh sách **1-Click Fixes** |
@@ -154,7 +154,7 @@ Bố cục **4 vùng chuẩn DAW** được code-split qua `React.lazy` + `Suspe
 | `GET /api/creators` / `/{id}` | Bảng xếp hạng Producer nổi bật & trang hồ sơ cá nhân (`/creators/:id`) gồm bio, tổng likes/plays, followers & danh sách bản phát hành | `{ items: CreatorProfile[] }` / `CreatorProfile` |
 | `PATCH /api/creators/me` | Cập nhật nghệ danh (`display_name`) & tiểu sử (`bio`) của tài khoản Cloud đang đăng nhập (`401` nếu Guest) | `CreatorProfile` |
 | `POST /api/creators/{id}/follow` | Bật/tắt theo dõi Producer (`creator_follows`, chặn tự follow `400`), dùng cho Feed `scope=following` | `{ creator_id, following, followers_count }` |
-| `POST /api/share/{slug}/like` | Bật/tắt lượt thích (`release_likes`) trên trang Showcase công khai `/share/:slug` | `{ likes_count, liked_by_me }` |
+| `POST /api/share/{slug}/like` | Bật/tắt lượt thích (`release_likes`) trên trang Showcase công khai `/share/:slug` | `{ share_slug, liked, likes_count }` |
 | `GET / POST / DELETE /api/share/{slug}/comments` | Đọc, đăng bình luận gắn mốc thời gian (`timestamp_sec`, `bar_number`, sắp theo giây) & xóa bình luận (chủ comment hoặc chủ release, guard `403`) | `{ items: ReleaseComment[], comments_count }` |
 | `GET / POST / DELETE /api/studio/{id}/collab/session` | Kiểm tra phòng cộng tác, tạo mã mời `?collab=col_...` (`POST`) hoặc thu hồi link & đóng phòng WS (`DELETE`) | `{ active, room_code, members[] }` |
 | `GET / POST / PATCH / DELETE /api/studio/{id}/comments` | Đọc, ghim **Pinned Bar Notes** (`bar_number`, `track_id`, `text`), đánh dấu `resolved` & xóa ghi chú theo ô nhịp (đồng thời phát WS `bar_comment_event`) | `{ items: StudioBarComment[] }` / `StudioBarComment` |
@@ -196,4 +196,4 @@ my-song.aimusic (ZIP container)
     └── overdub_take1.wav  # Các clip thu đè (nếu có) — KHÔNG lưu WAV stems MIDI để tiết kiệm dung lượng (hỗ trợ cờ dry_same_as_raw chống trùng lặp)
 ```
 
-> **Bảo mật & Giới hạn Vận hành (Phase 5):** Mọi response từ Spring Boot đều đính kèm Security Headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`); `CorsConfig` giới hạn local origins (`localhost`/`127.0.0.1`); upload được kiểm tra dung lượng trước khi đọc vào RAM (`55 MB` Servlet / `50 MB` overdub / `_read_upload_bounded` HTTP `413` trên worker) và `.aimusic` import từ chối Zip Bomb/path traversal (`..`).
+> **Bảo mật & Giới hạn Vận hành (Phase 5) & Kiểm chứng Parity:** Mọi response từ Spring Boot đều đính kèm Security Headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`); `CorsConfig` giới hạn local origins (`localhost`/`127.0.0.1`); upload được kiểm tra dung lượng trước khi đọc vào RAM (`55 MB` Servlet / `50 MB` overdub / `_read_upload_bounded` HTTP `413` trên worker) và `.aimusic` import từ chối Zip Bomb/path traversal (`..`). Bộ test hiện tại gồm **62 `@Test` trên 12 class backend**, **22 pytest trên `audio-worker`**, và **10 frontend tests** (`node --test tests/*.test.mjs`).

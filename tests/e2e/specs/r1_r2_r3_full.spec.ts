@@ -308,7 +308,7 @@ test.describe('R1, R2 (@live-gemini) & R3 Full Acceptance Suite', () => {
     const coachRes = await api.chatCoach({
       project_id: state.project_id,
       message: 'Gợi ý nhanh 2 mẹo hòa âm Piano chill trên nền 88 BPM và giữ nhịp vocal',
-      mode: 'songwriter',
+      mode: 'lyricist',
       project_state: state,
     });
     expect(coachRes.reply.trim().length).toBeGreaterThan(10);

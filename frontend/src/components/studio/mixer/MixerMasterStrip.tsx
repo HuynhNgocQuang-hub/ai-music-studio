@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { Volume2 } from 'lucide-react';
 import { getAudioEngine } from '@/lib/audio/player';
 import type { ProjectState } from '@/types/project';
@@ -23,12 +24,26 @@ export default function MixerMasterStrip({
   onMasterFx,
   onAutoMix,
 }: MixerMasterStripProps) {
+  const masterFxDragOriginRef = useRef<MasterFxPatch | null>(null);
+  const masterFxDragLatestRef = useRef<MasterFxPatch | null>(null);
   const gluePct = Math.round((project.mastering.master_comp_amount ?? 0) * 100);
   const warmthPct = Math.round((project.mastering.master_warmth ?? 0) * 100);
   const masterWidthPct = Math.round((project.mastering.master_stereo_width ?? 1.0) * 100);
   const hasMasterFx = gluePct > 0 || warmthPct > 0 || masterWidthPct !== 100;
 
+  const currentMasterFxSnapshot = (): MasterFxPatch => ({
+    master_comp_amount: project.mastering.master_comp_amount ?? 0,
+    master_warmth: project.mastering.master_warmth ?? 0,
+    master_stereo_width: project.mastering.master_stereo_width ?? 1,
+  });
+
   const applyMasterFx = (patch: MasterFxPatch, withUndo = false) => {
+    if (masterFxDragOriginRef.current && !withUndo) {
+      masterFxDragLatestRef.current = {
+        ...(masterFxDragLatestRef.current ?? masterFxDragOriginRef.current),
+        ...patch,
+      };
+    }
     if (onMasterFx) {
       onMasterFx(patch, withUndo);
       return;
@@ -46,6 +61,20 @@ export default function MixerMasterStrip({
       masterStereoWidth: patch.master_stereo_width,
       masterWarmth: patch.master_warmth,
     });
+  };
+
+  const commitMasterFxDrag = () => {
+    const origin = masterFxDragOriginRef.current;
+    const latest = masterFxDragLatestRef.current;
+    masterFxDragOriginRef.current = null;
+    masterFxDragLatestRef.current = null;
+    if (!origin || !latest) return;
+    const changed = (Object.keys(origin) as Array<keyof MasterFxPatch>).some(
+      (k) => origin[k] !== latest[k]
+    );
+    if (!changed) return;
+    applyMasterFx(origin, false);
+    applyMasterFx(latest, true);
   };
 
   const masterFxControls = [
@@ -188,6 +217,13 @@ export default function MixerMasterStrip({
               max={ctrl.max}
               step={ctrl.step}
               value={ctrl.value}
+              onPointerDown={() => {
+                const snap = currentMasterFxSnapshot();
+                masterFxDragOriginRef.current = snap;
+                masterFxDragLatestRef.current = { ...snap };
+              }}
+              onPointerUp={commitMasterFxDrag}
+              onPointerCancel={commitMasterFxDrag}
               onChange={(e) => ctrl.onChange(Number(e.target.value))}
               className={`min-h-[24px] w-full min-w-0 flex-1 cursor-pointer ${ctrl.accent}`}
             />

@@ -151,6 +151,14 @@ export default function AiCoachChatDrawer() {
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const loadedThreadRef = useRef<string | null>(null);
+  const skipNextSaveRef = useRef(false);
+  const persistenceChainRef = useRef<Promise<void>>(Promise.resolve());
+
+  const enqueuePersistence = (task: () => Promise<unknown>) => {
+    persistenceChainRef.current = persistenceChainRef.current
+      .then(() => task().then(() => undefined))
+      .catch(() => undefined);
+  };
 
   const activeModeSpec = CHAT_MODES.find((m) => m.id === assistantMode) || CHAT_MODES[0];
   const quickPrompts = useMemo(
@@ -193,7 +201,11 @@ export default function AiCoachChatDrawer() {
 
   useEffect(() => {
     if (loadedThreadRef.current !== threadId || loading) return;
-    void saveChatThread(threadId, assistantMode, messages).catch(() => { });
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false;
+      return;
+    }
+    enqueuePersistence(() => saveChatThread(threadId, assistantMode, messages));
   }, [messages, assistantMode, threadId, loading]);
 
   useEffect(() => {
@@ -230,8 +242,9 @@ export default function AiCoachChatDrawer() {
           'Đã làm mới cuộc trò chuyện. Hãy chọn chế độ (Producer / Hòa âm / Viết lời / Mix) và gõ yêu cầu hoặc gõ `/` để chọn lệnh nhanh!',
       },
     ];
+    skipNextSaveRef.current = true;
     setMessages(resetMsgs);
-    void deleteChatThread(threadId).catch(() => { });
+    enqueuePersistence(() => deleteChatThread(threadId));
   };
 
   const handleStopStreaming = () => {
@@ -481,13 +494,25 @@ export default function AiCoachChatDrawer() {
       }
     }
     if (lastUserIdx < 0) return;
+    const pruneFromIdx = <T,>(map: Record<string, T>): Record<string, T> => {
+      const next: Record<string, T> = {};
+      for (const [k, v] of Object.entries(map)) {
+        const m = k.match(/^(\d+):/);
+        if (!m || Number(m[1]) < lastUserIdx) {
+          next[k] = v;
+        }
+      }
+      return next;
+    };
+    setAppliedMap(pruneFromIdx);
+    setRevertSnapshots(pruneFromIdx);
     const rawUserContent = messages[lastUserIdx].content.replace(/\s*\[(?:Đính kèm|Kèm Vocal)[^\]]*\]$/, '').trim();
     const priorHistory = messages.slice(0, lastUserIdx);
     void sendConversationTurn(rawUserContent, priorHistory);
   };
 
   const handleApplyAction = async (msgIdx: number, act: CoachSuggestedAction) => {
-    const key = `${msgIdx}:${act.id}`;
+    const key = msgIdx < 0 ? `fit:${act.id}` : `${msgIdx}:${act.id}`;
     if (appliedMap[key]) return;
     setApplyingKey(key);
     try {
@@ -498,7 +523,13 @@ export default function AiCoachChatDrawer() {
       }
       setActionNotice(res.notice);
     } catch (err) {
-      setActionNotice(err instanceof ApiError ? err.detail : `Lỗi áp dụng: ${act.label}`);
+      setActionNotice(
+        err instanceof ApiError
+          ? err.detail
+          : err instanceof Error && err.message
+            ? err.message
+            : `Lỗi áp dụng: ${act.label}`
+      );
     } finally {
       setApplyingKey(null);
     }

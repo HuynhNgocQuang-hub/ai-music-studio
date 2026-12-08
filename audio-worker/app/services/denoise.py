@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import math
 import os
 from pathlib import Path
 from typing import Any
@@ -56,7 +57,8 @@ def _resample_mono(samples: np.ndarray, orig_sr: int, target_sr: int) -> np.ndar
 
 def encode_wav_bytes(samples: np.ndarray, sample_rate: int = SAMPLE_RATE) -> bytes:
     """Encode float32 array (-1..1) as 16-bit PCM WAV bytes."""
-    clipped = np.clip(samples, -1.0, 1.0).astype(np.float32)
+    clean = np.nan_to_num(np.asarray(samples, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    clipped = np.clip(clean, -1.0, 1.0).astype(np.float32)
     buf = io.BytesIO()
     sf.write(buf, clipped, sample_rate, format="WAV", subtype="PCM_16")
     return buf.getvalue()
@@ -73,17 +75,26 @@ def _decode_any_audio_to_2d(file_bytes: bytes, filename: str) -> tuple[np.ndarra
     ext = Path(filename or "audio.wav").suffix.lower() or ".wav"
     try:
         data, sr = sf.read(io.BytesIO(file_bytes), dtype="float32", always_2d=True)
-        return data, int(sr), ext
+        orig_sr = int(sr)
+        if orig_sr <= 0 or data.ndim != 2 or data.shape[1] <= 0:
+            raise AudioValidationError("Audio has invalid sample rate or channel count.", status_code=400)
+        return data, orig_sr, ext
+    except AudioValidationError:
+        raise
     except Exception:
         if AudioSegment is not None:
             try:
                 seg = AudioSegment.from_file(io.BytesIO(file_bytes), format=ext.lstrip("."))
                 orig_sr = int(seg.frame_rate)
                 channels = int(seg.channels)
+                if orig_sr <= 0 or channels <= 0:
+                    raise AudioValidationError("Audio has invalid sample rate or channel count.", status_code=400)
                 raw = np.array(seg.get_array_of_samples(), dtype=np.float32)
                 scale = float(1 << (8 * seg.sample_width - 1))
                 raw = raw / max(scale, 1.0)
                 return raw.reshape((-1, channels)), orig_sr, ext
+            except AudioValidationError:
+                raise
             except Exception as exc:
                 raise AudioValidationError(f"Failed to decode audio file: {exc}", status_code=400) from exc
         raise AudioValidationError("Unable to decode audio format in current environment.", status_code=400)
@@ -100,6 +111,8 @@ def normalize_to_wav_bytes(
     samples_2d, orig_sr, _ = _decode_any_audio_to_2d(file_bytes, filename)
     if samples_2d.shape[0] == 0:
         raise AudioValidationError("Audio contains no samples.", status_code=400)
+    if orig_sr <= 0 or samples_2d.ndim != 2 or samples_2d.shape[1] <= 0:
+        raise AudioValidationError("Audio has invalid sample rate or channel count.", status_code=400)
     mono = samples_2d.mean(axis=1).astype(np.float32)
     mono_out = _resample_mono(mono, orig_sr, target_sr)
     return encode_wav_bytes(mono_out, target_sr)
@@ -112,8 +125,9 @@ def validate_and_decode_audio(
     min_duration_sec: float | None = None,
     max_duration_sec: float | None = None,
     target_sr: int | None = None,
+    preserve_stereo: bool = False,
 ) -> tuple[bytes, dict[str, Any]]:
-    """Validate uploaded audio file and normalize to mono 44.1kHz PCM_16 WAV."""
+    """Validate uploaded audio file and normalize to mono (or stereo if preserve_stereo) 44.1kHz PCM_16 WAV."""
     max_b = max_bytes if max_bytes is not None else MAX_UPLOAD_MB * 1024 * 1024
     min_dur = min_duration_sec if min_duration_sec is not None else MIN_DURATION_SEC
     max_dur = max_duration_sec if max_duration_sec is not None else MAX_VOCAL_DURATION_SEC
@@ -138,6 +152,8 @@ def validate_and_decode_audio(
     samples_2d, orig_sr, _ = _decode_any_audio_to_2d(file_bytes, filename)
     if samples_2d.shape[0] == 0:
         raise AudioValidationError("Audio contains no samples.", status_code=400)
+    if orig_sr <= 0 or samples_2d.ndim != 2 or samples_2d.shape[1] <= 0:
+        raise AudioValidationError("Audio has invalid sample rate or channel count.", status_code=400)
 
     channels = int(samples_2d.shape[1])
     duration_sec = float(samples_2d.shape[0] / orig_sr)
@@ -153,25 +169,34 @@ def validate_and_decode_audio(
             status_code=400,
         )
 
-    mono = samples_2d.mean(axis=1).astype(np.float32)
-    mono_44k = _resample_mono(mono, orig_sr, sr_out)
+    if preserve_stereo and channels >= 2:
+        left = _resample_mono(samples_2d[:, 0].astype(np.float32), orig_sr, sr_out)
+        right = _resample_mono(samples_2d[:, 1].astype(np.float32), orig_sr, sr_out)
+        audio_out = np.column_stack([left, right]).astype(np.float32)
+        mono_for_stats = np.nan_to_num(0.5 * (left + right), nan=0.0, posinf=0.0, neginf=0.0)
+    else:
+        mono = samples_2d.mean(axis=1).astype(np.float32)
+        audio_out = _resample_mono(mono, orig_sr, sr_out)
+        mono_for_stats = np.nan_to_num(audio_out, nan=0.0, posinf=0.0, neginf=0.0)
 
     warnings: list[str] = []
-    peak = float(np.max(np.abs(mono_44k))) if len(mono_44k) else 0.0
+    peak = float(np.max(np.abs(mono_for_stats))) if len(mono_for_stats) else 0.0
     peak_db = 20.0 * float(np.log10(max(peak, 1e-9)))
-    clip_ratio = float(np.mean(np.abs(mono_44k) >= 0.99))
+    if not math.isfinite(peak_db):
+        peak_db = -120.0
+    clip_ratio = float(np.mean(np.abs(mono_for_stats) >= 0.99)) if len(mono_for_stats) else 0.0
 
     if peak_db < -50.0:
         warnings.append("Audio signal is very quiet (< -50 dBFS); consider recording closer to the mic.")
     if clip_ratio > 0.05:
         warnings.append("Audio contains heavy clipping; consider lowering input gain.")
 
-    wav_bytes = encode_wav_bytes(mono_44k, sr_out)
+    wav_bytes = encode_wav_bytes(audio_out, sr_out)
     meta = {
         "filename": filename,
         "format": ext.lstrip("."),
         "size_bytes": size_bytes,
-        "duration_sec": round(len(mono_44k) / sr_out, 3),
+        "duration_sec": round(len(mono_for_stats) / sr_out, 3),
         "sample_rate": sr_out,
         "channels": channels,
         "peak_db": round(peak_db, 2),
@@ -221,9 +246,12 @@ def denoise_and_trim(
         else:
             processed = _spectral_denoise_fallback(processed, sr)
 
+    processed = np.nan_to_num(processed, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
     noise_est = float(np.percentile(np.abs(processed), 15)) + 1e-7
     sig_est = float(np.percentile(np.abs(processed), 95)) + 1e-7
     snr_db = 20.0 * float(np.log10(sig_est / noise_est))
+    if not math.isfinite(snr_db):
+        snr_db = 0.0
 
     trimmed_start_sec = 0.0
     trimmed_end_sec = 0.0

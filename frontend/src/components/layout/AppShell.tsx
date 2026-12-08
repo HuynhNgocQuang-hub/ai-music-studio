@@ -141,7 +141,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[#111317] text-[#e6e9ef]">
+    <div className="flex h-dvh overflow-hidden bg-[#111317] text-[#e6e9ef]">
       {/* Slim Pro DAW Hardware Activity Rail (Desktop & Tablet sm+) */}
       <aside className="hidden w-13 shrink-0 flex-col items-center justify-between border-r border-white/10 bg-[#16191f] py-2.5 sm:flex">
         <div className="flex w-full flex-col items-center gap-2">
@@ -164,6 +164,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   to={item.href}
                   title={item.label}
                   aria-label={item.label}
+                  aria-current={item.active ? 'page' : undefined}
                   className={`flex h-9 w-9 items-center justify-center rounded-md border transition ${item.active
                     ? 'border-amber-400/50 bg-amber-500/20 text-amber-300'
                     : 'border-transparent text-slate-400 hover:bg-white/[0.07] hover:text-slate-100'
@@ -431,6 +432,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <Link
                   key={`mobile-${item.href}`}
                   to={item.href}
+                  aria-current={item.active ? 'page' : undefined}
                   className={`flex flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-semibold ${item.active ? 'text-amber-300' : 'text-slate-400 hover:text-slate-200'
                     }`}
                 >

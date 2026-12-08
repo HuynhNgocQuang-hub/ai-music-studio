@@ -347,12 +347,13 @@ export default function LibraryPage() {
           id="library-page-limit"
           name="pageLimit"
           aria-label="Số mục mỗi trang"
+          disabled={sourceFilter === 'draft'}
           value={limit}
           onChange={(e) => {
             setLimit(Number(e.target.value) as 12 | 24 | 48);
             setPage(1);
           }}
-          className="rounded border border-white/10 bg-[#111317] px-3 py-1.5 text-xs text-white"
+          className="rounded border border-white/10 bg-[#111317] px-3 py-1.5 text-xs text-white disabled:opacity-40"
         >
           <option value={12}>12 mục / trang</option>
           <option value={24}>24 mục / trang</option>
@@ -360,88 +361,96 @@ export default function LibraryPage() {
         </select>
       </section>
 
-      {remoteError && (
+      {remoteError && sourceFilter !== 'draft' && (
         <div className="rounded border border-white/10 bg-[#181b22] px-3.5 py-2 text-xs text-slate-300">
           {remoteError}
         </div>
       )}
 
       {/* Local Drafts */}
-      {filteredDrafts.length > 0 && (
+      {(filteredDrafts.length > 0 || sourceFilter === 'draft') && (
         <section className="space-y-2.5">
           <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
             Local Sessions ({filteredDrafts.length})
           </h2>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {filteredDrafts.map((d) => (
-              <div
-                key={d.project_id}
-                className="flex flex-col justify-between rounded-lg border border-white/10 bg-[#181b22] p-3.5"
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
-                      Local Draft
-                    </span>
-                    {confirmDeleteKey === `draft:${d.project_id}` ? (
-                      <div className="flex items-center gap-1">
+          {filteredDrafts.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-white/10 bg-[#16191f] py-10 text-center">
+              <FolderOpen className="h-7 w-7 text-slate-600" />
+              <p className="mt-2 text-xs text-slate-400">Chưa có bản nháp cục bộ phù hợp bộ lọc.</p>
+            </div>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {filteredDrafts.map((d) => (
+                <div
+                  key={d.project_id}
+                  className="flex flex-col justify-between rounded-lg border border-white/10 bg-[#181b22] p-3.5"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                        Local Draft
+                      </span>
+                      {confirmDeleteKey === `draft:${d.project_id}` ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteKey(null);
+                              void discardDraftById(d.project_id).then(refreshLocalDrafts);
+                            }}
+                            className="rounded bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-rose-400"
+                          >
+                            Xóa
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteKey(null)}
+                            className="rounded border border-white/15 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-white/10"
+                          >
+                            Hủy
+                          </button>
+                        </div>
+                      ) : (
                         <button
                           type="button"
-                          onClick={() => {
-                            setConfirmDeleteKey(null);
-                            void discardDraftById(d.project_id).then(refreshLocalDrafts);
-                          }}
-                          className="rounded bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-rose-400"
+                          onClick={() => setConfirmDeleteKey(`draft:${d.project_id}`)}
+                          aria-label={`Xóa ${d.state.title || d.project_id}`}
+                          className="text-slate-500 hover:text-rose-400"
                         >
-                          Xóa
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteKey(null)}
-                          className="rounded border border-white/15 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-white/10"
-                        >
-                          Hủy
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteKey(`draft:${d.project_id}`)}
-                        aria-label={`Xóa ${d.state.title || d.project_id}`}
-                        className="text-slate-500 hover:text-rose-400"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
+                      )}
+                    </div>
+                    <h3 className="mt-2 truncate text-sm font-bold text-white">
+                      {d.state.title || d.project_id}
+                    </h3>
+                    <p className="mt-0.5 text-xs text-slate-400 tabular-nums">
+                      {d.state.config.genre} • {d.state.analysis.bpm} BPM • {d.state.analysis.detected_key}{' '}
+                      {d.state.analysis.detected_scale}
+                    </p>
                   </div>
-                  <h3 className="mt-2 truncate text-sm font-bold text-white">
-                    {d.state.title || d.project_id}
-                  </h3>
-                  <p className="mt-0.5 text-xs text-slate-400 tabular-nums">
-                    {d.state.config.genre} • {d.state.analysis.bpm} BPM • {d.state.analysis.detected_key}{' '}
-                    {d.state.analysis.detected_scale}
-                  </p>
+                  <div className="mt-3 flex items-center justify-between border-t border-white/[0.06] pt-2.5 text-xs">
+                    <span className="text-[11px] text-slate-400">{formatBytes(d.size_bytes)}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        acceptRestoreDraft(d);
+                        navigate(`/studio/${encodeURIComponent(d.project_id)}`);
+                      }}
+                      className="inline-flex items-center gap-1 rounded bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-500 hover:text-slate-950"
+                    >
+                      <SlidersHorizontal className="h-3 w-3" /> Mở DAW
+                    </button>
+                  </div>
                 </div>
-                <div className="mt-3 flex items-center justify-between border-t border-white/[0.06] pt-2.5 text-xs">
-                  <span className="text-[11px] text-slate-400">{formatBytes(d.size_bytes)}</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      acceptRestoreDraft(d);
-                      navigate(`/studio/${encodeURIComponent(d.project_id)}`);
-                    }}
-                    className="inline-flex items-center gap-1 rounded bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-500 hover:text-slate-950"
-                  >
-                    <SlidersHorizontal className="h-3 w-3" /> Mở DAW
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </section>
       )}
 
       {/* Server Saved Projects */}
+      {sourceFilter !== 'draft' && (
       <section className="space-y-2.5">
         <div className="flex items-center justify-between">
           <h2 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-400">
@@ -593,6 +602,7 @@ export default function LibraryPage() {
           </div>
         </div>
       </section>
+      )}
     </div>
   );
 }

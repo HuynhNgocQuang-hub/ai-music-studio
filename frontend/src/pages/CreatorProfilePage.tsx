@@ -42,11 +42,13 @@ export default function CreatorProfilePage() {
   const [editBio, setEditBio] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileNotice, setProfileNotice] = useState<string | null>(null);
+  const [profileError, setProfileError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
     setProfileNotice(null);
+    setProfileError(null);
     try {
       if (creatorId) {
         const res = await getCreatorProfile(creatorId);
@@ -74,6 +76,7 @@ export default function CreatorProfilePage() {
     if (followBusy) return;
     setFollowBusy(true);
     setError(null);
+    setProfileError(null);
     try {
       const res = await toggleFollowCreator(targetId);
       if (profile && profile.user_id === targetId) {
@@ -95,7 +98,7 @@ export default function CreatorProfilePage() {
         )
       );
     } catch (err) {
-      setProfileNotice(err instanceof ApiError ? err.detail : 'Không thể cập nhật trạng thái theo dõi.');
+      setProfileError(err instanceof ApiError ? err.detail : 'Không thể cập nhật trạng thái theo dõi.');
     } finally {
       setFollowBusy(false);
     }
@@ -106,6 +109,7 @@ export default function CreatorProfilePage() {
     if (!profile || savingProfile) return;
     setSavingProfile(true);
     setProfileNotice(null);
+    setProfileError(null);
     try {
       const updated = await updateMyCreatorProfile({
         display_name: editName.trim(),
@@ -123,7 +127,7 @@ export default function CreatorProfilePage() {
       setProfileNotice('Đã lưu hồ sơ Producer.');
       void refreshAuth();
     } catch (err) {
-      setProfileNotice(err instanceof ApiError ? err.detail : 'Không thể lưu hồ sơ Producer.');
+      setProfileError(err instanceof ApiError ? err.detail : 'Không thể lưu hồ sơ Producer.');
     } finally {
       setSavingProfile(false);
     }
@@ -166,9 +170,9 @@ export default function CreatorProfilePage() {
           </div>
         </div>
 
-        {error && (
-          <div className="rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-3 text-xs text-rose-200">
-            {error}
+        {(error || profileError) && (
+          <div role="alert" className="rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-3 text-xs text-rose-200">
+            {error || profileError}
           </div>
         )}
 
@@ -267,6 +271,12 @@ export default function CreatorProfilePage() {
         <span className="text-slate-600">/</span>
         <span className="font-semibold text-white">{profile.display_name}</span>
       </div>
+
+      {profileError && (
+        <div role="alert" className="rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-3 text-xs text-rose-200">
+          {profileError}
+        </div>
+      )}
 
       {/* Producer Header Banner */}
       <section className="rounded-2xl border border-white/15 bg-gradient-to-br from-[#191d26] to-[#12151b] p-6 shadow-xl">

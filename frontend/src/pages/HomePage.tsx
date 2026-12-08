@@ -27,6 +27,8 @@ interface SessionEntry {
   scale: string;
   updated_at?: string;
   isDraft: boolean;
+  hasLocalDraft: boolean;
+  owner_id?: string;
   fullState?: ProjectState;
 }
 
@@ -42,12 +44,19 @@ export default function HomePage() {
 
   useEffect(() => {
     let active = true;
-    void listDrafts().then((d) => { if (active) setRecentDrafts(d); }).catch(() => {});
+    void listDrafts()
+      .then((d) => { if (active) setRecentDrafts(d); })
+      .catch(() => { if (active) setRecentDrafts([]); });
     void listProjects({ page: 1, limit: 8 })
       .then((res) => { if (active) setRemoteItems(res.items || []); })
-      .catch(() => {});
+      .catch(() => { if (active) setRemoteItems([]); });
     return () => { active = false; };
   }, [authenticated, user.user_id]);
+
+  const isSessionOwner = (ownerId?: string): boolean => {
+    if (!ownerId || ownerId === 'guest') return true;
+    return authenticated && ownerId === user.user_id;
+  };
 
   const sessions = useMemo<SessionEntry[]>(() => {
     const map = new Map<string, SessionEntry>();
@@ -61,6 +70,8 @@ export default function HomePage() {
         scale: d.state.analysis.detected_scale || 'major',
         updated_at: d.updated_at,
         isDraft: Boolean(d.dirty),
+        hasLocalDraft: true,
+        owner_id: d.state.owner_id,
         fullState: d.state,
       });
     }
@@ -75,6 +86,8 @@ export default function HomePage() {
           scale: r.scale || 'major',
           updated_at: r.updated_at,
           isDraft: r.source === 'draft',
+          hasLocalDraft: false,
+          owner_id: r.owner_id,
         });
       }
     }
@@ -112,7 +125,7 @@ export default function HomePage() {
     setConfirmDeleteId(null);
     setSessionError(null);
     const hasRemote = remoteItems.some((r) => r.project_id === item.project_id);
-    if (hasRemote) {
+    if (hasRemote && isSessionOwner(item.owner_id)) {
       try {
         await deleteProject(item.project_id);
         setRemoteItems((prev) => prev.filter((r) => r.project_id !== item.project_id));
@@ -269,34 +282,35 @@ export default function HomePage() {
                     >
                       Mở trong Studio
                     </button>
-                    {confirmDeleteId === item.project_id ? (
-                      <div className="flex items-center gap-1">
+                    {(item.hasLocalDraft || isSessionOwner(item.owner_id)) &&
+                      (confirmDeleteId === item.project_id ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteSession(item)}
+                            className="rounded bg-rose-500 px-2 py-0.5 text-[11px] font-bold text-white hover:bg-rose-400"
+                          >
+                            Xác nhận
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="rounded border border-white/15 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-white/10"
+                          >
+                            Hủy
+                          </button>
+                        </div>
+                      ) : (
                         <button
                           type="button"
-                          onClick={() => void handleDeleteSession(item)}
-                          className="rounded bg-rose-500 px-2 py-0.5 text-[11px] font-bold text-white hover:bg-rose-400"
+                          onClick={() => setConfirmDeleteId(item.project_id)}
+                          aria-label={`Xóa session ${item.title}`}
+                          title="Xóa session"
+                          className="rounded p-1.5 text-slate-500 transition hover:bg-rose-500/20 hover:text-rose-300"
                         >
-                          Xác nhận
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="rounded border border-white/15 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-white/10"
-                        >
-                          Hủy
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(item.project_id)}
-                        aria-label={`Xóa session ${item.title}`}
-                        title="Xóa session"
-                        className="rounded p-1.5 text-slate-500 transition hover:bg-rose-500/20 hover:text-rose-300"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
+                      ))}
                   </div>
                 </div>
               ))}

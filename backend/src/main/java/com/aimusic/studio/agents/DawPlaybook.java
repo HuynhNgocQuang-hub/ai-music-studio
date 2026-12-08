@@ -42,7 +42,7 @@ public final class DawPlaybook {
             new Entry(
                     "autotune_overdub",
                     "/studio",
-                    List.of("auto-tune", "autotune", "pho", "cao do", "retune", "humanize", "formant", "auto-follow", "overdub", "thu de", "fit check", "lech nhip", "pitch curve", "tach stem", "stem"),
+                    List.of("auto-tune", "autotune", "chinh pho", "lech pho", "cao do", "retune", "humanize", "formant", "auto-follow", "overdub", "thu de", "fit check", "lech nhip", "pitch curve", "tach stem", "stem"),
                     "[Auto-Tune Pro, Pitch Curve & Stems] Tab Auto-Tune DSP giu nguyen Formant Cepstral & Visual Pitch Curve Editor chinh từng not; Retune Speed 0ms = robot manh, 40-80ms = muot tu nhien; bat Auto-Follow de khoa theo Key/Scale. Tab Arrangement ho tro Tach Stem Vocal & Beat (HPSS) va Overdub Fit Check tu do lech nhip (ms), lech cao do (cents) kem nut 1-Click Fix."
             ),
             new Entry(
@@ -73,7 +73,7 @@ public final class DawPlaybook {
                     "shortcuts_and_copilot",
                     "/studio",
                     List.of("lam gi", "kha nang", "chuc nang", "moi thu", "tat ca", "de xuat", "phim tat", "shortcut", "space", "undo", "redo", "quick", "pro daw", "nhac cu", "dieu huong", "giup gi"),
-                    "[AI Music Copilot Full Spectrum] Copilot doc real-time Mix/EQ, Hop am, Loi, Overdub Fit Check, Telemetry Audio va dieu khien toan app (kem Hoan tac 1 cham): Tao Template, Dieu huong 6 man hinh (/, /create, /library, /share, /creators, /settings, /studio), Transport (Play/Stop/Loop/Undo/Redo), Chinh chinh xac BPM/Key/Scale/Ten bai/LUFS, Phan tich Mix & Cau truc, Doi hop am theo giong & Nghe thu A/B, Sang tac/Ap dung loi, Tach Stem, Ve Automation, Luu Checkpoint, Mo Publish & Collab."
+                    "[AI Music Copilot Full Spectrum] Copilot doc real-time Mix/EQ, Hop am, Loi, Overdub Fit Check, Telemetry Audio va dieu khien toan app (kem Hoan tac 1 cham): Tao Template, Dieu huong 8 man hinh (/, /create, /library, /share, /creators, /settings, /studio, /login), Transport (Play/Stop/Loop/Undo/Redo), Chinh chinh xac BPM/Key/Scale/Ten bai/LUFS, Phan tich Mix & Cau truc, Doi hop am theo giong & Nghe thu A/B, Sang tac/Ap dung loi, Tach Stem, Ve Automation, Luu Checkpoint, Mo Publish & Collab."
             )
     );
 
@@ -127,7 +127,8 @@ public final class DawPlaybook {
             selected.add(ENTRIES.get(ENTRIES.size() - 1));
             selected.add(r.contains("/create") ? ENTRIES.get(0)
                     : r.contains("/settings") ? ENTRIES.get(8)
-                    : r.contains("/share") || r.contains("/creators") ? ENTRIES.get(6)
+                    : r.contains("/share") || r.contains("/creators") || r.contains("/login") || r.contains("/register") ? ENTRIES.get(6)
+                    : r.contains("/library") ? ENTRIES.get(7)
                     : ENTRIES.get(3));
         }
 

@@ -49,6 +49,17 @@ import java.util.concurrent.Executors;
 public class StudioController {
 
     private static final long MAX_CHAT_AUDIO_BYTES = 20L * 1024L * 1024L;
+    private static final long COACH_STREAM_TIMEOUT_MS = 120_000L;
+    private static final java.util.regex.Pattern PROJECT_ID_PATTERN = java.util.regex.Pattern.compile("^[A-Za-z0-9_-]{1,80}$");
+    private static final java.util.Set<String> ALLOWED_CHAT_AUDIO_MIMES = java.util.Set.of(
+            "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave",
+            "audio/mpeg", "audio/mp3",
+            "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/aac",
+            "audio/ogg", "application/ogg",
+            "audio/flac", "audio/x-flac",
+            "audio/webm", "video/webm",
+            "application/octet-stream"
+    );
     private final CoachLyricistAgent coachLyricistAgent;
     private final ProjectStateStore store;
     private final AudioWorkerClient audioWorkerClient;
@@ -96,11 +107,12 @@ public class StudioController {
     }
 
     @PostMapping("/api/lyrics/suggest")
-    public LyricsSuggestResponse suggestLyrics(@RequestBody LyricsSuggestRequest req, HttpServletRequest request) {
-        if (req.getProjectId() == null || req.getProjectId().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
+    public LyricsSuggestResponse suggestLyrics(@RequestBody(required = false) LyricsSuggestRequest req, HttpServletRequest request) {
+        if (req == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Request body is required");
         }
-        ProjectState state = loadProjectState(req.getProjectId(), req.getProjectState());
+        String projectId = requireValidProjectId(req.getProjectId());
+        ProjectState state = loadProjectState(projectId, req.getProjectState());
         LlmContextHolder.set(LlmContextHolder.extractFromRequest(request));
         try {
             ProjectLyrics lyrics = coachLyricistAgent.suggestLyrics(
@@ -112,14 +124,15 @@ public class StudioController {
     }
 
     @PostMapping("/api/coach/chat")
-    public CoachChatResponse chatWithCoach(@RequestBody CoachChatRequest req, HttpServletRequest request) {
-        if (req.getProjectId() == null || req.getProjectId().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
+    public CoachChatResponse chatWithCoach(@RequestBody(required = false) CoachChatRequest req, HttpServletRequest request) {
+        if (req == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Request body is required");
         }
+        String projectId = requireValidProjectId(req.getProjectId());
         if (req.getMessage() == null || req.getMessage().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "message is required");
         }
-        ProjectState state = loadProjectState(req.getProjectId(), req.getProjectState());
+        ProjectState state = loadProjectState(projectId, req.getProjectState());
         byte[] attachedAudio = resolveProjectAudioIfRequested(state, req.getContext());
         LlmContextHolder.set(LlmContextHolder.extractFromRequest(request));
         try {
@@ -132,18 +145,19 @@ public class StudioController {
     }
 
     @PostMapping(value = "/api/coach/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public SseEmitter chatWithCoachStream(@RequestBody CoachChatRequest req, HttpServletRequest request) {
-        if (req.getProjectId() == null || req.getProjectId().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
+    public SseEmitter chatWithCoachStream(@RequestBody(required = false) CoachChatRequest req, HttpServletRequest request) {
+        if (req == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Request body is required");
         }
+        String projectId = requireValidProjectId(req.getProjectId());
         if (req.getMessage() == null || req.getMessage().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "message is required");
         }
-        ProjectState state = loadProjectState(req.getProjectId(), req.getProjectState());
+        ProjectState state = loadProjectState(projectId, req.getProjectState());
         byte[] attachedAudio = resolveProjectAudioIfRequested(state, req.getContext());
         LlmContextHolder.LlmOverrides llmOverrides = LlmContextHolder.extractFromRequest(request);
 
-        SseEmitter emitter = new SseEmitter(60_000L);
+        SseEmitter emitter = new SseEmitter(COACH_STREAM_TIMEOUT_MS);
         java.util.concurrent.atomic.AtomicBoolean emitterClosed = new java.util.concurrent.atomic.AtomicBoolean(false);
         emitter.onCompletion(() -> emitterClosed.set(true));
         emitter.onTimeout(() -> {
@@ -214,9 +228,7 @@ public class StudioController {
             @RequestParam(value = "file", required = false) MultipartFile file,
             HttpServletRequest request
     ) throws IOException {
-        if (projectId == null || projectId.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
-        }
+        String validProjectId = requireValidProjectId(projectId);
         if (message == null || message.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "message is required");
         }
@@ -227,9 +239,7 @@ public class StudioController {
                 throw new AudioValidationException("Chat audio exceeds maximum 20 MB.", HttpStatus.PAYLOAD_TOO_LARGE);
             }
             audioBytes = file.getBytes();
-            if (file.getContentType() != null && !file.getContentType().isBlank()) {
-                audioMime = file.getContentType();
-            }
+            audioMime = validateChatAudioMimeAndMagic(audioBytes, file.getContentType());
         }
         ProjectState clientState = null;
         if (projectStateJson != null && !projectStateJson.isBlank()) {
@@ -248,7 +258,7 @@ public class StudioController {
             } catch (Exception ignored) {
             }
         }
-        ProjectState state = loadProjectState(projectId, clientState);
+        ProjectState state = loadProjectState(validProjectId, clientState);
         if (audioBytes == null) {
             audioBytes = resolveVocalBytes(state, null);
         }
@@ -277,8 +287,9 @@ public class StudioController {
             @RequestParam("project_id") String projectId,
             @RequestParam("file") MultipartFile file
     ) throws IOException {
-        if (projectId == null || projectId.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
+        String validProjectId = requireValidProjectId(projectId);
+        if (file == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "file is required");
         }
         String filename = (file.getOriginalFilename() != null && !file.getOriginalFilename().isBlank())
                 ? file.getOriginalFilename() : "overdub.wav";
@@ -301,7 +312,7 @@ public class StudioController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Empty overdub audio file.");
         }
 
-        ProjectState state = loadProjectState(projectId, null);
+        ProjectState state = loadProjectState(validProjectId, null);
         projectAccess.requireWriteAccess(state, "Cannot upload overdub audio to another creator's project.");
         if (quotaService != null) {
             quotaService.addStorageBytes(AuthContextHolder.getActorQuotaKey(), audioBytes.length);
@@ -320,11 +331,11 @@ public class StudioController {
     }
 
     @PostMapping("/api/studio/auto-trim-vocal")
-    public AutoTrimVocalResponse autoTrimVocal(@RequestBody AutoTrimVocalRequest req) {
-        if (req.getProjectId() == null || req.getProjectId().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
+    public AutoTrimVocalResponse autoTrimVocal(@RequestBody(required = false) AutoTrimVocalRequest req) {
+        if (req == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Request body is required");
         }
-        String projectId = req.getProjectId();
+        String projectId = requireValidProjectId(req.getProjectId());
         Optional<ProjectState> existingOpt = projectAccess.findOrRehydrate(projectId);
         existingOpt.ifPresent(prev -> projectAccess.requireWriteAccess(prev,
                 "Cannot modify another creator's project."));
@@ -386,11 +397,11 @@ public class StudioController {
     }
 
     @PostMapping("/api/studio/auto-mix")
-    public AutoMixResponse autoMix(@RequestBody AutoMixRequest req) {
-        if (req.getProjectId() == null || req.getProjectId().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
+    public AutoMixResponse autoMix(@RequestBody(required = false) AutoMixRequest req) {
+        if (req == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Request body is required");
         }
-        String projectId = req.getProjectId();
+        String projectId = requireValidProjectId(req.getProjectId());
         Optional<ProjectState> existingOpt = projectAccess.findOrRehydrate(projectId);
         existingOpt.ifPresent(prev -> projectAccess.requireWriteAccess(prev,
                 "Cannot modify another creator's project."));
@@ -414,12 +425,12 @@ public class StudioController {
     }
 
     @PostMapping("/api/studio/separate-stems")
-    public Map<String, Object> separateStems(@RequestBody Map<String, Object> req) {
-        Object pidObj = req != null ? req.get("project_id") : null;
-        if (pidObj == null || pidObj.toString().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
+    public Map<String, Object> separateStems(@RequestBody(required = false) Map<String, Object> req) {
+        if (req == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Request body is required");
         }
-        String projectId = pidObj.toString().trim();
+        Object pidObj = req.get("project_id");
+        String projectId = requireValidProjectId(pidObj != null ? pidObj.toString() : null);
         Optional<ProjectState> existingOpt = projectAccess.findOrRehydrate(projectId);
         ProjectState state = existingOpt.orElseThrow(() -> new ResponseStatusException(
                 HttpStatus.NOT_FOUND, "Project '" + projectId + "' not found."));
@@ -489,14 +500,14 @@ public class StudioController {
 
     @PostMapping("/api/studio/synthesize-vocal")
     public Map<String, Object> synthesizeStudioVocal(
-            @RequestBody Map<String, Object> body,
+            @RequestBody(required = false) Map<String, Object> body,
             HttpServletRequest request
     ) {
-        String projectId = body != null && body.get("project_id") != null ? String.valueOf(body.get("project_id")).trim() : "";
-        String text = body != null && body.get("text") != null ? String.valueOf(body.get("text")).trim() : "";
-        if (projectId.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
+        if (body == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Request body is required");
         }
+        String projectId = requireValidProjectId(body.get("project_id") != null ? String.valueOf(body.get("project_id")) : null);
+        String text = body.get("text") != null ? String.valueOf(body.get("text")).trim() : "";
         if (text.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "text is required");
         }
@@ -504,15 +515,20 @@ public class StudioController {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Vocal synthesis service is unavailable.");
         }
         double startBar = body.get("start_bar") instanceof Number n ? n.doubleValue() : 1.0;
+        if (!Double.isFinite(startBar)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "start_bar must be a finite number");
+        }
         String voice = body.get("voice") instanceof String v ? v : null;
         String style = body.get("style") instanceof String s ? s : null;
 
         ProjectState state = loadProjectState(projectId, null);
         projectAccess.requireWriteAccess(state, "Cannot synthesize vocals onto another creator's private project.");
-        store.pushUndo(projectId, state);
         LlmContextHolder.set(LlmContextHolder.extractFromRequest(request));
         try {
+            byte[] preMutationSnapshot = objectMapper.writeValueAsBytes(state);
             AudioClip clip = vocalSynthesisService.synthesizeSingleSectionClip(state, text, startBar, voice, style);
+            ProjectState undoSnapshot = objectMapper.readValue(preMutationSnapshot, ProjectState.class);
+            store.pushUndo(projectId, undoSnapshot);
             state.setVersion(state.getVersion() + 1);
             ProjectState saved = store.saveProject(state);
             projectAccess.mirrorToCloud(saved, null);
@@ -540,12 +556,19 @@ public class StudioController {
     }
 
     @PostMapping("/api/studio/midi-transform")
-    public Map<String, Object> transformMidiTrack(@RequestBody Map<String, Object> req) {
-        String projectId = req != null && req.get("project_id") != null ? String.valueOf(req.get("project_id")).trim() : "";
-        String trackId = req != null && req.get("track_id") != null ? String.valueOf(req.get("track_id")).trim().toLowerCase(java.util.Locale.ROOT) : "harmony";
-        String operation = req != null && req.get("operation") != null ? String.valueOf(req.get("operation")).trim().toLowerCase(java.util.Locale.ROOT) : "humanize";
-        if (projectId.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
+    public Map<String, Object> transformMidiTrack(@RequestBody(required = false) Map<String, Object> req) {
+        if (req == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Request body is required");
+        }
+        String projectId = requireValidProjectId(req.get("project_id") != null ? String.valueOf(req.get("project_id")) : null);
+        String trackId = req.get("track_id") != null ? String.valueOf(req.get("track_id")).trim().toLowerCase(java.util.Locale.ROOT) : "harmony";
+        String operation = req.get("operation") != null ? String.valueOf(req.get("operation")).trim().toLowerCase(java.util.Locale.ROOT) : "humanize";
+
+        if ("drum_fill".equals(operation) && !"drums".equals(trackId)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Operation 'drum_fill' is only supported on the 'drums' track.");
+        }
+        if (("revoice".equals(operation) || "arpeggiate".equals(operation)) && "drums".equals(trackId)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Operation '" + operation + "' is not supported on the 'drums' track.");
         }
 
         Optional<ProjectState> existingOpt = projectAccess.findOrRehydrate(projectId);
@@ -561,18 +584,21 @@ public class StudioController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Track '" + trackId + "' is locked.");
         }
 
-        double swingPct = req.get("swing_pct") instanceof Number n ? n.doubleValue() : ("swing".equals(operation) ? 35.0 : 18.0);
-        double timingMs = req.get("timing_ms") instanceof Number n ? n.doubleValue() : 12.0;
-        int velJitter = req.get("velocity_range") instanceof Number n ? n.intValue() : 8;
+        double swingPct = requireFiniteParam(req.get("swing_pct"), "swing_pct", "swing".equals(operation) ? 35.0 : 18.0);
+        double timingMs = requireFiniteParam(req.get("timing_ms"), "timing_ms", 12.0);
+        double velRangeRaw = requireFiniteParam(req.get("velocity_range"), "velocity_range", 8.0);
+        int velJitter = Math.max(0, Math.min(28, (int) Math.round(velRangeRaw)));
         String arpPattern = req.get("arp_pattern") instanceof String s ? s : "up_down";
         String voicingStyle = req.get("voicing_style") instanceof String s ? s : "drop2";
 
-        double bpm = state.getAnalysis() != null && state.getAnalysis().getBpm() > 0 ? state.getAnalysis().getBpm() : 100.0;
-        double timingBeats = Math.max(0.0, (timingMs / 1000.0) * (bpm / 60.0));
+        double rawBpm = state.getAnalysis() != null ? state.getAnalysis().getBpm() : 100.0;
+        double bpm = (Double.isFinite(rawBpm) && rawBpm > 0.0) ? rawBpm : 100.0;
+        double timingBeats = Math.max(0.0, (Math.max(0.0, timingMs) / 1000.0) * (bpm / 60.0));
         int beatsPerBar = com.aimusic.studio.agents.MusicTheory.beatsPerBarFromTs(
                 state.getAnalysis() != null ? state.getAnalysis().getTimeSignature() : "4/4");
         int totalBars = state.getSongStructure() != null ? Math.max(1, state.getSongStructure().getTotalBars()) : 8;
 
+        java.util.List<com.aimusic.studio.model.MidiNote> existingNotes = track.getNotes();
         java.util.List<com.aimusic.studio.model.MidiNote> nextNotes;
         String summary;
         switch (operation) {
@@ -583,29 +609,34 @@ public class StudioController {
                 summary = "Đã tạo Arpeggio (" + arpPattern + ") cho track " + trackId + ".";
             }
             case "revoice" -> {
-                nextNotes = com.aimusic.studio.agents.MidiHumanizer.revoiceChords(track.getNotes(), voicingStyle);
+                nextNotes = com.aimusic.studio.agents.MidiHumanizer.revoiceChords(existingNotes, voicingStyle);
                 summary = "Đã chuyển thế bấm hợp âm (" + voicingStyle + ") cho track " + trackId + ".";
             }
             case "drum_fill" -> {
                 java.util.List<com.aimusic.studio.model.SongSection> secs = state.getSongStructure() != null
                         ? state.getSongStructure().getSections() : java.util.List.of();
                 String genre = state.getConfig() != null ? state.getConfig().getGenre() : "Pop";
-                nextNotes = com.aimusic.studio.agents.MidiHumanizer.addSectionTurnaroundFills(track.getNotes(), secs, beatsPerBar, genre);
+                nextNotes = com.aimusic.studio.agents.MidiHumanizer.addSectionTurnaroundFills(existingNotes, secs, beatsPerBar, genre);
                 summary = "Đã thêm Drum Turnaround Fill chuyển đoạn cho track " + trackId + ".";
             }
             case "humanize", "swing" -> {
                 long seed = System.currentTimeMillis() ^ trackId.hashCode();
-                nextNotes = com.aimusic.studio.agents.MidiHumanizer.humanize(track.getNotes(), swingPct, timingBeats, velJitter, seed);
+                nextNotes = com.aimusic.studio.agents.MidiHumanizer.humanize(existingNotes, swingPct, timingBeats, velJitter, seed, beatsPerBar);
                 summary = String.format(java.util.Locale.ROOT, "Đã Humanize & Swing %.0f%% cho track %s.", swingPct, trackId);
             }
             default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported midi-transform operation: " + operation);
         }
 
-        existingOpt.ifPresent(prev -> store.pushUndo(projectId, prev));
-        track.setNotes(new java.util.ArrayList<>(nextNotes));
-        state.setVersion(state.getVersion() + 1);
-        ProjectState saved = store.saveProject(state);
-        projectAccess.mirrorToCloud(saved, null);
+        boolean emptyNoOp = ("humanize".equals(operation) || "swing".equals(operation) || "revoice".equals(operation))
+                && (existingNotes == null || existingNotes.isEmpty());
+        ProjectState saved = state;
+        if (!emptyNoOp) {
+            existingOpt.ifPresent(prev -> store.pushUndo(projectId, prev));
+            track.setNotes(new java.util.ArrayList<>(nextNotes));
+            state.setVersion(state.getVersion() + 1);
+            saved = store.saveProject(state);
+            projectAccess.mirrorToCloud(saved, null);
+        }
 
         Map<String, Object> out = new java.util.LinkedHashMap<>();
         out.put("project_id", projectId);
@@ -615,6 +646,71 @@ public class StudioController {
         out.put("summary", summary);
         out.put("project_state", saved);
         return out;
+    }
+
+    private static String requireValidProjectId(String rawProjectId) {
+        if (rawProjectId == null || rawProjectId.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
+        }
+        String trimmed = rawProjectId.trim();
+        if (!PROJECT_ID_PATTERN.matcher(trimmed).matches()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid project_id format");
+        }
+        return trimmed;
+    }
+
+    private static double requireFiniteParam(Object raw, String field, double fallback) {
+        if (raw == null) return fallback;
+        if (!(raw instanceof Number num)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, field + " must be a number");
+        }
+        double val = num.doubleValue();
+        if (!Double.isFinite(val)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, field + " must be a finite number");
+        }
+        return val;
+    }
+
+    private static String validateChatAudioMimeAndMagic(byte[] bytes, String rawContentType) {
+        String normalizedMime = rawContentType != null ? rawContentType.split(";")[0].trim().toLowerCase(Locale.ROOT) : "";
+        if (!normalizedMime.isEmpty() && !ALLOWED_CHAT_AUDIO_MIMES.contains(normalizedMime)) {
+            throw new AudioValidationException("Unsupported chat audio MIME type: " + normalizedMime, HttpStatus.BAD_REQUEST);
+        }
+        if (bytes == null || bytes.length < 4) {
+            throw new AudioValidationException("Invalid or truncated chat audio file.", HttpStatus.BAD_REQUEST);
+        }
+        String detectedMime = detectAudioMagicMime(bytes);
+        if (detectedMime == null) {
+            throw new AudioValidationException("Unrecognized audio file header.", HttpStatus.BAD_REQUEST);
+        }
+        if (normalizedMime.isEmpty() || "application/octet-stream".equals(normalizedMime)) {
+            return detectedMime;
+        }
+        return normalizedMime;
+    }
+
+    private static String detectAudioMagicMime(byte[] b) {
+        if (b.length >= 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F'
+                && b[8] == 'W' && b[9] == 'A' && b[10] == 'V' && b[11] == 'E') {
+            return "audio/wav";
+        }
+        if ((b[0] == 'I' && b[1] == 'D' && b[2] == '3')
+                || ((b[0] & 0xFF) == 0xFF && (b[1] & 0xE0) == 0xE0)) {
+            return "audio/mpeg";
+        }
+        if (b[0] == 'f' && b[1] == 'L' && b[2] == 'a' && b[3] == 'C') {
+            return "audio/flac";
+        }
+        if (b[0] == 'O' && b[1] == 'g' && b[2] == 'g' && b[3] == 'S') {
+            return "audio/ogg";
+        }
+        if (b.length >= 8 && b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p') {
+            return "audio/mp4";
+        }
+        if ((b[0] & 0xFF) == 0x1A && (b[1] & 0xFF) == 0x45 && (b[2] & 0xFF) == 0xDF && (b[3] & 0xFF) == 0xA3) {
+            return "audio/webm";
+        }
+        return null;
     }
 
     private String preferredVocalSourceSlot(ProjectState state) {

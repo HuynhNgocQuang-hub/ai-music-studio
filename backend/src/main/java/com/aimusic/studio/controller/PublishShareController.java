@@ -90,7 +90,7 @@ public class PublishShareController {
         }
 
         Map<String, TrackState> tracks = project.getTracks();
-        if (tracks != null && !tracks.isEmpty() && tracks.values().stream().allMatch(TrackState::isMute)) {
+        if (tracks != null && !tracks.isEmpty() && tracks.values().stream().allMatch(t -> t == null || t.isMute())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "All tracks are muted; unmute at least one track before publishing.");
         }
@@ -112,11 +112,14 @@ public class PublishShareController {
                 ? g.trim() : (project.getConfig() != null ? project.getConfig().getGenre() : "Pop");
         boolean applyMastering = !(body != null && Boolean.FALSE.equals(body.get("apply_mastering")));
         if (body != null && body.get("target_lufs") instanceof Number tl) {
-            double clampedLufs = Math.max(-20.0, Math.min(-8.0, tl.doubleValue()));
-            if (project.getMastering() == null) {
-                project.setMastering(new com.aimusic.studio.model.MasteringSettings());
+            double targetLufsVal = tl.doubleValue();
+            if (Double.isFinite(targetLufsVal)) {
+                double clampedLufs = Math.max(-20.0, Math.min(-8.0, targetLufsVal));
+                if (project.getMastering() == null) {
+                    project.setMastering(new com.aimusic.studio.model.MasteringSettings());
+                }
+                project.getMastering().setTargetLufs(clampedLufs);
             }
-            project.getMastering().setTargetLufs(clampedLufs);
         }
 
         MasterAudioExportService.ExportResult exported = masterAudioExportService.renderMasterAudio(
@@ -133,7 +136,7 @@ public class PublishShareController {
         quotaService.consumeExportQuota(principal, AuthContextHolder.getActorQuotaKey(), masterBytes.length + aimusicBytes.length);
 
         String shareSlug = (project.getShareSlug() != null && !project.getShareSlug().isBlank())
-                ? project.getShareSlug().replaceAll("[^a-z0-9-]", "-").replaceAll("-+", "-").replaceAll("^-|-$", "")
+                ? project.getShareSlug().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9-]", "-").replaceAll("-+", "-").replaceAll("^-|-$", "")
                 : buildSlug(title, projectId);
         if (shareSlug.isBlank()) {
             shareSlug = buildSlug(title, projectId);
@@ -305,7 +308,8 @@ public class PublishShareController {
         if (text.length() > 500) {
             text = text.substring(0, 500);
         }
-        double ts = body.get("timestamp_sec") instanceof Number n ? Math.max(0.0, n.doubleValue()) : 0.0;
+        double ts = (body.get("timestamp_sec") instanceof Number n && Double.isFinite(n.doubleValue()))
+                ? Math.max(0.0, n.doubleValue()) : 0.0;
         Integer bar = body.get("bar_number") instanceof Number bn ? Math.max(1, bn.intValue()) : null;
         UserPrincipal caller = AuthContextHolder.get();
         String customName = body.get("author_name") instanceof String an && !an.isBlank() ? an.trim() : null;

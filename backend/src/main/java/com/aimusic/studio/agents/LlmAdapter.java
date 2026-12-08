@@ -115,18 +115,27 @@ public class LlmAdapter {
         }
     }
 
+    private static String sanitizeApiKey(String key) {
+        if (key == null) return "";
+        String trimmed = key.trim();
+        if (trimmed.indexOf('\r') >= 0 || trimmed.indexOf('\n') >= 0) {
+            return "";
+        }
+        return trimmed;
+    }
+
     public String effectiveGeminiKey() {
         LlmContextHolder.LlmOverrides ctx = LlmContextHolder.get();
-        if (ctx != null && ctx.geminiApiKey() != null) return ctx.geminiApiKey();
-        if (configuredGeminiKey != null) return configuredGeminiKey;
-        return properties.getGeminiApiKey();
+        if (ctx != null && ctx.geminiApiKey() != null) return sanitizeApiKey(ctx.geminiApiKey());
+        if (configuredGeminiKey != null) return sanitizeApiKey(configuredGeminiKey);
+        return sanitizeApiKey(properties.getGeminiApiKey());
     }
 
     public String effectiveOpenaiKey() {
         LlmContextHolder.LlmOverrides ctx = LlmContextHolder.get();
-        if (ctx != null && ctx.openaiApiKey() != null) return ctx.openaiApiKey();
-        if (configuredOpenaiKey != null) return configuredOpenaiKey;
-        return properties.getOpenaiApiKey();
+        if (ctx != null && ctx.openaiApiKey() != null) return sanitizeApiKey(ctx.openaiApiKey());
+        if (configuredOpenaiKey != null) return sanitizeApiKey(configuredOpenaiKey);
+        return sanitizeApiKey(properties.getOpenaiApiKey());
     }
 
     private String apiKeyFor(Provider provider) {
@@ -151,6 +160,7 @@ public class LlmAdapter {
     public static boolean isValidKey(String key) {
         if (key == null) return false;
         String cleaned = key.trim();
+        if (cleaned.indexOf('\r') >= 0 || cleaned.indexOf('\n') >= 0) return false;
         if (cleaned.length() < 8) return false;
         String lowered = cleaned.toLowerCase(Locale.ROOT);
         for (String prefix : PLACEHOLDER_PREFIXES) {
@@ -183,9 +193,7 @@ public class LlmAdapter {
             }
         }
         if (ctx != null && ctx.defaultProvider() != null && !ctx.defaultProvider().isBlank()) {
-            Provider hp = Provider.fromString(ctx.defaultProvider());
-            if (hp == Provider.MOCK) return Provider.MOCK;
-            candidates.add(hp);
+            candidates.add(Provider.fromString(ctx.defaultProvider()));
         }
 
         if (normRole != null) {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import math
 import os
 import shutil
 import zipfile
@@ -32,10 +33,12 @@ def peak_dbfs(audio: np.ndarray) -> float:
     """Compute peak sample level in dBFS."""
     if audio.size == 0:
         return -120.0
-    peak = float(np.max(np.abs(audio)))
-    if peak <= 1e-12:
+    clean = np.nan_to_num(audio, nan=0.0, posinf=0.0, neginf=0.0)
+    peak = float(np.max(np.abs(clean)))
+    if not math.isfinite(peak) or peak <= 1e-12:
         return -120.0
-    return 20.0 * float(np.log10(peak))
+    val = 20.0 * float(np.log10(peak))
+    return val if math.isfinite(val) else -120.0
 
 
 def compute_rms_envelope(
@@ -44,12 +47,20 @@ def compute_rms_envelope(
     window_ms: float = 20.0,
 ) -> np.ndarray:
     """Compute causal moving-average RMS envelope in pure vectorized NumPy."""
-    n = len(signal)
+    arr = np.nan_to_num(np.asarray(signal, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+    if arr.ndim == 0:
+        arr = arr.reshape(1)
+    elif arr.ndim == 2:
+        arr = np.mean(arr, axis=1)
+    elif arr.ndim > 2:
+        arr = arr.reshape(-1)
+    n = len(arr)
     if n == 0:
         return np.zeros(0, dtype=np.float32)
-    win = max(1, int(round((window_ms / 1000.0) * max(1, sample_rate))))
-    win = min(win, n)
-    sq = np.square(signal.astype(np.float64))
+    safe_win_ms = float(window_ms) if math.isfinite(window_ms) and window_ms > 0.0 else 20.0
+    safe_sr = max(1, int(sample_rate)) if math.isfinite(sample_rate) and sample_rate > 0 else 44100
+    win = max(1, min(n, int(round((safe_win_ms / 1000.0) * safe_sr))))
+    sq = np.square(arr)
     if win <= 1:
         return np.sqrt(sq).astype(np.float32)
     csum = np.empty(n + 1, dtype=np.float64)
@@ -59,20 +70,22 @@ def compute_rms_envelope(
     ends = np.arange(1, n + 1)
     counts = (ends - starts).astype(np.float64)
     rms = np.sqrt(np.maximum(0.0, (csum[ends] - csum[starts]) / counts))
-    return rms.astype(np.float32)
+    return np.nan_to_num(rms, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
 
 
 def apply_stereo_width(stereo: np.ndarray, width: float = 1.0) -> np.ndarray:
     """Adjust M/S stereo width on an (N, 2) array (0=mono, 1=unchanged, 2=wide)."""
-    w = float(np.clip(width, 0.0, 2.0))
-    if stereo.size == 0 or stereo.ndim != 2 or stereo.shape[1] < 2 or abs(w - 1.0) < 0.01:
-        return stereo.astype(np.float32, copy=False)
-    mid = 0.5 * (stereo[:, 0] + stereo[:, 1])
-    side = 0.5 * (stereo[:, 0] - stereo[:, 1]) * w
-    out = stereo.astype(np.float32, copy=True)
+    safe_width = float(width) if math.isfinite(width) else 1.0
+    w = float(np.clip(safe_width, 0.0, 2.0))
+    clean = np.nan_to_num(np.asarray(stereo, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    if clean.size == 0 or clean.ndim != 2 or clean.shape[1] < 2 or abs(w - 1.0) < 0.01:
+        return clean.astype(np.float32, copy=False)
+    mid = 0.5 * (clean[:, 0] + clean[:, 1])
+    side = 0.5 * (clean[:, 0] - clean[:, 1]) * w
+    out = clean.astype(np.float32, copy=True)
     out[:, 0] = mid + side
     out[:, 1] = mid - side
-    return out
+    return np.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
 
 
 def apply_soft_saturation(
@@ -82,14 +95,19 @@ def apply_soft_saturation(
     max_wet: float = 0.65,
 ) -> np.ndarray:
     """Apply soft tanh harmonic saturation blended with dry signal."""
-    amt = float(np.clip(amount, 0.0, 1.0))
-    if amt <= 0.01 or audio.size == 0:
-        return audio
-    drive = 1.0 + amt * max_drive
+    clean = np.nan_to_num(np.asarray(audio, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    safe_amount = float(amount) if math.isfinite(amount) else 0.0
+    amt = float(np.clip(safe_amount, 0.0, 1.0))
+    if amt <= 0.01 or clean.size == 0:
+        return clean.astype(np.float32, copy=False)
+    safe_drive = float(max_drive) if math.isfinite(max_drive) and max_drive >= 0.0 else 3.5
+    safe_wet = float(np.clip(float(max_wet) if math.isfinite(max_wet) else 0.65, 0.0, 1.0))
+    drive = 1.0 + amt * safe_drive
     norm = max(float(np.tanh(drive)), 1e-6)
-    sat = np.tanh(audio * drive) / norm
-    wet = max_wet * amt
-    return ((1.0 - wet) * audio + wet * sat).astype(np.float32)
+    sat = np.tanh(clean * drive) / norm
+    wet = safe_wet * amt
+    out = (1.0 - wet) * clean + wet * sat
+    return np.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
 
 
 def compute_compressor_gain(
@@ -100,11 +118,16 @@ def compute_compressor_gain(
     window_ms: float = 15.0,
 ) -> np.ndarray:
     """Compute vectorized feedforward RMS compressor linear gain array (<= 1.0)."""
+    safe_thresh = float(threshold_db) if math.isfinite(threshold_db) else -18.0
+    safe_ratio = max(1.0, min(100.0, float(ratio) if math.isfinite(ratio) else 1.0))
     env = compute_rms_envelope(mono_ref, sample_rate=sample_rate, window_ms=window_ms)
+    if env.size == 0:
+        return env
     env_db = 20.0 * np.log10(np.maximum(env, 1e-7))
-    over_db = np.maximum(0.0, env_db - threshold_db)
-    gr_db = over_db * (1.0 - 1.0 / max(ratio, 1.0))
-    return np.power(10.0, -gr_db / 20.0).astype(np.float32)
+    over_db = np.maximum(0.0, env_db - safe_thresh)
+    gr_db = over_db * (1.0 - 1.0 / safe_ratio)
+    gain = np.power(10.0, -gr_db / 20.0)
+    return np.nan_to_num(gain, nan=1.0, posinf=1.0, neginf=1.0).astype(np.float32)
 
 
 def apply_master_bus_fx(
@@ -116,15 +139,15 @@ def apply_master_bus_fx(
 ) -> np.ndarray:
     """Apply Master Bus warmth, stereo width, and glue compression before limiting."""
     if audio.size == 0:
-        return audio.astype(np.float32)
+        return np.zeros(audio.shape, dtype=np.float32)
 
-    x = np.nan_to_num(audio, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=True)
+    x = np.nan_to_num(np.asarray(audio, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=True)
     if x.ndim not in (1, 2):
         return x
 
-    comp = float(np.clip(comp_amount, 0.0, 1.0))
-    width = float(np.clip(stereo_width, 0.0, 2.0))
-    warm = float(np.clip(warmth, 0.0, 1.0))
+    comp = float(np.clip(float(comp_amount) if math.isfinite(comp_amount) else 0.0, 0.0, 1.0))
+    width = float(np.clip(float(stereo_width) if math.isfinite(stereo_width) else 1.0, 0.0, 2.0))
+    warm = float(np.clip(float(warmth) if math.isfinite(warmth) else 0.0, 0.0, 1.0))
     if comp <= 0.01 and abs(width - 1.0) < 0.01 and warm <= 0.01:
         return x
 
@@ -156,17 +179,20 @@ def apply_master_limiter(
 ) -> np.ndarray:
     """Apply gentle loudness leveling and strict Master Limiter (<= -1.0 dBFS)."""
     if audio.size == 0:
-        return audio.astype(np.float32)
+        return np.zeros(audio.shape, dtype=np.float32)
 
-    safe_ceiling_db = min(float(ceiling_db), -1.0)
+    raw_ceil = float(ceiling_db) if math.isfinite(ceiling_db) else DEFAULT_CEILING_DB
+    safe_ceiling_db = max(-60.0, min(raw_ceil, -1.0))
+    raw_lufs = float(target_lufs) if math.isfinite(target_lufs) else DEFAULT_TARGET_LUFS
+    safe_target_lufs = float(np.clip(raw_lufs, -30.0, -5.0))
     ceiling_linear = float(10.0 ** (safe_ceiling_db / 20.0))
 
-    x = np.nan_to_num(audio, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=True)
+    x = np.nan_to_num(np.asarray(audio, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=True)
 
     rms = float(np.sqrt(np.mean(x**2)))
-    if rms > 1e-5:
+    if math.isfinite(rms) and rms > 1e-5:
         rms_db = 20.0 * float(np.log10(rms))
-        desired_gain_db = float(np.clip(target_lufs - rms_db, -12.0, 12.0))
+        desired_gain_db = float(np.clip(safe_target_lufs - rms_db, -12.0, 12.0))
         x = x * float(10.0 ** (desired_gain_db / 20.0))
 
     if Pedalboard is not None and Limiter is not None:
@@ -179,13 +205,14 @@ def apply_master_limiter(
         except Exception:
             pass
 
+    x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
     peak = float(np.max(np.abs(x)))
     if peak > ceiling_linear:
         drive = x / ceiling_linear
         x = np.tanh(drive) * ceiling_linear
 
     hard_cap = ceiling_linear * 0.995
-    x = np.clip(x, -hard_cap, hard_cap).astype(np.float32)
+    x = np.clip(np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0), -hard_cap, hard_cap).astype(np.float32)
     return x
 
 
@@ -311,7 +338,7 @@ def export_midi(project: ProjectState) -> bytes:
     num, den = 4, 4
     try:
         parts = project.analysis.time_signature.split("/")
-        num, den = max(1, int(parts[0])), int(parts[1])
+        num, den = max(1, min(255, int(parts[0]))), int(parts[1])
         if den not in (1, 2, 4, 8, 16, 32):
             den = 4
     except Exception:
@@ -335,15 +362,29 @@ def export_midi(project: ProjectState) -> bytes:
     mid.tracks.append(meta_track)
 
     channel_map = {"drums": 9, "bass": 1, "harmony": 2, "lead": 3}
+    used_channels: set[int] = set()
+    for tname, trk in project.tracks.items():
+        norm_name = tname.strip().lower()
+        if norm_name in channel_map and (trk.type == "midi" or norm_name == "vocal"):
+            used_channels.add(channel_map[norm_name])
+    fallback_pool = [0, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 1]
+
+    from app.services.renderer import INSTRUMENT_PROGRAMS
 
     for track_name, track in project.tracks.items():
-        if track.type != "midi" and track_name != "vocal":
+        norm_name = track_name.strip().lower()
+        if track.type != "midi" and norm_name != "vocal":
             continue
         notes = track.notes if track.type == "midi" else project.analysis.raw_melody_midi
         if not notes:
             continue
 
-        ch = channel_map.get(track_name, 0)
+        if norm_name in channel_map:
+            ch = channel_map[norm_name]
+        else:
+            ch = next((c for c in fallback_pool if c not in used_channels), 0)
+            used_channels.add(ch)
+
         events: list[tuple[int, int, mido.Message]] = []
         for n in notes:
             start_tick = max(0, int(round(n.start_beat * mid.ticks_per_beat * beat_scale)))
@@ -356,9 +397,12 @@ def export_midi(project: ProjectState) -> bytes:
         events.sort(key=lambda item: (item[0], item[1]))
         midi_track = mido.MidiTrack()
         midi_track.append(mido.MetaMessage("track_name", name=track_name, time=0))
-        if ch != 9:
-            from app.services.renderer import INSTRUMENT_PROGRAMS
-            inst_key = (track.instrument or "").strip().lower()
+        inst_key = (track.instrument or "").strip().lower()
+        if ch == 9:
+            if inst_key in INSTRUMENT_PROGRAMS:
+                program = int(INSTRUMENT_PROGRAMS[inst_key])
+                midi_track.append(mido.Message("program_change", channel=9, program=program, time=0))
+        else:
             program = int(INSTRUMENT_PROGRAMS.get(inst_key, 0))
             midi_track.append(mido.Message("program_change", channel=ch, program=program, time=0))
         prev_tick = 0

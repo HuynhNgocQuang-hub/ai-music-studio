@@ -184,14 +184,18 @@ public class ProjectsController {
     public ProjectState syncProject(
             @PathVariable("projectId") String projectId,
             @RequestParam(value = "collab", required = false) String collabCode,
-            @RequestBody ProjectState payload
+            @RequestBody(required = false) ProjectState payload
     ) {
+        if (payload == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Project payload is required.");
+        }
         Optional<ProjectState> existing = projectAccess.findOrRehydrate(projectId);
         boolean isInvited = collabRoomService != null && collabRoomService.isValidInvite(projectId, collabCode);
+        if (existing.isPresent() && !isInvited) {
+            projectAccess.requireWriteAccess(existing.get(), "Cannot overwrite another creator's project.");
+        }
+        validateReferencedAudioAssets(projectId, payload);
         if (existing.isPresent()) {
-            if (!isInvited) {
-                projectAccess.requireWriteAccess(existing.get(), "Cannot overwrite another creator's project.");
-            }
             store.pushUndo(projectId, existing.get());
         }
 
@@ -240,9 +244,8 @@ public class ProjectsController {
         Set<String> audioRefsToDelete = new LinkedHashSet<>();
         existing.ifPresent(p -> audioRefsToDelete.addAll(store.collectAudioRefs(p)));
         for (String ref : audioRefsToDelete) {
-            if (ref != null && (ref.contains("/" + projectId + ".")
-                    || ref.contains("/" + projectId + "_")
-                    || ref.contains("/" + projectId + "/"))) {
+            String refPid = AudioController.extractProjectIdFromAudioRef(ref);
+            if (projectId.equals(refPid)) {
                 store.deleteAudioBytes(ref);
             }
         }
@@ -283,7 +286,7 @@ public class ProjectsController {
         ProjectState project = getProject(projectId, null);
 
         Map<String, TrackState> tracks = project.getTracks();
-        if (tracks != null && !tracks.isEmpty() && tracks.values().stream().allMatch(TrackState::isMute)) {
+        if (tracks != null && !tracks.isEmpty() && tracks.values().stream().allMatch(t -> t == null || t.isMute())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "All tracks are muted; unmute at least one track before exporting.");
         }
@@ -297,7 +300,7 @@ public class ProjectsController {
         String genre = (req.getGenre() != null && !req.getGenre().isBlank())
                 ? req.getGenre().trim()
                 : (project.getConfig() != null ? project.getConfig().getGenre() : "Pop");
-        if (req.getTargetLufs() != null && project.getMastering() != null) {
+        if (req.getTargetLufs() != null && Double.isFinite(req.getTargetLufs()) && project.getMastering() != null) {
             double clamped = Math.max(-20.0, Math.min(-8.0, req.getTargetLufs()));
             project.getMastering().setTargetLufs(clamped);
         }
@@ -367,6 +370,20 @@ public class ProjectsController {
         );
         projectAccess.mirrorToCloud(imported, null);
         return imported;
+    }
+
+    private void validateReferencedAudioAssets(String projectId, ProjectState payload) {
+        for (String ref : store.collectAudioRefs(payload)) {
+            if (ref.contains("..")) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid audio asset reference.");
+            }
+            String refPid = AudioController.extractProjectIdFromAudioRef(ref);
+            if (refPid != null && !refPid.equals(projectId)) {
+                projectAccess.findOrRehydrate(refPid).ifPresent(refProject ->
+                        projectAccess.requireReadAccess(refProject,
+                                "Cannot reference audio assets from another creator's private project."));
+            }
+        }
     }
 
     private static boolean matchesFilter(ProjectState p, String search, String genre, String keyFilter) {

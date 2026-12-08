@@ -28,8 +28,8 @@ from app.services.autotune import apply_autotune, apply_preset
 from app.services.denoise import (
     MAX_UPLOAD_MB,
     AudioValidationError,
+    decode_wav_bytes,
     denoise_and_trim,
-    normalize_to_wav_bytes,
     validate_and_decode_audio,
 )
 from app.services.exporter import export_mp3, export_stems_zip, export_wav, peak_dbfs
@@ -48,14 +48,17 @@ def _has_module(name: str) -> bool:
 
 
 MAX_WORKER_UPLOAD_BYTES = (MAX_UPLOAD_MB + 2) * 1024 * 1024
+MAX_B64_ASSET_COUNT = 64
+MAX_TOTAL_DECODED_ASSETS_BYTES = 256 * 1024 * 1024
 
 
-async def _read_upload_bounded(upload: UploadFile, max_bytes: int = MAX_WORKER_UPLOAD_BYTES) -> bytes:
+def _read_upload_bounded(upload: UploadFile, max_bytes: int = MAX_WORKER_UPLOAD_BYTES) -> bytes:
     """Read multipart upload incrementally and abort early before OOM if payload exceeds max_bytes."""
+    upload.file.seek(0)
     chunks: list[bytes] = []
     total = 0
     while True:
-        chunk = await upload.read(1024 * 1024)
+        chunk = upload.file.read(1024 * 1024)
         if not chunk:
             break
         total += len(chunk)
@@ -69,14 +72,38 @@ async def _read_upload_bounded(upload: UploadFile, max_bytes: int = MAX_WORKER_U
 
 
 def _decode_assets_b64(assets_b64: dict[str, str]) -> dict[str, bytes]:
+    if len(assets_b64) > MAX_B64_ASSET_COUNT:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Too many audio assets ({len(assets_b64)} > {MAX_B64_ASSET_COUNT}).",
+        )
+    max_b64_chars = (MAX_WORKER_UPLOAD_BYTES * 4) // 3 + 16
     decoded: dict[str, bytes] = {}
+    total_bytes = 0
     for ref, b64 in assets_b64.items():
         if not b64:
             continue
+        if len(b64) > max_b64_chars:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Audio asset '{ref}' exceeds maximum allowed size ({MAX_UPLOAD_MB} MB).",
+            )
         try:
-            decoded[ref] = base64.b64decode(b64, validate=True)
+            raw = base64.b64decode(b64, validate=True)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Invalid base64 audio asset for '{ref}': {exc}") from exc
+        if len(raw) > MAX_WORKER_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Audio asset '{ref}' exceeds maximum allowed size ({MAX_UPLOAD_MB} MB).",
+            )
+        total_bytes += len(raw)
+        if total_bytes > MAX_TOTAL_DECODED_ASSETS_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Total decoded audio assets exceed worker memory limit.",
+            )
+        decoded[ref] = raw
     return decoded
 
 
@@ -102,7 +129,7 @@ def health() -> dict[str, Any]:
 
 
 @app.post("/internal/audio/denoise", response_model=DenoiseWorkerResponse)
-async def internal_denoise(
+def internal_denoise(
     file: UploadFile = File(...),
     enable_denoise: bool = Form(default=True),
     auto_trim: bool = Form(default=True),
@@ -110,7 +137,7 @@ async def internal_denoise(
     validate_upload: bool = Form(default=False),
 ) -> DenoiseWorkerResponse:
     """Decode uploaded audio, optionally validate upload constraints, denoise, and auto-trim."""
-    raw_bytes = await _read_upload_bounded(file)
+    raw_bytes = _read_upload_bounded(file)
     filename = file.filename or "audio.wav"
     warnings: list[str] = []
 
@@ -119,7 +146,11 @@ async def internal_denoise(
             wav_bytes, val_meta = validate_and_decode_audio(raw_bytes, filename=filename)
             warnings.extend(val_meta.get("warnings") or [])
         else:
-            wav_bytes = normalize_to_wav_bytes(raw_bytes, filename=filename)
+            wav_bytes, _ = validate_and_decode_audio(
+                raw_bytes,
+                filename=filename,
+                min_duration_sec=0.05,
+            )
     except AudioValidationError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
@@ -144,16 +175,20 @@ async def internal_denoise(
 
 
 @app.post("/internal/audio/analyze", response_model=AnalyzeWorkerResponse)
-async def internal_analyze(
+def internal_analyze(
     file: UploadFile = File(...),
     bpm_override: Optional[float] = Form(default=None),
     key_override: Optional[str] = Form(default=None),
     scale_override: Optional[str] = Form(default=None),
 ) -> AnalyzeWorkerResponse:
     """Extract BPM, key/scale, bars, duration, and symbolic raw_melody_midi."""
-    raw_bytes = await _read_upload_bounded(file)
+    raw_bytes = _read_upload_bounded(file)
     try:
-        wav_bytes = normalize_to_wav_bytes(raw_bytes, filename=file.filename or "audio.wav")
+        wav_bytes, _ = validate_and_decode_audio(
+            raw_bytes,
+            filename=file.filename or "audio.wav",
+            min_duration_sec=0.05,
+        )
     except AudioValidationError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
@@ -167,7 +202,7 @@ async def internal_analyze(
 
 
 @app.post("/internal/audio/autotune", response_model=AutotuneWorkerResponse)
-async def internal_autotune(
+def internal_autotune(
     file: UploadFile = File(...),
     settings_json: Optional[str] = Form(default=None),
     preset: Optional[str] = Form(default=None),
@@ -180,9 +215,13 @@ async def internal_autotune(
     auto_follow_project_key: bool = Form(default=True),
 ) -> AutotuneWorkerResponse:
     """Apply scale-aware Auto-Tune DSP preserving duration and t=0 alignment."""
-    raw_bytes = await _read_upload_bounded(file)
+    raw_bytes = _read_upload_bounded(file)
     try:
-        wav_bytes = normalize_to_wav_bytes(raw_bytes, filename=file.filename or "audio.wav")
+        wav_bytes, _ = validate_and_decode_audio(
+            raw_bytes,
+            filename=file.filename or "audio.wav",
+            min_duration_sec=0.05,
+        )
     except AudioValidationError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
@@ -202,6 +241,8 @@ async def internal_autotune(
         }
         if preset is not None:
             payload["preset"] = preset
+        elif enabled is True:
+            payload["preset"] = "natural"
         if enabled is not None:
             payload["enabled"] = enabled
         if retune_speed_ms is not None:
@@ -216,8 +257,6 @@ async def internal_autotune(
             raise HTTPException(status_code=400, detail=f"Invalid autotune settings: {exc}") from exc
 
     tuned_bytes, effective, sr = apply_autotune(wav_bytes, at_settings)
-    from app.services.denoise import decode_wav_bytes
-
     tuned_samples, _ = decode_wav_bytes(tuned_bytes)
     duration_sec = round(len(tuned_samples) / sr, 3)
 
@@ -241,7 +280,7 @@ def internal_render(req: RenderRequest) -> Response:
             apply_mastering=req.apply_mastering,
             sample_rate=req.sample_rate,
         )
-    except ValueError as exc:
+    except (ValueError, sf.SoundFileError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     wav_bytes = export_wav(mix, sample_rate=sr)
@@ -269,7 +308,7 @@ def internal_export(req: ExportRequest) -> Response:
             apply_mastering=req.apply_mastering,
             sample_rate=req.sample_rate,
         )
-    except ValueError as exc:
+    except (ValueError, sf.SoundFileError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     raw_pid = req.project.project_id or "project"
@@ -322,7 +361,10 @@ def internal_export(req: ExportRequest) -> Response:
         }
         from app.services.exporter import export_flac
 
-        data = export_flac(mix, sample_rate=sr, metadata=tags)
+        try:
+            data = export_flac(mix, sample_rate=sr, metadata=tags)
+        except (RuntimeError, sf.SoundFileError, ValueError, OSError) as exc:
+            raise HTTPException(status_code=503, detail=f"FLAC encoding failed: {exc}") from exc
         return Response(
             content=data,
             media_type="audio/flac",
@@ -334,7 +376,7 @@ def internal_export(req: ExportRequest) -> Response:
 
     try:
         data = export_stems_zip(stems, sample_rate=sr)
-    except ValueError as exc:
+    except (ValueError, sf.SoundFileError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return Response(
         content=data,
@@ -347,19 +389,24 @@ def internal_export(req: ExportRequest) -> Response:
 
 
 @app.post("/internal/audio/overdub-fit-check", response_model=OverdubFitCheckResponse)
-async def internal_overdub_fit_check(
+def internal_overdub_fit_check(
     file: UploadFile = File(...),
     bpm: float = Form(default=100.0),
     key: str = Form(default="C"),
     scale: str = Form(default="major"),
 ) -> OverdubFitCheckResponse:
     """Inspect vocal overdub timing, scale pitch issues, gain levels, and one-click fixes."""
-    raw_bytes = await _read_upload_bounded(file)
+    raw_bytes = _read_upload_bounded(file)
     safe_bpm = max(20.0, min(300.0, float(bpm)))
     try:
-        result = inspect_overdub_fit(
+        wav_bytes, _ = validate_and_decode_audio(
             raw_bytes,
             filename=file.filename or "overdub.wav",
+            min_duration_sec=0.05,
+        )
+        result = inspect_overdub_fit(
+            wav_bytes,
+            filename="overdub.wav",
             bpm=safe_bpm,
             key=key,
             scale=scale,
@@ -370,11 +417,16 @@ async def internal_overdub_fit_check(
 
 
 @app.post("/internal/audio/separate-stems")
-async def internal_separate_stems(file: UploadFile = File(...)) -> dict[str, Any]:
+def internal_separate_stems(file: UploadFile = File(...)) -> dict[str, Any]:
     """Separate audio into synchronized vocal and instrumental/beat stems."""
-    raw_bytes = await _read_upload_bounded(file)
+    raw_bytes = _read_upload_bounded(file)
     try:
-        wav_bytes = normalize_to_wav_bytes(raw_bytes, filename=file.filename or "audio.wav")
+        wav_bytes, _ = validate_and_decode_audio(
+            raw_bytes,
+            filename=file.filename or "audio.wav",
+            min_duration_sec=0.05,
+            preserve_stereo=True,
+        )
         vocal_wav, beat_wav, meta = separate_vocal_and_beat(wav_bytes)
     except AudioValidationError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
@@ -389,15 +441,15 @@ async def internal_separate_stems(file: UploadFile = File(...)) -> dict[str, Any
 
 
 @app.post("/internal/audio/soundfont")
-async def internal_upload_soundfont(file: UploadFile = File(...)) -> dict[str, Any]:
+def internal_upload_soundfont(file: UploadFile = File(...)) -> dict[str, Any]:
     """Upload and activate a custom .sf2 SoundFont (<= 50 MB) for FluidSynth MIDI rendering."""
-    raw_bytes = await _read_upload_bounded(file, max_bytes=50 * 1024 * 1024)
+    raw_bytes = _read_upload_bounded(file, max_bytes=50 * 1024 * 1024)
     filename = (file.filename or "custom.sf2").strip()
     if not filename.lower().endswith(".sf2"):
         raise HTTPException(status_code=400, detail="Custom SoundFont must have .sf2 extension.")
     try:
         saved_path = save_custom_soundfont(raw_bytes)
-    except ValueError as exc:
+    except (ValueError, sf.SoundFileError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {
         "status": "ok",

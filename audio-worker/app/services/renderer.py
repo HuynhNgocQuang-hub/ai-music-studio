@@ -27,20 +27,22 @@ from app.services.exporter import (
 
 SOUNDFONT_PATH = os.getenv("SOUNDFONT_PATH", "/usr/share/sounds/sf2/FluidR3_GM.sf2")
 CUSTOM_SOUNDFONT_PATH = os.getenv("CUSTOM_SOUNDFONT_PATH", "/tmp/aimusic_custom.sf2")
+_SOUNDFONT_LOCK = threading.RLock()
 
 
 def get_effective_soundfont_path() -> str:
     """Return uploaded custom .sf2 SoundFont path when valid, otherwise default GM SoundFont."""
-    if CUSTOM_SOUNDFONT_PATH and os.path.exists(CUSTOM_SOUNDFONT_PATH) and os.path.getsize(CUSTOM_SOUNDFONT_PATH) > 1024:
-        return CUSTOM_SOUNDFONT_PATH
-    return SOUNDFONT_PATH
+    with _SOUNDFONT_LOCK:
+        if CUSTOM_SOUNDFONT_PATH and os.path.exists(CUSTOM_SOUNDFONT_PATH) and os.path.getsize(CUSTOM_SOUNDFONT_PATH) > 1024:
+            return CUSTOM_SOUNDFONT_PATH
+        return SOUNDFONT_PATH
 
 
 def has_custom_soundfont() -> bool:
-    return bool(CUSTOM_SOUNDFONT_PATH and os.path.exists(CUSTOM_SOUNDFONT_PATH) and os.path.getsize(CUSTOM_SOUNDFONT_PATH) > 1024)
-
-
-_SOUNDFONT_LOCK = threading.Lock()
+    with _SOUNDFONT_LOCK:
+        return bool(
+            CUSTOM_SOUNDFONT_PATH and os.path.exists(CUSTOM_SOUNDFONT_PATH) and os.path.getsize(CUSTOM_SOUNDFONT_PATH) > 1024
+        )
 
 
 def save_custom_soundfont(sf2_bytes: bytes) -> str:
@@ -145,12 +147,13 @@ def _synthesize_tonal_note(
     n = max(64, dur_samples)
     t = np.arange(n, dtype=np.float32) / sr
     freq = _midi_to_hz(pitch)
+    tname = track_name.strip().lower()
 
-    if track_name == "bass":
+    if tname == "bass":
         wave = 0.75 * np.sin(2.0 * np.pi * freq * t) + 0.25 * np.sin(2.0 * np.pi * 2.0 * freq * t)
         attack_s = 0.008
         release_s = min(0.08, n / sr * 0.3)
-    elif track_name == "lead":
+    elif tname == "lead":
         wave = (
             0.6 * np.sin(2.0 * np.pi * freq * t)
             + 0.25 * np.sin(2.0 * np.pi * 2.0 * freq * t)
@@ -188,14 +191,15 @@ def _synthesize_midi_track(
     if not notes:
         return buf
 
-    sec_per_beat = 60.0 / max(bpm, 1.0)
-    is_drums = track_name == "drums"
+    safe_bpm = max(20.0, min(300.0, float(bpm or 120.0)))
+    sec_per_beat = 60.0 / safe_bpm
+    is_drums = track_name.strip().lower() == "drums"
 
     for note in notes:
         start_idx = int(round(note.start_beat * sec_per_beat * sr))
         if start_idx >= total_samples or start_idx < 0:
             continue
-        dur_samples = max(64, int(round(note.duration * sec_per_beat * sr)))
+        dur_samples = max(64, min(total_samples - start_idx, int(round(note.duration * sec_per_beat * sr))))
         vel = float(np.clip(note.velocity / 127.0, 0.05, 1.0))
 
         if is_drums:
@@ -217,20 +221,20 @@ def _try_fluidsynth_render(
     sr: int,
 ) -> Optional[np.ndarray]:
     """Attempt FluidSynth rendering if binary and SoundFont exist; return None on fallback."""
-    sf_path = get_effective_soundfont_path()
-    if not track.notes or shutil.which("fluidsynth") is None or not os.path.exists(sf_path):
+    if not track.notes or shutil.which("fluidsynth") is None:
         return None
+
+    safe_bpm = max(20.0, min(300.0, float(bpm or 120.0)))
+    is_drums = track_name.strip().lower() == "drums"
+    ch = 9 if is_drums else 0
+    default_inst = "acoustic_kit" if is_drums else "grand_piano"
+    inst_key = (track.instrument or default_inst).strip().lower()
+    prog = INSTRUMENT_PROGRAMS.get(inst_key, 0)
 
     mid = mido.MidiFile(ticks_per_beat=480)
     mt = mido.MidiTrack()
-    mt.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm), time=0))
-    ch = 9 if track_name == "drums" else 0
-    if ch == 9:
-        mt.append(mido.Message("program_change", channel=9, program=0, time=0))
-    else:
-        inst_key = (track.instrument or "grand_piano").strip().lower()
-        prog = INSTRUMENT_PROGRAMS.get(inst_key, 0)
-        mt.append(mido.Message("program_change", channel=ch, program=prog, time=0))
+    mt.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(safe_bpm), time=0))
+    mt.append(mido.Message("program_change", channel=ch, program=prog, time=0))
 
     events: list[tuple[int, int, mido.Message]] = []
     for n in track.notes:
@@ -251,9 +255,13 @@ def _try_fluidsynth_render(
         mid_path = os.path.join(tmpdir, "track.mid")
         wav_path = os.path.join(tmpdir, "out.wav")
         mid.save(mid_path)
-        cmd = ["fluidsynth", "-ni", "-q", "-F", wav_path, "-r", str(sr), sf_path, mid_path]
         try:
-            res = subprocess.run(cmd, capture_output=True, timeout=15, check=False)
+            with _SOUNDFONT_LOCK:
+                sf_path = get_effective_soundfont_path()
+                if not os.path.exists(sf_path):
+                    return None
+                cmd = ["fluidsynth", "-ni", "-q", "-F", wav_path, "-r", str(sr), sf_path, mid_path]
+                res = subprocess.run(cmd, capture_output=True, timeout=15, check=False)
             if res.returncode != 0 or not os.path.exists(wav_path):
                 return None
             with open(wav_path, "rb") as fh:
@@ -315,10 +323,10 @@ def _render_audio_track(
 ) -> np.ndarray:
     """Assemble audio clips (or default vocal asset) onto timeline from provided asset map."""
     buf = np.zeros(total_samples, dtype=np.float32)
-    bpm = float(project.analysis.bpm or 120.0)
+    bpm = max(40.0, min(220.0, float(project.analysis.bpm or 120.0)))
     beats_per_bar = 4.0
     try:
-        beats_per_bar = float(int(project.analysis.time_signature.split("/")[0]))
+        beats_per_bar = float(max(1, min(32, int(project.analysis.time_signature.split("/")[0]))))
     except Exception:
         pass
     sec_per_bar = beats_per_bar * (60.0 / bpm)
@@ -351,25 +359,34 @@ def _render_audio_track(
                 return b
         return _get_bytes(src)
 
+    decoded_cache: dict[str, Optional[np.ndarray]] = {}
+
+    def _get_decoded_samples(src: str) -> Optional[np.ndarray]:
+        if src in decoded_cache:
+            return decoded_cache[src]
+        wav_bytes = _resolve_ref(src)
+        if not wav_bytes:
+            decoded_cache[src] = None
+            return None
+        samples, clip_sr = decode_wav_bytes(wav_bytes)
+        if clip_sr != sr:
+            samples = _resample_mono(samples, clip_sr, sr)
+        decoded_cache[src] = samples
+        return samples
+
     clips = list(track.clips)
     if not clips:
         if track_name.lower() == "vocal":
-            wav_bytes = _resolve_ref("raw_input_ref" if mode_norm == "raw" else "dry_denoised_ref")
-            if wav_bytes:
-                samples, clip_sr = decode_wav_bytes(wav_bytes)
-                if clip_sr != sr:
-                    samples = _resample_mono(samples, clip_sr, sr)
+            samples = _get_decoded_samples("raw_input_ref" if mode_norm == "raw" else "dry_denoised_ref")
+            if samples is not None:
                 n = min(total_samples, len(samples))
                 buf[:n] += samples[:n]
         return buf
 
     for clip in clips:
-        wav_bytes = _resolve_ref(clip.source)
-        if not wav_bytes:
+        samples = _get_decoded_samples(clip.source)
+        if samples is None:
             continue
-        samples, clip_sr = decode_wav_bytes(wav_bytes)
-        if clip_sr != sr:
-            samples = _resample_mono(samples, clip_sr, sr)
         t_start = max(0, int(round(clip.trim_start_sec * sr)))
         t_end = int(round(clip.trim_end_sec * sr)) if clip.trim_end_sec is not None else len(samples)
         t_end = min(len(samples), max(t_start, t_end))
@@ -407,7 +424,7 @@ def render_midi_tracks_to_audio(
     """Render all MIDI tracks to equal-length mono float32 buffers."""
     beats_per_bar = 4
     try:
-        beats_per_bar = max(1, min(16, int(time_signature.split("/")[0])))
+        beats_per_bar = max(1, min(32, int(time_signature.split("/")[0])))
     except Exception:
         pass
     safe_bpm = max(20.0, min(300.0, float(bpm or 120.0)))
@@ -417,9 +434,9 @@ def render_midi_tracks_to_audio(
     for name, track in tracks.items():
         if track.type != "midi":
             continue
-        mono = _try_fluidsynth_render(name, track, bpm, total_samples, sample_rate)
+        mono = _try_fluidsynth_render(name, track, safe_bpm, total_samples, sample_rate)
         if mono is None:
-            mono = _synthesize_midi_track(name, track.notes, bpm, total_samples, sample_rate)
+            mono = _synthesize_midi_track(name, track.notes, safe_bpm, total_samples, sample_rate)
         rendered[name] = mono
     return rendered
 
@@ -514,10 +531,17 @@ def _apply_track_fx_mono(
     saturation = float(np.clip(0.0 if raw_sat is None else raw_sat, 0.0, 1.0))
     sidechain_duck = float(np.clip(0.0 if raw_duck is None else raw_duck, 0.0, 1.0))
 
-    if mono.size == 0 or (comp_ratio <= 1.01 and saturation <= 0.01 and sidechain_duck <= 0.01):
-        return mono
+    x = np.nan_to_num(np.asarray(mono, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    if x.ndim == 0:
+        x = x.reshape(1)
+    elif x.ndim > 1:
+        x = np.mean(x, axis=1, dtype=np.float32) if x.shape[1] > 1 else x[:, 0]
+    x = x.astype(np.float32, copy=False)
 
-    x = np.nan_to_num(mono, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=True)
+    if x.size == 0 or (comp_ratio <= 1.01 and saturation <= 0.01 and sidechain_duck <= 0.01):
+        return x
+
+    x = x.copy()
 
     if saturation > 0.01:
         x = apply_soft_saturation(x, saturation, max_drive=3.5, max_wet=0.65)
@@ -527,9 +551,10 @@ def _apply_track_fx_mono(
         x = (x * gain).astype(np.float32)
 
     if sidechain_duck > 0.01 and duck_env is not None and len(duck_env) == len(x):
-        peak_env = float(np.max(duck_env))
+        safe_duck = np.nan_to_num(np.asarray(duck_env, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+        peak_env = float(np.max(safe_duck))
         if peak_env > 1e-4:
-            norm_env = np.clip(duck_env / max(peak_env, 0.15), 0.0, 1.0)
+            norm_env = np.clip(safe_duck / max(peak_env, 0.15), 0.0, 1.0)
             duck_gain = (1.0 - sidechain_duck * 0.85 * norm_env).astype(np.float32)
             x = (x * duck_gain).astype(np.float32)
 
@@ -617,7 +642,7 @@ def render_project_mix(
     total_bars = max(1, max(raw_struct_bars, raw_analysis_bars, 1))
     beats_per_bar = 4
     try:
-        beats_per_bar = max(1, min(12, int(project.analysis.time_signature.split("/")[0])))
+        beats_per_bar = max(1, min(32, int(project.analysis.time_signature.split("/")[0])))
     except Exception:
         pass
     max_samples = max(sample_rate, sample_rate * 360)
@@ -649,13 +674,16 @@ def render_project_mix(
             mono = midi_monos.get(name, np.zeros(total_samples, dtype=np.float32))
         raw_monos[name] = mono
 
-    vocal_track = project.tracks.get("vocal")
+    vocal_key, vocal_track = next(
+        ((k, t) for k, t in project.tracks.items() if k.strip().lower() == "vocal"),
+        (None, None),
+    )
     vocal_active = (
         vocal_track is not None
         and (not vocal_track.mute)
         and (not any_solo or vocal_track.solo)
-        and "vocal" in raw_monos
-        and float(np.max(np.abs(raw_monos["vocal"]))) > 1e-4
+        and vocal_key in raw_monos
+        and float(np.max(np.abs(raw_monos[vocal_key]))) > 1e-4
     )
     apply_vocal_carve = (
         vocal_active
@@ -665,7 +693,10 @@ def render_project_mix(
     if apply_vocal_carve:
         carve_b, carve_a = _rbj_biquad("peaking", 2200.0, sample_rate, -2.5, q=1.1)
 
-    drums_mono = raw_monos.get("drums")
+    drums_mono = next(
+        (raw_monos[k] for k in raw_monos if k.strip().lower() == "drums"),
+        None,
+    )
     needs_duck_env = (
         drums_mono is not None
         and drums_mono.size > 0

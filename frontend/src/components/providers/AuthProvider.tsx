@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   ApiError,
   clearAuthToken,
@@ -43,6 +43,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [cloud, setCloud] = useState<CloudInfraStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const authEpochRef = useRef(0);
 
   const applySession = useCallback((res: AuthSessionResponse) => {
     setAuthenticated(Boolean(res.authenticated));
@@ -55,14 +56,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshAuth = useCallback(async () => {
+    const epoch = ++authEpochRef.current;
     setLoading(true);
     try {
       const res = await fetchAuthMe();
+      if (epoch !== authEpochRef.current) return;
       if (!res.authenticated && getAuthToken()) {
         clearAuthToken();
       }
       applySession(res);
     } catch (err) {
+      if (epoch !== authEpochRef.current) return;
       if (err instanceof ApiError && err.status === 401 && getAuthToken()) {
         clearAuthToken();
         setAuthenticated(false);
@@ -71,13 +75,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setCloud(null);
         try {
           const guestRes = await fetchAuthMe();
+          if (epoch !== authEpochRef.current) return;
           applySession(guestRes);
         } catch {
           // ignore if backend offline
         }
       }
     } finally {
-      setLoading(false);
+      if (epoch === authEpochRef.current) {
+        setLoading(false);
+      }
     }
   }, [applySession]);
 
@@ -87,7 +94,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(
     async (email: string, password: string) => {
+      authEpochRef.current += 1;
       const res = await loginAccount({ email, password });
+      authEpochRef.current += 1;
       applySession(res);
       return res;
     },
@@ -96,7 +105,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const register = useCallback(
     async (email: string, password: string, displayName: string) => {
+      authEpochRef.current += 1;
       const res = await registerAccount({ email, password, display_name: displayName });
+      authEpochRef.current += 1;
       applySession(res);
       return res;
     },
@@ -105,7 +116,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const oauthLogin = useCallback(
     async (provider: 'google' | 'github') => {
+      authEpochRef.current += 1;
       const res = await oauthDevLogin(provider);
+      authEpochRef.current += 1;
       applySession(res);
       return res;
     },
@@ -113,6 +126,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const logout = useCallback(async () => {
+    authEpochRef.current += 1;
     try {
       await logoutAccount();
     } catch {

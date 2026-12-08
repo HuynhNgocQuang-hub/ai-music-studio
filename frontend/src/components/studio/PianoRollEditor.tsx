@@ -105,6 +105,7 @@ interface PianoRollEditorProps {
   snapGrid: '1/4' | '1/8' | '1/16';
   onSelectTrack: (trackId: 'drums' | 'bass' | 'harmony' | 'lead') => void;
   onMutateWithUndo: (updater: (prev: ProjectState) => ProjectState) => void;
+  onUpdateProject?: (updater: (prev: ProjectState) => ProjectState) => void;
   onAuditionNote: (pitch: number, trackId: string) => void;
   onNotice: (msg: string) => void;
 }
@@ -116,6 +117,7 @@ export default function PianoRollEditor({
   snapGrid,
   onSelectTrack,
   onMutateWithUndo,
+  onUpdateProject,
   onAuditionNote,
   onNotice,
 }: PianoRollEditorProps) {
@@ -127,21 +129,111 @@ export default function PianoRollEditor({
   const [editMode, setEditMode] = useState<'draw' | 'erase'>('draw');
   const [pxPerBeat, setPxPerBeat] = useState<number>(64);
   const [velDragActive, setVelDragActive] = useState(false);
+  const [sliderVelActive, setSliderVelActive] = useState(false);
   const [midiRecArmed, setMidiRecArmed] = useState(false);
   const [noteDrag, setNoteDrag] = useState<NoteDragPreview | null>(null);
   const noteDragRef = useRef<NoteDragPreview | null>(null);
   noteDragRef.current = noteDrag;
+  const velDragOriginRef = useRef<{ trackId: string; origNotes: MidiNote[] } | null>(null);
+  const velWorkingNotesRef = useRef<MidiNote[] | null>(null);
+  const velDragDirtyRef = useRef(false);
+  const sliderVelOriginRef = useRef<{
+    trackId: string;
+    noteIdx: number;
+    origNotes: MidiNote[];
+    latestVel: number;
+  } | null>(null);
 
   useEffect(() => {
     if (!velDragActive) return;
-    const stop = () => setVelDragActive(false);
+    const stop = () => {
+      setVelDragActive(false);
+      const origin = velDragOriginRef.current;
+      const finalNotes = velWorkingNotesRef.current;
+      const dirty = velDragDirtyRef.current;
+      velDragOriginRef.current = null;
+      velWorkingNotesRef.current = null;
+      velDragDirtyRef.current = false;
+      if (!dirty || !origin || !finalNotes) return;
+      const changed = finalNotes.some((n, i) => n.velocity !== origin.origNotes[i]?.velocity);
+      if (!changed) return;
+      if (onUpdateProject) {
+        onUpdateProject((prev) => {
+          const tr = prev.tracks[origin.trackId];
+          if (!tr || tr.type !== 'midi' || tr.locked) return prev;
+          return {
+            ...prev,
+            tracks: {
+              ...prev.tracks,
+              [origin.trackId]: { ...tr, notes: origin.origNotes },
+            },
+          };
+        });
+      }
+      onMutateWithUndo((prev) => {
+        const tr = prev.tracks[origin.trackId];
+        if (!tr || tr.type !== 'midi' || tr.locked) return prev;
+        return {
+          ...prev,
+          tracks: {
+            ...prev.tracks,
+            [origin.trackId]: { ...tr, notes: finalNotes },
+          },
+        };
+      });
+    };
     window.addEventListener('pointerup', stop);
     window.addEventListener('pointercancel', stop);
     return () => {
       window.removeEventListener('pointerup', stop);
       window.removeEventListener('pointercancel', stop);
     };
-  }, [velDragActive]);
+  }, [velDragActive, onMutateWithUndo, onUpdateProject]);
+
+  useEffect(() => {
+    if (!sliderVelActive) return;
+    const commitSlider = () => {
+      setSliderVelActive(false);
+      const origin = sliderVelOriginRef.current;
+      sliderVelOriginRef.current = null;
+      if (!origin) return;
+      const origNote = origin.origNotes[origin.noteIdx];
+      if (!origNote || origNote.velocity === origin.latestVel) return;
+      if (onUpdateProject) {
+        onUpdateProject((prev) => {
+          const tr = prev.tracks[origin.trackId];
+          if (!tr || tr.type !== 'midi' || tr.locked) return prev;
+          return {
+            ...prev,
+            tracks: {
+              ...prev.tracks,
+              [origin.trackId]: { ...tr, notes: origin.origNotes },
+            },
+          };
+        });
+      }
+      const nextNotes = origin.origNotes.map((n, idx) =>
+        idx === origin.noteIdx ? { ...n, velocity: origin.latestVel } : n
+      );
+      onMutateWithUndo((prev) => {
+        const tr = prev.tracks[origin.trackId];
+        if (!tr || tr.type !== 'midi' || tr.locked) return prev;
+        return {
+          ...prev,
+          tracks: {
+            ...prev.tracks,
+            [origin.trackId]: { ...tr, notes: nextNotes },
+          },
+        };
+      });
+    };
+    window.addEventListener('pointerup', commitSlider);
+    window.addEventListener('pointercancel', commitSlider);
+    return () => {
+      window.removeEventListener('pointerup', commitSlider);
+      window.removeEventListener('pointercancel', commitSlider);
+    };
+  }, [sliderVelActive, onMutateWithUndo, onUpdateProject]);
 
   useEffect(() => {
     if (selectedNoteIdx === null) return;
@@ -158,24 +250,31 @@ export default function PianoRollEditor({
         return;
       }
       e.preventDefault();
+      if (project.tracks[selectedTrack]?.locked) {
+        onNotice(`Track ${selectedTrack} đang bị khóa (Locked). Hãy mở khóa trước khi chỉnh sửa.`);
+        return;
+      }
       const currentNotes = project.tracks[selectedTrack]?.notes || [];
       if (selectedNoteIdx >= 0 && selectedNoteIdx < currentNotes.length) {
-        onMutateWithUndo((prev) => ({
-          ...prev,
-          tracks: {
-            ...prev.tracks,
-            [selectedTrack]: {
-              ...prev.tracks[selectedTrack],
-              notes: (prev.tracks[selectedTrack]?.notes || []).filter((_, i) => i !== selectedNoteIdx),
+        onMutateWithUndo((prev) => {
+          if (prev.tracks[selectedTrack]?.locked) return prev;
+          return {
+            ...prev,
+            tracks: {
+              ...prev.tracks,
+              [selectedTrack]: {
+                ...prev.tracks[selectedTrack],
+                notes: (prev.tracks[selectedTrack]?.notes || []).filter((_, i) => i !== selectedNoteIdx),
+              },
             },
-          },
-        }));
+          };
+        });
         setSelectedNoteIdx(null);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectedNoteIdx, selectedTrack, project.tracks, onMutateWithUndo]);
+  }, [selectedNoteIdx, selectedTrack, project.tracks, onMutateWithUndo, onNotice]);
 
   const notes = project.tracks[selectedTrack]?.notes || [];
   const totalBars = Math.max(4, project.song_structure.total_bars || 8);
@@ -194,26 +293,33 @@ export default function PianoRollEditor({
       setActiveKeyPitch(pitch);
       window.setTimeout(() => setActiveKeyPitch((curr) => (curr === pitch ? null : curr)), 160);
       if (midiRecArmed) {
+        if (project.tracks[selectedTrack]?.locked) {
+          onNotice(`Track ${selectedTrack} đang bị khóa (Locked). Hãy mở khóa trước khi ghi MIDI.`);
+          return;
+        }
         const beatPos = Number(
           Math.max(0, Math.min(totalBeats - snapStep, Math.round(((currentTimeRef.current * bpm) / 60) / snapStep) * snapStep)).toFixed(3)
         );
         const velClamped = Math.max(24, Math.min(127, velocity));
-        onMutateWithUndo((prev) => ({
-          ...prev,
-          tracks: {
-            ...prev.tracks,
-            [selectedTrack]: {
-              ...prev.tracks[selectedTrack],
-              notes: [
-                ...(prev.tracks[selectedTrack]?.notes || []),
-                { pitch, start_beat: beatPos, duration: snapStep, velocity: velClamped },
-              ],
+        onMutateWithUndo((prev) => {
+          if (prev.tracks[selectedTrack]?.locked) return prev;
+          return {
+            ...prev,
+            tracks: {
+              ...prev.tracks,
+              [selectedTrack]: {
+                ...prev.tracks[selectedTrack],
+                notes: [
+                  ...(prev.tracks[selectedTrack]?.notes || []),
+                  { pitch, start_beat: beatPos, duration: snapStep, velocity: velClamped },
+                ],
+              },
             },
-          },
-        }));
+          };
+        });
       }
     },
-    [bpm, midiRecArmed, onAuditionNote, onMutateWithUndo, selectedTrack, snapStep, totalBeats]
+    [bpm, midiRecArmed, onAuditionNote, onMutateWithUndo, onNotice, project.tracks, selectedTrack, snapStep, totalBeats]
   );
 
   const webMidi = useWebMidi({ enabled: true, onNoteOn: handleWebMidiNote });
@@ -249,21 +355,25 @@ export default function PianoRollEditor({
     el.scrollTop = targetScrollTop;
   }, [selectedTrack]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const updateTrackNotes = (nextNotes: MidiNote[]) => {
+  const updateTrackNotes = (nextNotes: MidiNote[]): boolean => {
     if (project.tracks[selectedTrack]?.locked) {
       onNotice(`Track ${selectedTrack} đang bị khóa (Locked). Hãy mở khóa trước khi chỉnh sửa.`);
-      return;
+      return false;
     }
-    onMutateWithUndo((prev) => ({
-      ...prev,
-      tracks: {
-        ...prev.tracks,
-        [selectedTrack]: {
-          ...prev.tracks[selectedTrack],
-          notes: nextNotes,
+    onMutateWithUndo((prev) => {
+      if (prev.tracks[selectedTrack]?.locked) return prev;
+      return {
+        ...prev,
+        tracks: {
+          ...prev.tracks,
+          [selectedTrack]: {
+            ...prev.tracks[selectedTrack],
+            notes: nextNotes,
+          },
         },
-      },
-    }));
+      };
+    });
+    return true;
   };
 
   // Drag-to-move / resize MIDI notes cleanly
@@ -387,7 +497,7 @@ export default function PianoRollEditor({
     };
 
     const nextNotes = [...notes, newNote];
-    updateTrackNotes(nextNotes);
+    if (!updateTrackNotes(nextNotes)) return;
     setSelectedNoteIdx(nextNotes.length - 1);
     onAuditionNote(pitch, selectedTrack);
   };
@@ -395,7 +505,7 @@ export default function PianoRollEditor({
   const handleUpdateSelectedNote = (patch: Partial<MidiNote>, audition = false) => {
     if (selectedNoteIdx === null || !selectedNote) return;
     const nextNotes = notes.map((n, idx) => (idx === selectedNoteIdx ? { ...n, ...patch } : n));
-    updateTrackNotes(nextNotes);
+    if (!updateTrackNotes(nextNotes)) return;
     if (audition) {
       onAuditionNote(patch.pitch ?? selectedNote.pitch, selectedTrack);
     }
@@ -403,7 +513,7 @@ export default function PianoRollEditor({
 
   const handleDeleteNoteAtIdx = (idxToDelete: number) => {
     const nextNotes = notes.filter((_, idx) => idx !== idxToDelete);
-    updateTrackNotes(nextNotes);
+    if (!updateTrackNotes(nextNotes)) return;
     setSelectedNoteIdx((curr) => (curr === idxToDelete ? null : curr));
   };
 
@@ -422,7 +532,7 @@ export default function PianoRollEditor({
       const qDur = Number(Math.max(snapStep, Math.round(n.duration / snapStep) * snapStep).toFixed(3));
       return { ...n, start_beat: qBeat, duration: qDur };
     });
-    updateTrackNotes(quantized);
+    if (!updateTrackNotes(quantized)) return;
     onNotice(`Đã Quantize ${quantized.length} nốt track ${selectedTrack} theo lưới ${snapGrid}.`);
   };
 
@@ -432,7 +542,7 @@ export default function PianoRollEditor({
       ...n,
       pitch: Math.max(MIN_PITCH, Math.min(MAX_PITCH, n.pitch + semitones)),
     }));
-    updateTrackNotes(shifted);
+    if (!updateTrackNotes(shifted)) return;
     onNotice(`Đã dịch track ${selectedTrack} ${semitones > 0 ? `+${semitones}` : semitones} semitones.`);
   };
 
@@ -575,7 +685,7 @@ export default function PianoRollEditor({
                 velocityJitter: 8,
                 seed: Date.now(),
               });
-              updateTrackNotes(next);
+              if (!updateTrackNotes(next)) return;
               onNotice(`Đã Humanize & Swing 22% cho track ${selectedTrack}.`);
             }}
             title="Làm mềm nhịp (Humanize & Swing 22%)"
@@ -593,7 +703,7 @@ export default function PianoRollEditor({
                 onChange={(e) => {
                   const style = e.target.value as ChordVoicingStyle;
                   if (!style || !notes.length) return;
-                  updateTrackNotes(revoiceChordNotes(notes, style));
+                  if (!updateTrackNotes(revoiceChordNotes(notes, style))) return;
                   onNotice(`Đã chuyển thế bấm ${style} cho track ${selectedTrack}.`);
                 }}
                 className="rounded border border-white/10 bg-[#121419] px-1.5 py-0.5 text-[10px] text-slate-200"
@@ -618,7 +728,7 @@ export default function PianoRollEditor({
                     pattern,
                     0.5
                   );
-                  updateTrackNotes(generated);
+                  if (!updateTrackNotes(generated)) return;
                   onNotice(`Đã tạo Arpeggio (${pattern}) theo hợp âm trên ${selectedTrack}.`);
                 }}
                 className="rounded border border-white/10 bg-[#121419] px-1.5 py-0.5 text-[10px] text-slate-200"
@@ -636,7 +746,7 @@ export default function PianoRollEditor({
             type="button"
             onClick={() => {
               if (!notes.length) return;
-              updateTrackNotes([]);
+              if (!updateTrackNotes([])) return;
               setSelectedNoteIdx(null);
               onNotice(`Đã xóa toàn bộ nốt MIDI trên track ${selectedTrack}.`);
             }}
@@ -736,9 +846,45 @@ export default function PianoRollEditor({
                 min={1}
                 max={127}
                 value={selectedNote.velocity}
-                onChange={(e) =>
-                  handleUpdateSelectedNote({ velocity: Number(e.target.value) || 80 })
-                }
+                onPointerDown={() => {
+                  if (project.tracks[selectedTrack]?.locked) return;
+                  sliderVelOriginRef.current = {
+                    trackId: selectedTrack,
+                    noteIdx: selectedNoteIdx,
+                    origNotes: notes.map((n) => ({ ...n })),
+                    latestVel: selectedNote.velocity,
+                  };
+                  setSliderVelActive(true);
+                }}
+                onChange={(e) => {
+                  if (project.tracks[selectedTrack]?.locked) {
+                    onNotice(`Track ${selectedTrack} đang bị khóa (Locked). Hãy mở khóa trước khi chỉnh sửa.`);
+                    return;
+                  }
+                  const nextVel = Number(e.target.value) || 80;
+                  if (sliderVelOriginRef.current && onUpdateProject) {
+                    sliderVelOriginRef.current.latestVel = nextVel;
+                    const idxToUpdate = sliderVelOriginRef.current.noteIdx;
+                    onUpdateProject((prev) => {
+                      const tr = prev.tracks[selectedTrack];
+                      if (!tr || tr.locked) return prev;
+                      return {
+                        ...prev,
+                        tracks: {
+                          ...prev.tracks,
+                          [selectedTrack]: {
+                            ...tr,
+                            notes: (tr.notes || []).map((n, i) =>
+                              i === idxToUpdate ? { ...n, velocity: nextVel } : n
+                            ),
+                          },
+                        },
+                      };
+                    });
+                  } else {
+                    handleUpdateSelectedNote({ velocity: nextVel });
+                  }
+                }}
                 className="w-12 accent-amber-400"
               />
             </label>
@@ -750,7 +896,7 @@ export default function PianoRollEditor({
                 );
                 const dup: MidiNote = { ...selectedNote, start_beat: nextBeat };
                 const nextNotes = [...notes, dup];
-                updateTrackNotes(nextNotes);
+                if (!updateTrackNotes(nextNotes)) return;
                 setSelectedNoteIdx(nextNotes.length - 1);
                 onAuditionNote(dup.pitch, selectedTrack);
               }}
@@ -1010,14 +1156,37 @@ export default function PianoRollEditor({
                 const isSel = selectedNoteIdx === idx;
                 const setVelFromClientY = (clientY: number, containerEl: HTMLElement | null) => {
                   if (!containerEl) return;
+                  if (project.tracks[selectedTrack]?.locked) {
+                    onNotice(`Track ${selectedTrack} đang bị khóa (Locked). Hãy mở khóa trước khi chỉnh sửa.`);
+                    return;
+                  }
                   const rect = containerEl.getBoundingClientRect();
                   const relY = clientY - rect.top;
                   const newVel = Math.max(
                     20,
                     Math.min(127, Math.round((1 - relY / Math.max(1, rect.height)) * 127))
                   );
-                  const nextNotes = notes.map((n, i) => (i === idx ? { ...n, velocity: newVel } : n));
-                  updateTrackNotes(nextNotes);
+                  const baseNotes = velWorkingNotesRef.current ?? notes;
+                  const nextNotes = baseNotes.map((n, i) => (i === idx ? { ...n, velocity: newVel } : n));
+                  velWorkingNotesRef.current = nextNotes;
+                  velDragDirtyRef.current = true;
+                  if (onUpdateProject) {
+                    onUpdateProject((prev) => {
+                      if (prev.tracks[selectedTrack]?.locked) return prev;
+                      return {
+                        ...prev,
+                        tracks: {
+                          ...prev.tracks,
+                          [selectedTrack]: {
+                            ...prev.tracks[selectedTrack],
+                            notes: nextNotes,
+                          },
+                        },
+                      };
+                    });
+                  } else {
+                    updateTrackNotes(nextNotes);
+                  }
                   setSelectedNoteIdx(idx);
                 };
                 return (
@@ -1028,6 +1197,16 @@ export default function PianoRollEditor({
                     title={`Velocity: ${note.velocity} (Bấm hoặc kéo lướt để chỉnh)`}
                     onPointerDown={(e) => {
                       e.preventDefault();
+                      if (project.tracks[selectedTrack]?.locked) {
+                        onNotice(`Track ${selectedTrack} đang bị khóa (Locked). Hãy mở khóa trước khi chỉnh sửa.`);
+                        return;
+                      }
+                      velDragOriginRef.current = {
+                        trackId: selectedTrack,
+                        origNotes: notes.map((n) => ({ ...n })),
+                      };
+                      velWorkingNotesRef.current = notes.map((n) => ({ ...n }));
+                      velDragDirtyRef.current = false;
                       setVelDragActive(true);
                       setVelFromClientY(e.clientY, e.currentTarget.parentElement);
                     }}

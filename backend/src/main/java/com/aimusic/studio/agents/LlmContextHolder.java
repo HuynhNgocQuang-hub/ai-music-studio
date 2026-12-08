@@ -102,14 +102,24 @@ public final class LlmContextHolder {
 
     public static LlmOverrides extractFromRequest(HttpServletRequest request) {
         if (request == null) return null;
-        String g = trimToNull(request.getHeader("X-Gemini-Api-Key"));
-        String o = trimToNull(request.getHeader("X-OpenAI-Api-Key"));
+        String g = sanitizeApiKey(request.getHeader("X-Gemini-Api-Key"));
+        String o = sanitizeApiKey(request.getHeader("X-OpenAI-Api-Key"));
         String p = trimToNull(request.getHeader("X-LLM-Provider"));
         Map<String, String> agentMap = parseAgentProviders(trimToNull(request.getHeader("X-Agent-Providers")));
         if (g == null && o == null && p == null && agentMap == null) {
             return null;
         }
         return new LlmOverrides(g, o, p != null ? p.toLowerCase(Locale.ROOT) : null, agentMap);
+    }
+
+    private static String sanitizeApiKey(String val) {
+        String trimmed = trimToNull(val);
+        if (trimmed == null) return null;
+        if (trimmed.indexOf('\r') >= 0 || trimmed.indexOf('\n') >= 0) {
+            log.warn("Ignoring API key header containing CR/LF control characters.");
+            return null;
+        }
+        return trimmed;
     }
 
     private static Map<String, String> parseAgentProviders(String rawJson) {

@@ -6,6 +6,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test:smoke": "node ./scripts/run-e2e.mjs specs/smoke.spec.ts",
+    "test:full": "node ./scripts/run-e2e.mjs specs/r1_r2_r3_full.spec.ts",
     "test:tier1": "node ./scripts/run-e2e.mjs --tier=1",
     "test:tier2": "node ./scripts/run-e2e.mjs --tier=2",
     "test:tier3": "node ./scripts/run-e2e.mjs --tier=3",

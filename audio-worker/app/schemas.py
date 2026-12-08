@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import re
 from typing import Any, Literal, Optional
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
@@ -15,8 +17,8 @@ class MidiNote(_WorkerBaseModel):
     """Single symbolic MIDI note event."""
 
     pitch: int = Field(..., ge=0, le=127)
-    start_beat: float = Field(..., ge=0.0)
-    duration: float = Field(..., gt=0.0, validation_alias=AliasChoices("duration", "duration_beats"))
+    start_beat: float = Field(..., ge=0.0, le=2048.0)
+    duration: float = Field(..., gt=0.0, le=256.0, validation_alias=AliasChoices("duration", "duration_beats"))
     velocity: int = Field(default=85, ge=1, le=127)
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
 
@@ -41,6 +43,17 @@ class AnalysisResult(_WorkerBaseModel):
     bars: int = Field(default=4, ge=1)
     duration_sec: float = Field(default=0.0, ge=0.0)
     raw_melody_midi: list[MidiNote] = Field(default_factory=list)
+
+    @field_validator("time_signature")
+    @classmethod
+    def validate_time_signature(cls, value: str) -> str:
+        match = re.fullmatch(r"\s*(\d+)/(\d+)\s*", value)
+        if not match:
+            raise ValueError("time_signature must be in 'N/D' format (e.g. '4/4').")
+        num, den = int(match.group(1)), int(match.group(2))
+        if not (1 <= num <= 32) or den not in (1, 2, 4, 8, 16, 32):
+            raise ValueError("time_signature must have numerator 1..32 and denominator in {1, 2, 4, 8, 16, 32}.")
+        return f"{num}/{den}"
 
 
 class AutotuneSettings(_WorkerBaseModel):
@@ -95,8 +108,8 @@ class TrackState(_WorkerBaseModel):
     sidechain_duck: float = Field(default=0.0, ge=0.0, le=1.0)
     saturation: float = Field(default=0.0, ge=0.0, le=1.0)
     instrument: Optional[str] = None
-    clips: list[AudioClip] = Field(default_factory=list)
-    notes: list[MidiNote] = Field(default_factory=list)
+    clips: list[AudioClip] = Field(default_factory=list, max_length=256)
+    notes: list[MidiNote] = Field(default_factory=list, max_length=16384)
     automation: Optional[dict[str, list[dict[str, float]]]] = None
 
 
@@ -105,7 +118,7 @@ class MasteringSettings(_WorkerBaseModel):
 
     auto_mix_enabled: bool = True
     limiter_ceiling_db: float = Field(default=-1.0, le=-1.0)
-    target_lufs: float = -14.0
+    target_lufs: float = Field(default=-14.0, ge=-30.0, le=-5.0)
     master_comp_amount: float = Field(default=0.0, ge=0.0, le=1.0)
     master_stereo_width: float = Field(default=1.0, ge=0.5, le=2.0)
     master_warmth: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -114,6 +127,13 @@ class MasteringSettings(_WorkerBaseModel):
     @classmethod
     def enforce_ceiling(cls, value: float) -> float:
         return min(value, -1.0)
+
+    @field_validator("target_lufs")
+    @classmethod
+    def validate_target_lufs(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("target_lufs must be finite.")
+        return value
 
 
 class ProjectState(_WorkerBaseModel):
@@ -124,7 +144,7 @@ class ProjectState(_WorkerBaseModel):
     analysis: AnalysisResult = Field(default_factory=AnalysisResult)
     autotune_settings: AutotuneSettings = Field(default_factory=AutotuneSettings)
     song_structure: SongStructure = Field(default_factory=SongStructure)
-    tracks: dict[str, TrackState] = Field(default_factory=dict)
+    tracks: dict[str, TrackState] = Field(default_factory=dict, max_length=24)
     mastering: MasteringSettings = Field(default_factory=MasteringSettings)
 
 
@@ -152,7 +172,7 @@ class RenderRequest(_WorkerBaseModel):
     """Request payload for POST /internal/audio/render."""
 
     project: ProjectState
-    audio_assets_base64: dict[str, str] = Field(default_factory=dict)
+    audio_assets_base64: dict[str, str] = Field(default_factory=dict, max_length=64)
     mode: PreviewMode = "ai_mix"
     apply_mastering: bool = True
     sample_rate: int = Field(default=44100, ge=8000, le=96000)
@@ -167,7 +187,7 @@ class ExportRequest(_WorkerBaseModel):
     """Request payload for POST /internal/audio/export."""
 
     project: ProjectState
-    audio_assets_base64: dict[str, str] = Field(default_factory=dict)
+    audio_assets_base64: dict[str, str] = Field(default_factory=dict, max_length=64)
     format: Literal["wav", "mp3", "flac", "stems"] = "wav"
     mode: PreviewMode = "ai_mix"
     apply_mastering: bool = True

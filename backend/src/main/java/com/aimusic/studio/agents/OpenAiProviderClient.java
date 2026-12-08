@@ -57,7 +57,7 @@ public class OpenAiProviderClient implements LlmProviderClient {
         if (systemPrompt != null && !systemPrompt.isBlank()) {
             messages.add(Map.of("role", "system", "content", systemPrompt));
         }
-        messages.add(Map.of("role", "user", "content", prompt));
+        messages.add(Map.of("role", "user", "content", prompt == null ? "" : prompt));
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
@@ -111,7 +111,7 @@ public class OpenAiProviderClient implements LlmProviderClient {
                 messages.add(Map.of("role", role, "content", turn.content().trim()));
             }
         }
-        messages.add(Map.of("role", "user", "content", prompt));
+        messages.add(Map.of("role", "user", "content", prompt == null ? "" : prompt));
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
@@ -120,13 +120,16 @@ public class OpenAiProviderClient implements LlmProviderClient {
         if (toolDeclarations != null && !toolDeclarations.isEmpty()) {
             List<Map<String, Object>> wrapped = new ArrayList<>();
             for (Map<String, Object> decl : toolDeclarations) {
+                if (decl == null) continue;
                 Map<String, Object> openAiDecl = new LinkedHashMap<>(decl);
                 if (decl.get("parameters") instanceof Map<?, ?> params) {
                     openAiDecl.put("parameters", LlmHttpUtils.lowercaseSchemaTypes(params));
                 }
                 wrapped.add(Map.of("type", "function", "function", openAiDecl));
             }
-            body.put("tools", wrapped);
+            if (!wrapped.isEmpty()) {
+                body.put("tools", wrapped);
+            }
         }
 
         HttpResponse<String> resp = sendRequest(apiKey, body);

@@ -26,6 +26,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 /**
  * WebSocket handler for /ws/collab dispatching realtime studio frames through a Strategy handler map
@@ -48,6 +49,9 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
     }
 
     private static final Set<String> SUPPORTED_SIGNAL_TYPES = Set.of("offer", "answer", "ice", "voice_state");
+    private static final Pattern VALID_TRACK_ID = Pattern.compile("^[a-z0-9_-]{1,40}$");
+    private static final int MAX_MIDI_DELTA_NOTES = 4096;
+    private static final int MAX_WEBRTC_PAYLOAD_BYTES = 32 * 1024;
 
     private final CollabRoomService roomService;
     private final JwtService jwtService;
@@ -261,8 +265,8 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
             long rev;
             ProjectState saved;
             synchronized (lock) {
-                rev = roomService.bumpRevision(ctx.projectId());
                 Optional<ProjectState> existing = projectAccess.findOrRehydrate(ctx.projectId());
+                Map<String, Object> locks = roomService.listTrackLocks(ctx.projectId());
                 incoming.setProjectId(ctx.projectId());
                 if (existing.isPresent()) {
                     ProjectState prev = existing.get();
@@ -270,9 +274,12 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
                     incoming.setVisibility(prev.getVisibility());
                     incoming.setShareSlug(prev.getShareSlug());
                     incoming.setPublishedAt(prev.getPublishedAt());
+                    preserveLockedTracks(incoming, prev.getTracks(), locks, ctx.clientId());
                 } else {
                     initFallbackMetadata(incoming, ctx);
+                    preserveLockedTracks(incoming, null, locks, ctx.clientId());
                 }
+                rev = roomService.bumpRevision(ctx.projectId());
                 saved = store.saveProject(incoming);
                 projectAccess.mirrorToCloud(saved, null);
                 Map<String, Object> out = new LinkedHashMap<>();
@@ -295,8 +302,8 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
      */
     private void handleMidiDeltaFrame(WebSocketSession session, SessionContext ctx, Map<String, Object> msg) {
         String trackId = trimOrNull(msg.get("track_id") instanceof String s ? s : null);
-        if (trackId == null) {
-            roomService.sendDirect(session, Map.of("type", "error", "detail", "Missing track_id for midi_delta."));
+        if (trackId == null || !VALID_TRACK_ID.matcher(trackId).matches()) {
+            roomService.sendDirect(session, Map.of("type", "error", "detail", "Invalid track_id for midi_delta."));
             return;
         }
         String rawOp = trimOrNull(msg.get("op") instanceof String s ? s : null);
@@ -305,15 +312,27 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
             roomService.sendDirect(session, Map.of("type", "error", "detail", "Unsupported midi_delta op: " + op));
             return;
         }
-        List<MidiNote> incomingNotes;
+        List<MidiNote> rawNotes;
         try {
             Object notesObj = msg.get("notes");
-            incomingNotes = notesObj != null
+            rawNotes = notesObj != null
                     ? objectMapper.convertValue(notesObj, new TypeReference<>() {})
                     : List.of();
-            if (incomingNotes == null) incomingNotes = List.of();
         } catch (Exception ex) {
             roomService.sendDirect(session, Map.of("type", "error", "detail", "Invalid midi_delta notes payload."));
+            return;
+        }
+        if (rawNotes != null && rawNotes.size() > MAX_MIDI_DELTA_NOTES) {
+            roomService.sendDirect(session, Map.of("type", "error", "detail", "midi_delta notes exceeds max 4096."));
+            return;
+        }
+        List<MidiNote> incomingNotes = new ArrayList<>();
+        if (rawNotes != null) {
+            for (MidiNote n : rawNotes) {
+                if (n != null) incomingNotes.add(n);
+            }
+        }
+        if (incomingNotes.isEmpty() && !"replace".equals(op)) {
             return;
         }
 
@@ -342,6 +361,20 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
                 state.setTracks(tracks);
             }
             TrackState track = tracks.computeIfAbsent(trackId, k -> TrackState.midiTrack("grand_piano", 0.85, 0.0));
+            if (!"midi".equalsIgnoreCase(track.getType())) {
+                roomService.sendDirect(session, Map.of(
+                        "type", "error",
+                        "detail", "Track '" + trackId + "' is not a MIDI track."
+                ));
+                return;
+            }
+            if (track.isLocked()) {
+                roomService.sendDirect(session, Map.of(
+                        "type", "error",
+                        "detail", "Track '" + trackId + "' is locked."
+                ));
+                return;
+            }
             applyMidiDelta(track, op, incomingNotes);
 
             long rev = roomService.bumpRevision(ctx.projectId());
@@ -363,7 +396,7 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
 
     /**
      * Relays WebRTC SDP/ICE and voice presence signaling frames either directly to
-     * target to_client_id when present in the room or broadcast to other room peers.
+     * target to_client_id (never falling back to broadcast) or broadcast for untargeted frames.
      */
     private void handleWebRtcSignalFrame(WebSocketSession session, SessionContext ctx, Map<String, Object> msg) {
         String rawSignal = trimOrNull(msg.get("signal_type") instanceof String s ? s : null);
@@ -377,7 +410,23 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
             return;
         }
         String toClientId = trimOrNull(msg.get("to_client_id") instanceof String s ? s : null);
+        if (toClientId != null && toClientId.equals(ctx.clientId())) {
+            roomService.sendDirect(session, Map.of("type", "error", "detail", "Cannot target self with webrtc_signal."));
+            return;
+        }
         Object payload = msg.get("payload");
+        if (payload != null) {
+            try {
+                byte[] payloadBytes = objectMapper.writeValueAsBytes(payload);
+                if (payloadBytes.length > MAX_WEBRTC_PAYLOAD_BYTES) {
+                    roomService.sendDirect(session, Map.of("type", "error", "detail", "webrtc_signal payload exceeds 32 KB limit."));
+                    return;
+                }
+            } catch (Exception ex) {
+                roomService.sendDirect(session, Map.of("type", "error", "detail", "Invalid webrtc_signal payload."));
+                return;
+            }
+        }
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("type", "webrtc_signal");
@@ -388,7 +437,10 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
         out.put("to_client_id", toClientId);
         out.put("payload", payload);
 
-        if (toClientId != null && roomService.sendToClient(ctx.projectId(), toClientId, out)) {
+        if (toClientId != null) {
+            if (!roomService.sendToClient(ctx.projectId(), toClientId, out)) {
+                roomService.sendDirect(session, Map.of("type", "error", "detail", "Target peer not found in room: " + toClientId));
+            }
             return;
         }
         roomService.broadcast(ctx.projectId(), out, session.getId());
@@ -430,8 +482,39 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
         }
     }
 
-    private static void initFallbackMetadata(ProjectState state, SessionContext ctx) {
-        String fallbackOwner = ctx.userId() != null && ctx.userId().startsWith("u_") ? ctx.userId() : "guest";
+    private static void preserveLockedTracks(
+            ProjectState target,
+            Map<String, TrackState> prevTracks,
+            Map<String, Object> locks,
+            String actorClientId
+    ) {
+        if (locks == null || locks.isEmpty()) return;
+        Map<String, TrackState> targetTracks = target.getTracks();
+        if (targetTracks == null) {
+            targetTracks = new LinkedHashMap<>();
+            target.setTracks(targetTracks);
+        }
+        for (Map.Entry<String, Object> entry : locks.entrySet()) {
+            String trackId = entry.getKey();
+            if (!(entry.getValue() instanceof Map<?, ?> lockInfo)) continue;
+            Object lockClientObj = lockInfo.get("client_id");
+            String lockClientId = lockClientObj != null ? lockClientObj.toString() : "";
+            if (!actorClientId.equals(lockClientId)) {
+                if (prevTracks != null && prevTracks.containsKey(trackId)) {
+                    targetTracks.put(trackId, prevTracks.get(trackId));
+                } else {
+                    targetTracks.remove(trackId);
+                }
+            }
+        }
+    }
+
+    private void initFallbackMetadata(ProjectState state, SessionContext ctx) {
+        String roomOwner = roomService.findRoom(ctx.projectId())
+                .map(r -> r.ownerId)
+                .filter(o -> o != null && !o.isBlank())
+                .orElse("guest");
+        String fallbackOwner = roomOwner.startsWith("u_") ? roomOwner : "guest";
         state.setOwnerId(fallbackOwner);
         state.setVisibility("private");
         state.setShareSlug(null);

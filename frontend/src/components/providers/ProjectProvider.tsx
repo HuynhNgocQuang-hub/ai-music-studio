@@ -157,13 +157,13 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
           setAutoSaveStatus('saved');
           setSyncError(null);
           setRestorableDraft(null);
-        }
 
-        const curPath = locationRef.current.pathname;
-        if (curPath.startsWith('/studio/')) {
-          const curRouteId = decodeURIComponent(curPath.slice('/studio/'.length).split('/')[0] || '');
-          if (curRouteId === oldId) {
-            navigate(`/studio/${encodeURIComponent(synced.project_id)}`, { replace: true });
+          const curPath = locationRef.current.pathname;
+          if (curPath.startsWith('/studio/')) {
+            const curRouteId = decodeURIComponent(curPath.slice('/studio/'.length).split('/')[0] || '');
+            if (curRouteId === oldId) {
+              navigate(`/studio/${encodeURIComponent(synced.project_id)}`, { replace: true });
+            }
           }
         }
         return synced;
@@ -323,6 +323,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
     ): Promise<ProjectState> => {
       const targetState = overrideState;
       if (targetState) {
+        saveSeqRef.current += 1;
         latestProjectRef.current = targetState;
       }
       if (!syncToBackend) {
@@ -475,17 +476,21 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
 
       const next = updateProject((prev) => {
         if (act.action === 'set_automation') {
-          const tid = String(payload.track_id || 'vocal');
+          const tid = String(payload.track_id || 'vocal').toLowerCase();
           const rawParam = String(payload.parameter || 'volume').toLowerCase();
           const param: TrackAutomationParam =
             rawParam === 'pan' || rawParam === 'filter' || rawParam === 'reverb' ? rawParam : 'volume';
           const rawPts = Array.isArray(payload.points) ? payload.points : [];
           const points: AutomationPoint[] = rawPts
             .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
-            .map((p, idx) => ({
-              bar: Math.max(1, Number(p.bar) || idx + 1),
-              value: Math.max(0, Math.min(1, Number(p.value) ?? 0.8)),
-            }));
+            .map((p, idx) => {
+              const rawBar = Number(p.bar);
+              const rawVal = Number(p.value);
+              return {
+                bar: Math.max(1, Number.isFinite(rawBar) ? rawBar : idx + 1),
+                value: Math.max(0, Math.min(1, Number.isFinite(rawVal) ? rawVal : 0.8)),
+              };
+            });
           const currTrack = prev.tracks[tid];
           if (!currTrack || points.length === 0) return prev;
           return {
@@ -564,8 +569,14 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
           const tid = String(payload.track_id || 'harmony').toLowerCase();
           const tr = prev.tracks[tid];
           if (!tr || tr.type !== 'midi' || tr.locked || !tr.notes?.length) return prev;
-          const swingPct = typeof payload.swing_pct === 'number' ? payload.swing_pct : 22;
-          const velocityJitter = typeof payload.velocity_jitter === 'number' ? payload.velocity_jitter : 8;
+          const swingPct =
+            typeof payload.swing_pct === 'number' && Number.isFinite(payload.swing_pct)
+              ? payload.swing_pct
+              : 22;
+          const velocityJitter =
+            typeof payload.velocity_jitter === 'number' && Number.isFinite(payload.velocity_jitter)
+              ? payload.velocity_jitter
+              : 8;
           return {
             ...prev,
             tracks: {
@@ -616,7 +627,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
             typeof val === 'number' && Number.isFinite(val) ? Math.max(min, Math.min(max, val)) : undefined;
 
           const tid = typeof payload.track_id === 'string' && payload.track_id.trim()
-            ? payload.track_id.trim()
+            ? payload.track_id.trim().toLowerCase()
             : 'vocal';
           const currTrack = prev.tracks[tid];
 
@@ -672,22 +683,23 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
         }
 
         if (act.action === 'set_track_mix') {
-          const tid = String(payload.track_id || 'vocal');
+          const tid = String(payload.track_id || 'vocal').toLowerCase();
           const currTrack = prev.tracks[tid];
           if (!currTrack) return prev;
+          const finiteNum = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
           return {
             ...prev,
             tracks: {
               ...prev.tracks,
               [tid]: {
                 ...currTrack,
-                volume: typeof payload.volume === 'number' ? Math.max(0, Math.min(1.2, payload.volume)) : currTrack.volume,
-                pan: typeof payload.pan === 'number' ? Math.max(-1, Math.min(1, payload.pan)) : currTrack.pan,
-                low_db: typeof payload.low_db === 'number' ? Math.max(-12, Math.min(12, payload.low_db)) : currTrack.low_db ?? 0,
-                mid_db: typeof payload.mid_db === 'number' ? Math.max(-12, Math.min(12, payload.mid_db)) : currTrack.mid_db ?? 0,
-                high_db: typeof payload.high_db === 'number' ? Math.max(-12, Math.min(12, payload.high_db)) : currTrack.high_db ?? 0,
-                reverb_send: typeof payload.reverb_send === 'number' ? Math.max(0, Math.min(1, payload.reverb_send)) : currTrack.reverb_send ?? 0,
-                delay_send: typeof payload.delay_send === 'number' ? Math.max(0, Math.min(1, payload.delay_send)) : currTrack.delay_send ?? 0,
+                volume: finiteNum(payload.volume) ? Math.max(0, Math.min(1.2, payload.volume as number)) : currTrack.volume,
+                pan: finiteNum(payload.pan) ? Math.max(-1, Math.min(1, payload.pan as number)) : currTrack.pan,
+                low_db: finiteNum(payload.low_db) ? Math.max(-12, Math.min(12, payload.low_db as number)) : currTrack.low_db ?? 0,
+                mid_db: finiteNum(payload.mid_db) ? Math.max(-12, Math.min(12, payload.mid_db as number)) : currTrack.mid_db ?? 0,
+                high_db: finiteNum(payload.high_db) ? Math.max(-12, Math.min(12, payload.high_db as number)) : currTrack.high_db ?? 0,
+                reverb_send: finiteNum(payload.reverb_send) ? Math.max(0, Math.min(1, payload.reverb_send as number)) : currTrack.reverb_send ?? 0,
+                delay_send: finiteNum(payload.delay_send) ? Math.max(0, Math.min(1, payload.delay_send as number)) : currTrack.delay_send ?? 0,
                 mute: typeof payload.mute === 'boolean' ? payload.mute : currTrack.mute,
                 solo: typeof payload.solo === 'boolean' ? payload.solo : currTrack.solo,
                 locked: typeof payload.locked === 'boolean' ? payload.locked : currTrack.locked,
@@ -702,14 +714,19 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
             nextTs = payload.time_signature;
           }
           let sections = [...prev.song_structure.sections];
-          if (typeof payload.target_section === 'string' && typeof payload.section_energy === 'number') {
+          if (
+            typeof payload.target_section === 'string' &&
+            typeof payload.section_energy === 'number' &&
+            Number.isFinite(payload.section_energy)
+          ) {
             const target = payload.target_section.toLowerCase();
             const val = Math.max(0.1, Math.min(1, payload.section_energy));
             sections = sections.map((s) => (s.name.toLowerCase().includes(target) ? { ...s, energy: val } : s));
           }
           let totalBars = prev.song_structure.total_bars;
           if (typeof payload.add_section_name === 'string' && payload.add_section_name.trim()) {
-            const bars = Math.max(1, Math.min(16, Number(payload.section_bars) || 4));
+            const rawBars = Number(payload.section_bars);
+            const bars = Math.max(1, Math.min(16, Number.isFinite(rawBars) && rawBars > 0 ? rawBars : 4));
             const last = sections[sections.length - 1];
             const startBar = last ? last.start_bar + last.bars : 1;
             sections.push({ name: payload.add_section_name.trim(), start_bar: startBar, bars, energy: 0.85 });

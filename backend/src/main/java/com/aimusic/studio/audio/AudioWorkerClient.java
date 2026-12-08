@@ -62,6 +62,9 @@ public class AudioWorkerClient {
                     .build();
             HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
             return resp.statusCode() >= 200 && resp.statusCode() < 300;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return false;
         } catch (Exception ex) {
             return false;
         }
@@ -77,10 +80,13 @@ public class AudioWorkerClient {
                     .GET()
                     .build();
             HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
-                return Optional.of(objectMapper.readValue(resp.body(), new TypeReference<>() {}));
+            String respBody = resp.body();
+            if (resp.statusCode() >= 200 && resp.statusCode() < 300 && respBody != null && !respBody.isBlank()) {
+                return Optional.of(objectMapper.readValue(respBody, new TypeReference<>() {}));
             }
-            log.warn("audio-worker /health returned HTTP {}: {}", resp.statusCode(), bodySnippet(resp.body()));
+            log.warn("audio-worker /health returned HTTP {}: {}", resp.statusCode(), bodySnippet(respBody));
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
         } catch (Exception ignored) {
         }
         return Optional.empty();
@@ -206,12 +212,16 @@ public class AudioWorkerClient {
                     .POST(HttpRequest.BodyPublishers.ofString(json))
                     .build();
             HttpResponse<byte[]> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray());
+            byte[] respBody = resp.body();
             if (resp.statusCode() >= 200 && resp.statusCode() < 300
-                    && resp.body() != null && resp.body().length > 0) {
-                return Optional.of(resp.body());
+                    && respBody != null && respBody.length > 0) {
+                return Optional.of(respBody);
             }
             log.warn("audio-worker {} returned HTTP {}: {}",
-                    path, resp.statusCode(), bodySnippet(new String(resp.body(), StandardCharsets.UTF_8)));
+                    path, resp.statusCode(), bodySnippet(respBody != null ? new String(respBody, StandardCharsets.UTF_8) : null));
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            log.debug("audio-worker {} interrupted; using Java fallback.", path);
         } catch (Exception ex) {
             log.debug("audio-worker {} unavailable ({}); using Java fallback.", path, ex.getMessage());
         }
@@ -253,10 +263,14 @@ public class AudioWorkerClient {
                     .POST(HttpRequest.BodyPublishers.ofByteArray(payload))
                     .build();
             HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
-                return Optional.of(objectMapper.readValue(resp.body(), new TypeReference<>() {}));
+            String respBody = resp.body();
+            if (resp.statusCode() >= 200 && resp.statusCode() < 300 && respBody != null && !respBody.isBlank()) {
+                return Optional.of(objectMapper.readValue(respBody, new TypeReference<>() {}));
             }
-            log.warn("audio-worker {} returned HTTP {}: {}", path, resp.statusCode(), bodySnippet(resp.body()));
+            log.warn("audio-worker {} returned HTTP {}: {}", path, resp.statusCode(), bodySnippet(respBody));
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            log.debug("audio-worker {} interrupted; using Java fallback.", path);
         } catch (Exception ex) {
             log.debug("audio-worker {} unavailable ({}); using Java fallback.", path, ex.getMessage());
         }
@@ -269,6 +283,22 @@ public class AudioWorkerClient {
         return cleaned.length() > 300 ? cleaned.substring(0, 300) + "..." : cleaned;
     }
 
+    private static String sanitizeFilename(String filename) {
+        if (filename == null || filename.isBlank()) {
+            return "audio.wav";
+        }
+        String stripped = filename.replace('\\', '/');
+        int slash = stripped.lastIndexOf('/');
+        if (slash >= 0) {
+            stripped = stripped.substring(slash + 1);
+        }
+        stripped = stripped.replaceAll("[^A-Za-z0-9._-]", "_").replaceAll("\\.{2,}", ".");
+        if (stripped.isBlank() || ".".equals(stripped)) {
+            return "audio.wav";
+        }
+        return stripped.length() > 120 ? stripped.substring(stripped.length() - 120) : stripped;
+    }
+
     private byte[] buildMultipartBody(
             String boundary,
             String fileField,
@@ -277,17 +307,24 @@ public class AudioWorkerClient {
             Map<String, String> formFields
     ) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        String safeName = (filename != null && !filename.isBlank())
-                ? filename.replaceAll("[\"\\\\\\r\\n]", "_") : "audio.wav";
-        for (Map.Entry<String, String> entry : formFields.entrySet()) {
-            out.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
-            out.write(("Content-Disposition: form-data; name=\"" + entry.getKey() + "\"\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-            out.write((entry.getValue() + "\r\n").getBytes(StandardCharsets.UTF_8));
+        String safeName = sanitizeFilename(filename);
+        String safeFileField = (fileField != null && !fileField.isBlank())
+                ? fileField.replaceAll("[^A-Za-z0-9_-]", "_") : "file";
+        if (formFields != null) {
+            for (Map.Entry<String, String> entry : formFields.entrySet()) {
+                if (entry.getKey() == null) continue;
+                String safeKey = entry.getKey().replaceAll("[^A-Za-z0-9_-]", "_");
+                out.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
+                out.write(("Content-Disposition: form-data; name=\"" + safeKey + "\"\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                out.write(((entry.getValue() != null ? entry.getValue() : "") + "\r\n").getBytes(StandardCharsets.UTF_8));
+            }
         }
         out.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
-        out.write(("Content-Disposition: form-data; name=\"" + fileField + "\"; filename=\"" + safeName + "\"\r\n").getBytes(StandardCharsets.UTF_8));
+        out.write(("Content-Disposition: form-data; name=\"" + safeFileField + "\"; filename=\"" + safeName + "\"\r\n").getBytes(StandardCharsets.UTF_8));
         out.write("Content-Type: application/octet-stream\r\n\r\n".getBytes(StandardCharsets.UTF_8));
-        out.write(fileBytes);
+        if (fileBytes != null && fileBytes.length > 0) {
+            out.write(fileBytes);
+        }
         out.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
         return out.toByteArray();
     }
