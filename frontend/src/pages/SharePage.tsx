@@ -62,7 +62,7 @@ export default function SharePage() {
   const { slug } = useParams<{ slug?: string }>();
   const navigate = useNavigate();
   const { authenticated, user } = useAuth();
-  const { loadProjectIntoSession } = useProjectSession();
+  const { project, loadProjectIntoSession } = useProjectSession();
   const playback = usePlayback();
 
   const [release, setRelease] = useState<PublishedRelease | null>(null);
@@ -70,6 +70,7 @@ export default function SharePage() {
   const [gallery, setGallery] = useState<PublishedRelease[]>([]);
   const [topCreators, setTopCreators] = useState<CreatorProfile[]>([]);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [genre, setGenre] = useState('');
   const [sort, setSort] = useState<'recent' | 'trending' | 'likes' | 'plays'>('recent');
   const [feedScope, setFeedScope] = useState<'all' | 'following'>('all');
@@ -88,35 +89,45 @@ export default function SharePage() {
   const [downloading, setDownloading] = useState(false);
   const [remixing, setRemixing] = useState(false);
   const [unpublishing, setUnpublishing] = useState(false);
-  const galleryReqSeqRef = useRef(0);
+  const reqSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (search === debouncedSearch) return;
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search);
+      setPage(1);
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [search, debouncedSearch]);
 
   const loadGallery = useCallback(async () => {
-    const seq = ++galleryReqSeqRef.current;
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const [res, creatorsRes] = await Promise.all([
-        listPublicReleases({ page, limit: 12, search, genre, sort, scope: feedScope }),
+        listPublicReleases({ page, limit: 12, search: debouncedSearch, genre, sort, scope: feedScope }),
         listCreators(8).catch(() => ({ items: [], total: 0 })),
       ]);
-      if (seq !== galleryReqSeqRef.current) return;
+      if (seq !== reqSeqRef.current) return;
       setGallery(res.items || []);
       setTotalReleases(res.total || 0);
       setTotalPages(Math.max(1, res.total_pages || 1));
       setTopCreators(creatorsRes.items || []);
     } catch (err) {
-      if (seq !== galleryReqSeqRef.current) return;
+      if (seq !== reqSeqRef.current) return;
       setError(err instanceof ApiError ? err.detail : 'Không thể tải danh sách bản phát hành.');
     } finally {
-      if (seq === galleryReqSeqRef.current) {
+      if (seq === reqSeqRef.current) {
         setLoading(false);
       }
     }
-  }, [page, search, genre, sort, feedScope]);
+  }, [page, debouncedSearch, genre, sort, feedScope]);
 
   useEffect(() => {
     let active = true;
     setPinnedTimestampSec(null);
+    setActionError(null);
 
     if (slug) {
       setLoading(true);
@@ -188,6 +199,7 @@ export default function SharePage() {
 
   const handleToggleFollowCreator = async (targetCreatorId: string) => {
     if (!targetCreatorId || followBusy) return;
+    setActionError(null);
     setFollowBusy(true);
     try {
       const res = await toggleFollowCreator(targetCreatorId);
@@ -217,6 +229,7 @@ export default function SharePage() {
     const beatsPerBar = getBeatsPerBar(release.time_signature);
     const estimatedBar =
       release.bpm > 0 ? Math.max(1, Math.floor((stamp * release.bpm) / (beatsPerBar * 60)) + 1) : undefined;
+    setActionError(null);
     setCommentBusy(true);
     try {
       const created = await postShareComment(release.share_slug, {
@@ -246,6 +259,7 @@ export default function SharePage() {
 
   const handleDeleteComment = async (commentId: string) => {
     if (!release) return;
+    setActionError(null);
     try {
       const res = await deleteShareComment(release.share_slug, commentId);
       setComments((prev) => prev.filter((c) => c.id !== commentId));
@@ -372,7 +386,7 @@ export default function SharePage() {
               <Users className="h-3.5 w-3.5 text-amber-400" /> Bảng Producer
             </Link>
             <Link
-              to="/studio"
+              to={project.project_id ? `/studio/${encodeURIComponent(project.project_id)}` : '/studio'}
               className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400"
             >
               <Sparkles className="h-3.5 w-3.5" /> Mở Studio xuất bản bài
@@ -452,7 +466,6 @@ export default function SharePage() {
                 value={search}
                 onChange={(e) => {
                   setSearch(e.target.value);
-                  setPage(1);
                 }}
                 placeholder="Tìm theo tên bài hát hoặc nghệ sĩ..."
                 className="w-full rounded-lg border border-white/10 bg-[#0d1015] py-1.5 pl-9 pr-3 text-xs text-white placeholder-slate-400 focus:border-amber-400 focus:outline-none"
@@ -561,8 +574,8 @@ export default function SharePage() {
                       />
                     </Link>
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1">
                           <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-300">
                             {item.master_format} • {item.lufs_target} LUFS
                           </span>
@@ -999,7 +1012,9 @@ export default function SharePage() {
         ) : (
           <div className="space-y-2">
             {comments.map((c) => {
-              const canDelete = isOwner || (authenticated && c.author_id === user.user_id);
+              const canDelete =
+                isOwner ||
+                (authenticated ? c.author_id === user.user_id : c.author_id === 'guest');
               return (
                 <div
                   key={c.id}

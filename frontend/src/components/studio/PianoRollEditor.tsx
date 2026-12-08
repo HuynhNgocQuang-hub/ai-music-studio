@@ -514,7 +514,10 @@ export default function PianoRollEditor({
   const handleDeleteNoteAtIdx = (idxToDelete: number) => {
     const nextNotes = notes.filter((_, idx) => idx !== idxToDelete);
     if (!updateTrackNotes(nextNotes)) return;
-    setSelectedNoteIdx((curr) => (curr === idxToDelete ? null : curr));
+    setSelectedNoteIdx((curr) => {
+      if (curr === null || curr === idxToDelete) return null;
+      return idxToDelete < curr ? curr - 1 : curr;
+    });
   };
 
   const handleQuantizeTrack = () => {

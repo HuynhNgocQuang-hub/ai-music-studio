@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Mic,
   Music2,
@@ -167,7 +167,14 @@ export default function VocalSongwritingPanel({
   const [customPhrase, setCustomPhrase] = useState(
     'Đêm buông nhẹ trên phím đàn, lắng nghe nhịp tim khẽ ngân'
   );
-  const [customStartBar, setCustomStartBar] = useState<number>(5);
+  const maxCustomBars = Math.max(1, project.song_structure.total_bars || 64);
+  const [customStartBar, setCustomStartBar] = useState<number>(() =>
+    Math.min(5, Math.max(1, project.song_structure.total_bars || 4))
+  );
+
+  useEffect(() => {
+    setCustomStartBar((curr) => (curr > maxCustomBars ? maxCustomBars : curr));
+  }, [maxCustomBars]);
 
   const cues = useMemo(() => computeSectionCues(project), [project]);
   const beatsPerBar = getBeatsPerBar(project.analysis.time_signature);
@@ -458,11 +465,11 @@ export default function VocalSongwritingPanel({
           <input
             type="number"
             min={1}
-            max={Math.max(1, project.song_structure.total_bars || 64)}
+            max={maxCustomBars}
             value={customStartBar}
             onChange={(e) =>
               setCustomStartBar(
-                Math.max(1, Math.min(Math.max(1, project.song_structure.total_bars || 64), Number(e.target.value) || 1))
+                Math.max(1, Math.min(maxCustomBars, Number(e.target.value) || 1))
               )
             }
             className="w-12 rounded-md border border-white/15 bg-[#0b0d11] px-1.5 py-1 text-center font-mono text-[11px] text-white"

@@ -474,51 +474,53 @@ export default function SettingsPage() {
 
           {quota && (
             <div className="grid gap-3 border-t border-white/[0.06] pt-3 sm:grid-cols-3">
-              <div>
-                <div className="mb-1 flex items-center justify-between text-[11px] text-slate-400">
-                  <span>AI Jobs hôm nay</span>
-                  <span className="font-mono font-bold text-emerald-300">
-                    {quota.generate_used} / {quota.generate_limit}
-                  </span>
-                </div>
-                <div className="h-1.5 overflow-hidden rounded-full bg-white/10">
+              {(
+                [
+                  {
+                    label: 'AI Jobs hôm nay',
+                    valueText: `${quota.generate_used} / ${quota.generate_limit}`,
+                    textClass: 'text-emerald-300',
+                    barClass: 'bg-emerald-400',
+                    pct: Math.min(100, Math.max(0, (quota.generate_used / Math.max(1, quota.generate_limit)) * 100)),
+                  },
+                  {
+                    label: 'Export & Publish',
+                    valueText: `${quota.export_used} / ${quota.export_limit}`,
+                    textClass: 'text-sky-300',
+                    barClass: 'bg-sky-400',
+                    pct: Math.min(100, Math.max(0, (quota.export_used / Math.max(1, quota.export_limit)) * 100)),
+                  },
+                  {
+                    label: 'Cloud Object Storage',
+                    valueText: `${(quota.storage_used_bytes / (1024 * 1024)).toFixed(2)} / ${Math.round(
+                      quota.storage_limit_bytes / (1024 * 1024)
+                    )} MB`,
+                    textClass: 'text-amber-300',
+                    barClass: 'bg-amber-400',
+                    pct: Math.min(
+                      100,
+                      Math.max(0, (quota.storage_used_bytes / Math.max(1, quota.storage_limit_bytes)) * 100)
+                    ),
+                  },
+                ] as const
+              ).map((item) => (
+                <div key={item.label}>
+                  <div className="mb-1 flex items-center justify-between text-[11px] text-slate-400">
+                    <span>{item.label}</span>
+                    <span className={`font-mono font-bold ${item.textClass}`}>{item.valueText}</span>
+                  </div>
                   <div
-                    className="h-full bg-emerald-400 transition-all"
-                    style={{ width: `${Math.min(100, (quota.generate_used / Math.max(1, quota.generate_limit)) * 100)}%` }}
-                  />
+                    role="progressbar"
+                    aria-label={item.label}
+                    aria-valuenow={Math.round(item.pct)}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    className="h-1.5 overflow-hidden rounded-full bg-white/10"
+                  >
+                    <div className={`h-full transition-all ${item.barClass}`} style={{ width: `${item.pct}%` }} />
+                  </div>
                 </div>
-              </div>
-              <div>
-                <div className="mb-1 flex items-center justify-between text-[11px] text-slate-400">
-                  <span>Export &amp; Publish</span>
-                  <span className="font-mono font-bold text-sky-300">
-                    {quota.export_used} / {quota.export_limit}
-                  </span>
-                </div>
-                <div className="h-1.5 overflow-hidden rounded-full bg-white/10">
-                  <div
-                    className="h-full bg-sky-400 transition-all"
-                    style={{ width: `${Math.min(100, (quota.export_used / Math.max(1, quota.export_limit)) * 100)}%` }}
-                  />
-                </div>
-              </div>
-              <div>
-                <div className="mb-1 flex items-center justify-between text-[11px] text-slate-400">
-                  <span>Cloud Object Storage</span>
-                  <span className="font-mono font-bold text-amber-300">
-                    {(quota.storage_used_bytes / (1024 * 1024)).toFixed(2)} /{' '}
-                    {Math.round(quota.storage_limit_bytes / (1024 * 1024))} MB
-                  </span>
-                </div>
-                <div className="h-1.5 overflow-hidden rounded-full bg-white/10">
-                  <div
-                    className="h-full bg-amber-400 transition-all"
-                    style={{
-                      width: `${Math.min(100, (quota.storage_used_bytes / Math.max(1, quota.storage_limit_bytes)) * 100)}%`,
-                    }}
-                  />
-                </div>
-              </div>
+              ))}
             </div>
           )}
         </div>
@@ -532,7 +534,7 @@ export default function SettingsPage() {
             <span>Account Security &amp; Privacy</span>
           </h2>
           <span
-            className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
+            className={`max-w-full truncate rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
               authenticated
                 ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
                 : 'border-amber-500/35 bg-amber-500/10 text-amber-200'

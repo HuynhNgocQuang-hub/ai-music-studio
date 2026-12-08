@@ -281,14 +281,14 @@ export default function CreatorProfilePage() {
       {/* Producer Header Banner */}
       <section className="rounded-2xl border border-white/15 bg-gradient-to-br from-[#191d26] to-[#12151b] p-6 shadow-xl">
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-          <div className="flex items-center gap-4">
+          <div className="flex min-w-0 items-center gap-4">
             <div
               className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-500 to-rose-600 font-display text-2xl font-extrabold text-slate-950 shadow-lg"
               aria-hidden="true"
             >
               {(profile.display_name || 'P').slice(0, 1).toUpperCase()}
             </div>
-            <div className="space-y-1">
+            <div className="min-w-0 flex-1 space-y-1 break-words">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="font-display text-2xl font-extrabold text-white">{profile.display_name}</h1>
                 <span className="rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[10px] font-bold uppercase text-amber-300">
@@ -435,7 +435,7 @@ export default function CreatorProfilePage() {
                     />
                   </Link>
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
                       <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-bold uppercase text-amber-300">
                         {item.master_format} • {item.lufs_target} LUFS
                       </span>

@@ -2324,7 +2324,14 @@ export default function CreateWizardPage() {
                 </div>
               </div>
 
-              <div className="h-2 w-full overflow-hidden rounded-full bg-[#0b0d11]">
+              <div
+                role="progressbar"
+                aria-label="Tiến độ phối khí AI"
+                aria-valuenow={Math.round(Math.min(100, Math.max(0, jobProgress)))}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                className="h-2 w-full overflow-hidden rounded-full bg-[#0b0d11]"
+              >
                 <div
                   className="h-full bg-gradient-to-r from-violet-500 via-indigo-400 to-cyan-400 transition-all duration-300"
                   style={{ width: `${jobProgress}%` }}

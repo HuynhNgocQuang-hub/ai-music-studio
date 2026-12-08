@@ -164,7 +164,7 @@ erDiagram
   - Không tự ý sửa `ProjectState`; người dùng bấm từng nút hoặc **Áp dụng tất cả**, đồng thời snapshot trước khi chạy được giữ lại cho nút **`Hoàn tác` (1-Click Revert)**. Lịch sử chat lưu bền vững trong store `chat_threads` (`IndexedDB v2`).
 - **Model & Fallback Resilience (`LlmAdapter.java` & `GeminiProviderClient.java`):**
   - Mặc định gọi **`gemini-3.8-flash`** (hỗ trợ `/v1beta/interactions` với `45s` transient cooldown fallback `gemini-3.8-flash` -> `gemini-3.5-flash-lite` + TTS `gemini-3.8-flash-tts`/`gemini-3.8-flash-lite-tts`/`lyria-3.5`, và `x-goog-api-key` cho cả `AQ...` lẫn `AIza...`); nếu chưa cấu hình API Key hoặc quá tải cloud sẽ tự rơi mượt về `CoachMusicAdvisor` + `CoachAudioInspector` cục bộ.
-- **Kiểm chứng Tự động Toàn Stack:** **62 `@Test` trên 12 class backend**, **22 pytest trên `audio-worker`**, và **10 frontend tests** (`node --test tests/*.test.mjs`).
+- **Kiểm chứng Tự động Toàn Stack:** **65 `@Test` trên 12 class backend**, **22 pytest trên `audio-worker`**, và **10 frontend tests** (`node --test tests/*.test.mjs`).
 
 ### 5.2. Kiến trúc Phòng thủ Bảo mật (Local Hardening Layers)
 - **Transport & Headers:** Cổng Docker `audio-worker`, `backend`, `redis`, `postgres`, `minio`, `caddy`, `frontend` bind về `127.0.0.1`; mọi HTTP response gắn `SecurityHeadersFilter` (`nosniff`, `DENY`, `no-referrer`, `Permissions-Policy`); `CorsConfig` giới hạn local origins.

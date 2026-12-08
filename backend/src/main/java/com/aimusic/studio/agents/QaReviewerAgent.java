@@ -67,9 +67,18 @@ public class QaReviewerAgent {
         String fixTarget = null;
         double score = 1.0;
 
-        List<String> checkedTracks = (targetTrack != null && !targetTrack.isBlank())
-                ? List.of(targetTrack.toLowerCase(Locale.ROOT))
-                : List.of("drums", "bass", "harmony");
+        List<String> checkedTracks;
+        if (targetTrack != null && !targetTrack.isBlank()) {
+            checkedTracks = List.of(targetTrack.toLowerCase(Locale.ROOT));
+        } else {
+            List<String> defaults = new ArrayList<>(List.of("drums", "bass", "harmony"));
+            TrackState leadTrack = tracks.get("lead");
+            if ("full_song".equalsIgnoreCase(cfg.getOutputMode())
+                    && leadTrack != null && leadTrack.getNotes() != null && !leadTrack.getNotes().isEmpty()) {
+                defaults.add("lead");
+            }
+            checkedTracks = defaults;
+        }
 
         for (String tName : checkedTracks) {
             TrackState track = tracks.get(tName);

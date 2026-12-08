@@ -1302,7 +1302,12 @@ export default function StudioPage() {
       return;
     }
     try {
+      overdubCancelledRef.current = false;
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (overdubCancelledRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       const recorder = new MediaRecorder(stream);
       const chunks: Blob[] = [];
       recorder.ondataavailable = (e) => {
@@ -1311,32 +1316,39 @@ export default function StudioPage() {
       recorder.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
         engine.stop();
+        if (overdubCancelledRef.current) return;
         const rawBlob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
         setStudioNotice('Đang lưu Overdub & chạy AI Fit Check...');
         try {
           const wavBlob = await encodeBlobToWav(rawBlob);
+          if (overdubCancelledRef.current) return;
           const current = latestProjectRef.current;
           try {
             const saved = await saveNow(true, current, collabCodeFromUrl);
+            if (overdubCancelledRef.current) return;
             const clipRes = await uploadTrackClip(saved.project_id, wavBlob, 'vocal');
             const clip = clipRes.clip;
             const cacheKey = clip.source || clipRes.audio_ref || clip.id;
 
             await saveAudioBlob(saved.project_id, cacheKey, wavBlob);
             await engine.loadAudioFromBlob(cacheKey, wavBlob);
+            if (overdubCancelledRef.current) return;
 
             setLastOverdubClipId(clip.id);
             setUndoStack((s) => [...s.slice(-49), saved]);
             setRedoStack([]);
             loadProjectIntoSession(clipRes.project_state, { dirty: false });
             await engine.syncFromProject(clipRes.project_state);
+            if (overdubCancelledRef.current) return;
 
             try {
               const res = await overdubFitCheck(saved.project_id, wavBlob);
+              if (overdubCancelledRef.current) return;
               setLatestFitCheck(res);
               setCopilotOpen(true);
               setStudioNotice('Đã upload bản thu Overdub và hoàn tất AI Fit Check.');
             } catch (fitErr) {
+              if (overdubCancelledRef.current) return;
               setStudioNotice(
                 fitErr instanceof ApiError
                   ? `Đã lưu Overdub (Fit Check lỗi: ${fitErr.detail})`
@@ -1344,10 +1356,12 @@ export default function StudioPage() {
               );
             }
           } catch {
+            if (overdubCancelledRef.current) return;
             const localClipId = `clip_overdub_${Date.now()}`;
             const localSource = `idb://overdub/${localClipId}`;
             await saveAudioBlob(current.project_id, localSource, wavBlob);
             await engine.loadAudioFromBlob(localSource, wavBlob);
+            if (overdubCancelledRef.current) return;
             const newClip: AudioClip = {
               id: localClipId,
               source: localSource,
@@ -1373,6 +1387,7 @@ export default function StudioPage() {
             );
           }
         } catch (err) {
+          if (overdubCancelledRef.current) return;
           setStudioNotice(err instanceof ApiError ? err.detail : 'Không thể xử lý bản thu Micro.');
         }
       };
@@ -3827,10 +3842,20 @@ export default function StudioPage() {
           <QuickStudioView
             project={project}
             transport={transport}
-            waveformPeaks={engine.getWaveformPeaksForSlot(
-              transport.abMode === 'raw' ? 'raw' : transport.abMode === 'autotune' ? 'autotune' : 'dry',
-              96
-            )}
+            waveformPeaks={
+              transport.abMode === 'ai_mix'
+                ? engine.getWaveformPeaksForSlot('ai_mix', 96) ??
+                  engine.getWaveformPeaksForSlot('dry', 96) ??
+                  engine.getWaveformPeaksForSlot('raw', 96)
+                : engine.getWaveformPeaksForSlot(
+                    transport.abMode === 'raw'
+                      ? 'raw'
+                      : transport.abMode === 'autotune'
+                        ? 'autotune'
+                        : 'dry',
+                    96
+                  )
+            }
             regenFullBusy={regenFullBusy}
             regenProgress={regenProgress}
             onSwitchToPro={() => setStudioMode('pro')}

@@ -1,5 +1,6 @@
 package com.aimusic.studio;
 
+import com.aimusic.studio.agents.CoachLyricistAgent;
 import com.aimusic.studio.audio.JavaAudioFallbackService;
 import com.aimusic.studio.cloud.ObjectStorageService;
 import com.aimusic.studio.model.MasteringSettings;
@@ -27,6 +28,7 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.client.standard.StandardWebSocketClient;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
+import java.lang.reflect.Field;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
@@ -262,6 +264,53 @@ class Phase11FxCollabCloudTests {
                     "ProjectStateStore should persist upserted midi_delta note"
             );
 
+            // 1b. Peer 1 sends midi_delta (delete) -> removes 60@0.0, keeping 72@2.0
+            String deleteDelta = objectMapper.writeValueAsString(Map.of(
+                    "type", "midi_delta",
+                    "track_id", "lead",
+                    "op", "delete",
+                    "notes", List.of(Map.of(
+                            "pitch", 60,
+                            "start_beat", 0.0,
+                            "duration", 1.0,
+                            "velocity", 90
+                    ))
+            ));
+            peer1Ws.sendMessage(new TextMessage(deleteDelta));
+            JsonNode receivedDelete = waitForCondition(
+                    peer2Inbox,
+                    n -> "midi_delta".equals(n.path("type").asText())
+                            && "lead".equals(n.path("track_id").asText())
+                            && "delete".equals(n.path("op").asText()),
+                    5
+            );
+            assertNotNull(receivedDelete, "Peer 2 should receive midi_delta delete broadcast");
+            List<MidiNote> afterDelete = store.getProject(pid).orElseThrow().getTracks().get("lead").getNotes();
+            assertEquals(1, afterDelete.size());
+            assertEquals(72, afterDelete.get(0).getPitch());
+
+            // 1c. Peer 1 sends midi_delta (replace) -> replaces track notes cleanly
+            String replaceDelta = objectMapper.writeValueAsString(Map.of(
+                    "type", "midi_delta",
+                    "track_id", "lead",
+                    "op", "replace",
+                    "notes", List.of(
+                            Map.of("pitch", 64, "start_beat", 1.0, "duration", 0.75, "velocity", 96, "confidence", 1.0),
+                            Map.of("pitch", 67, "start_beat", 3.0, "duration", 0.5, "velocity", 88, "confidence", 1.0)
+                    )
+            ));
+            peer1Ws.sendMessage(new TextMessage(replaceDelta));
+            JsonNode receivedReplace = waitForCondition(
+                    peer2Inbox,
+                    n -> "midi_delta".equals(n.path("type").asText())
+                            && "lead".equals(n.path("track_id").asText())
+                            && "replace".equals(n.path("op").asText()),
+                    5
+            );
+            assertNotNull(receivedReplace, "Peer 2 should receive midi_delta replace broadcast");
+            List<MidiNote> afterReplace = store.getProject(pid).orElseThrow().getTracks().get("lead").getNotes();
+            assertEquals(List.of(64, 67), afterReplace.stream().map(MidiNote::getPitch).toList());
+
             // 2. Peer 2 locks "bass", then Peer 1 tries midi_delta on locked "bass" -> error frame
             peer2Ws.sendMessage(new TextMessage("{\"type\":\"track_lock\",\"track_id\":\"bass\",\"locked\":true}"));
             JsonNode lockBroadcast = waitForCondition(
@@ -318,7 +367,25 @@ class Phase11FxCollabCloudTests {
         String newPassword = "NewPassword456!";
         RegisteredUser user = registerUserWithEmail("p11d_sec", oldPassword, "Cloud Security User");
 
-        // 1. Change password
+        // 1. Change password validation (<6 chars -> 400, wrong current password -> 401, valid -> 200)
+        mockMvc.perform(post("/api/auth/change-password")
+                        .header("Authorization", "Bearer " + user.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "current_password", oldPassword,
+                                "new_password", "12345"
+                        ))))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(post("/api/auth/change-password")
+                        .header("Authorization", "Bearer " + user.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "current_password", "WrongCurrentPass!",
+                                "new_password", newPassword
+                        ))))
+                .andExpect(status().isUnauthorized());
+
         mockMvc.perform(post("/api/auth/change-password")
                         .header("Authorization", "Bearer " + user.token())
                         .contentType(MediaType.APPLICATION_JSON)
@@ -358,16 +425,22 @@ class Phase11FxCollabCloudTests {
         mockMvc.perform(get("/api/auth/export-data"))
                 .andExpect(status().isUnauthorized());
 
-        // 3. Health check includes cloud.phase and cloud.oauth_providers_configured
+        // 3. Health check includes cloud.phase == "11A-11D" and cloud.oauth_providers_configured
         mockMvc.perform(get("/api/health"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.cloud.phase").exists())
+                .andExpect(jsonPath("$.cloud.phase").value("11A-11D"))
                 .andExpect(jsonPath("$.cloud.oauth_providers_configured").exists());
 
         // 4. ObjectStorageService.createPresignedGetUrl returns Optional.empty() cleanly in local fallback
         assertFalse(objectStorage.isS3Connected());
         Optional<String> presigned = objectStorage.createPresignedGetUrl("audio/demo-track.wav", 900);
         assertTrue(presigned.isEmpty(), "Local fallback must return empty Optional from createPresignedGetUrl");
+
+        // 5. CoachLyricistAgent declares all 30 Phase 1-11 tools
+        Field toolDeclField = CoachLyricistAgent.class.getDeclaredField("TOOL_DECLARATIONS");
+        toolDeclField.setAccessible(true);
+        List<?> toolDeclarations = (List<?>) toolDeclField.get(null);
+        assertEquals(30, toolDeclarations.size());
     }
 
     private JsonNode waitForCondition(

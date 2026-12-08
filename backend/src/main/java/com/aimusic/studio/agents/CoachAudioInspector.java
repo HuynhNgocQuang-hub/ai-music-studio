@@ -67,7 +67,7 @@ final class CoachAudioInspector {
             double rmsDb = 20.0 * Math.log10(Math.max(rms, 1e-6));
             double crestDb = Math.max(0.0, peakDb - rmsDb);
             double silenceRatio = (double) silentSamples / mono.length;
-            double brightRatio = sumSq > 1e-9 ? Math.sqrt(diffSq / Math.max(1.0, sumSq)) : 0.0;
+            double brightRatio = sumSq > 1e-9 ? Math.sqrt(diffSq / Math.max(1e-9, sumSq)) : 0.0;
             double dur = (double) mono.length / Math.max(8000, wav.sampleRate());
 
             String detKey = null;

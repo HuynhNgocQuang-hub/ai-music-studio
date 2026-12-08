@@ -1628,10 +1628,11 @@ public class JavaAudioFallbackService {
         }
 
         if (doWarmth || doComp) {
+            int sr = Math.max(8000, sampleRate);
             double w = doWarmth ? Math.max(0.0, Math.min(1.0, warmth)) : 0.0;
             double satK = 1.0 + w * 1.8;
             double satInvNorm = doWarmth ? 1.0 / Math.tanh(satK) : 1.0;
-            double lpAlpha = 0.72;
+            double lpAlpha = 1.0 - Math.exp(-2.0 * Math.PI * 3500.0 / sr);
             double warmBlend = w * 0.30;
             double lpL = 0.0;
             double lpR = 0.0;
@@ -1639,7 +1640,6 @@ public class JavaAudioFallbackService {
             double c = doComp ? Math.max(0.0, Math.min(1.0, compAmt)) : 0.0;
             double threshDb = -6.0 - c * 18.0;
             double ratio = 1.0 + c * 3.5;
-            int sr = Math.max(8000, sampleRate);
             double att = Math.exp(-1.0 / (0.015 * sr));
             double rel = Math.exp(-1.0 / (0.160 * sr));
             double env = 0.0;
@@ -1846,7 +1846,10 @@ public class JavaAudioFallbackService {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         try (ZipOutputStream zos = new ZipOutputStream(baos)) {
             for (Map.Entry<String, float[][]> entry : stems.entrySet()) {
-                ZipEntry ze = new ZipEntry("stems/" + entry.getKey() + ".wav");
+                String rawKey = entry.getKey() != null ? entry.getKey() : "stem";
+                String safeKey = rawKey.replaceAll("[^A-Za-z0-9_-]", "_");
+                if (safeKey.isEmpty()) safeKey = "stem";
+                ZipEntry ze = new ZipEntry("stems/" + safeKey + ".wav");
                 zos.putNextEntry(ze);
                 zos.write(encodeWavStereo(entry.getValue(), sampleRate));
                 zos.closeEntry();

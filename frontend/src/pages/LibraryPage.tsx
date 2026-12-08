@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ChevronLeft,
@@ -50,6 +50,7 @@ export default function LibraryPage() {
     useProjectSession();
 
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [genre, setGenre] = useState('');
   const [sourceFilter, setSourceFilter] = useState<'all' | 'draft' | 'saved'>('all');
   const [scope, setScope] = useState<'all' | 'mine' | 'public'>('all');
@@ -69,6 +70,7 @@ export default function LibraryPage() {
   });
   const [importing, setImporting] = useState(false);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
 
   const refreshLocalDrafts = useCallback(async () => {
     try {
@@ -81,14 +83,17 @@ export default function LibraryPage() {
   }, []);
 
   const fetchRemoteProjects = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     setLoadingRemote(true);
     setRemoteError(null);
     try {
-      const res = await listProjects({ page, limit, search, genre, scope });
+      const res = await listProjects({ page, limit, search: debouncedSearch, genre, scope });
+      if (seq !== reqSeqRef.current) return;
       setRemoteItems(res.items || []);
       setTotalRemote(res.total || 0);
       setTotalPages(Math.max(1, res.total_pages || 1));
     } catch (err) {
+      if (seq !== reqSeqRef.current) return;
       setRemoteItems([]);
       setRemoteError(
         err instanceof ApiError
@@ -96,9 +101,20 @@ export default function LibraryPage() {
           : 'Backend ngoại tuyến — đang hiển thị các session lưu cục bộ.'
       );
     } finally {
-      setLoadingRemote(false);
+      if (seq === reqSeqRef.current) {
+        setLoadingRemote(false);
+      }
     }
-  }, [page, limit, search, genre, scope, authenticated, user.user_id]);
+  }, [page, limit, debouncedSearch, genre, scope, authenticated, user.user_id]);
+
+  useEffect(() => {
+    if (search === debouncedSearch) return;
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search);
+      setPage(1);
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [search, debouncedSearch]);
 
   useEffect(() => {
     void refreshLocalDrafts();
@@ -280,7 +296,6 @@ export default function LibraryPage() {
             value={search}
             onChange={(e) => {
               setSearch(e.target.value);
-              setPage(1);
             }}
             placeholder="Tìm tên session hoặc mã project..."
             className="w-full rounded border border-white/10 bg-[#111317] py-1.5 pl-9 pr-3 text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"

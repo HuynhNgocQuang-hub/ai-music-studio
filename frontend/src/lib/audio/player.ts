@@ -1560,11 +1560,12 @@ export class MultiTrackAudioEngine {
       }
 
       // 2. Live multi-track MIDI synth in Studio DAW; pre-rendered accompaniment when CreatePage prefers it or no MIDI notes exist
-      if (
-        (this.preferPreRenderedMix || !hasMidiNotes) &&
-        (this.abMode === 'dry' || this.abMode === 'autotune' || this.abMode === 'raw') &&
-        this.buffers.has('accompaniment')
-      ) {
+      const canUseAccompaniment =
+        this.buffers.has('accompaniment') &&
+        (((this.preferPreRenderedMix || !hasMidiNotes) &&
+          (this.abMode === 'dry' || this.abMode === 'autotune' || this.abMode === 'raw')) ||
+          (this.abMode === 'ai_mix' && !hasMidiNotes));
+      if (canUseAccompaniment) {
         const accBuf = this.buffers.get('accompaniment')!;
         if (offsetSec < Math.min(accBuf.duration, playbackEndSec)) {
           const accSrc = ctx.createBufferSource();
@@ -1585,14 +1586,14 @@ export class MultiTrackAudioEngine {
       this.scheduleTransportMetronome(ctx, scheduleAnchor, offsetSec, playbackEndSec);
     }
 
-    // Re-trigger loop boundary seamlessly at loopEndSec -> loopStartSec
+    // Re-trigger loop boundary seamlessly at loopEndSec -> loopStartSec (include +25ms scheduleAnchor offset)
     if (this.loopEnabled && playbackEndSec > loopStartSec) {
-      const remainingMs = Math.max(30, (playbackEndSec - offsetSec) * 1000);
+      const loopDelayMs = Math.max(30, (playbackEndSec - offsetSec) * 1000 + 25);
       this.loopTimer = window.setTimeout(() => {
         if (this.isPlayingState && this.loopEnabled) {
           this.startFromOffset(loopStartSec);
         }
-      }, remainingMs);
+      }, loopDelayMs);
     }
 
     this.applyChannelRouting(false);

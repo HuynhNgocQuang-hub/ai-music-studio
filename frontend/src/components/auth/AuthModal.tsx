@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { Cloud, Database, HardDrive, LogOut, ShieldCheck, Sparkles, UserCheck, X } from 'lucide-react';
 import { useAuth } from '@/components/providers/AuthProvider';
 import { ApiError } from '@/lib/api/client';
 
 export default function AuthModal() {
+  const location = useLocation();
   const {
     authenticated,
     user,
@@ -82,6 +83,12 @@ export default function AuthModal() {
 
   const storageMb = quota ? (quota.storage_used_bytes / (1024 * 1024)).toFixed(2) : '0.00';
   const storageLimitMb = quota ? Math.round(quota.storage_limit_bytes / (1024 * 1024)) : 100;
+  const oauthProvidersConfigured = cloud?.oauth_providers_configured;
+  const currentRoute = `${location.pathname}${location.search}`;
+  const loginHref =
+    location.pathname === '/login' || location.pathname === '/register' || currentRoute === '/'
+      ? '/login'
+      : `/login?redirect=${encodeURIComponent(currentRoute)}`;
 
   return (
     <div
@@ -170,7 +177,7 @@ export default function AuthModal() {
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Link
-                to="/login"
+                to={loginHref}
                 onClick={() => setAuthModalOpen(false)}
                 className="text-[11px] text-sky-300 underline hover:text-sky-200"
               >
@@ -295,30 +302,53 @@ export default function AuthModal() {
               <div className="mb-2 flex items-center justify-between text-[10px] text-slate-400">
                 <span>Local OAuth Sandbox:</span>
                 <Link
-                  to="/login"
+                  to={loginHref}
                   onClick={() => setAuthModalOpen(false)}
                   className="text-sky-300 underline hover:text-sky-200"
                 >
                   Mở trang /login đầy đủ
                 </Link>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleOAuth('google')}
-                  className="flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#1d2129] py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10"
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-amber-400" /> Google Sandbox
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleOAuth('github')}
-                  className="flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#1d2129] py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10"
-                >
-                  <Cloud className="h-3.5 w-3.5 text-sky-400" /> GitHub Sandbox
-                </button>
+              <div className="space-y-2">
+                {(
+                  [
+                    {
+                      id: 'google',
+                      label: 'Google Sandbox',
+                      configured: Boolean(oauthProvidersConfigured?.google),
+                      icon: <Sparkles className="h-3.5 w-3.5 text-amber-400" />,
+                    },
+                    {
+                      id: 'github',
+                      label: 'GitHub Sandbox',
+                      configured: Boolean(oauthProvidersConfigured?.github),
+                      icon: <Cloud className="h-3.5 w-3.5 text-sky-400" />,
+                    },
+                  ] as const
+                ).map((provider) => (
+                  <div key={provider.id} className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleOAuth(provider.id)}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#1d2129] px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-white/10 disabled:opacity-50"
+                    >
+                      {provider.icon}
+                      <span>{provider.label}</span>
+                    </button>
+                    <span
+                      className={`inline-flex shrink-0 items-center rounded-full border px-2.5 py-1 text-[10px] font-semibold ${
+                        provider.configured
+                          ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                          : 'border-white/10 bg-white/[0.04] text-slate-400'
+                      }`}
+                    >
+                      {provider.configured
+                        ? 'OAuth Env Configured (Local Sandbox Fallback)'
+                        : 'Local Sandbox Mode'}
+                    </span>
+                  </div>
+                ))}
               </div>
             </div>
           </>
