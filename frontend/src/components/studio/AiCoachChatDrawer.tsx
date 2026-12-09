@@ -19,6 +19,8 @@ import type {
 import CoachComposerBar from './coach/CoachComposerBar';
 import CoachMessageBubble from './coach/CoachMessageBubble';
 
+const MAX_CHAT_AUDIO_BYTES = 20 * 1024 * 1024;
+
 const CHAT_MODES: Array<{
   id: CoachAssistantMode;
   label: string;
@@ -120,6 +122,7 @@ export default function AiCoachChatDrawer() {
   const {
     project,
     loadProjectIntoSession,
+    saveNow,
     copilotOpen,
     setCopilotOpen,
     latestFitCheck,
@@ -138,7 +141,9 @@ export default function AiCoachChatDrawer() {
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [appliedMap, setAppliedMap] = useState<Record<string, boolean>>({});
   const [revertSnapshots, setRevertSnapshots] = useState<Record<string, ProjectState>>({});
+  const [appliedOrder, setAppliedOrder] = useState<string[]>([]);
   const [applyingKey, setApplyingKey] = useState<string | null>(null);
+  const applyingKeyRef = useRef<string | null>(null);
   const [wideMode, setWideMode] = useState(false);
 
   const [attachedAudioFile, setAttachedAudioFile] = useState<File | null>(null);
@@ -153,6 +158,8 @@ export default function AiCoachChatDrawer() {
   const loadedThreadRef = useRef<string | null>(null);
   const skipNextSaveRef = useRef(false);
   const persistenceChainRef = useRef<Promise<void>>(Promise.resolve());
+  const copilotOpenRef = useRef(copilotOpen);
+  copilotOpenRef.current = copilotOpen;
 
   const enqueuePersistence = (task: () => Promise<unknown>) => {
     persistenceChainRef.current = persistenceChainRef.current
@@ -174,6 +181,10 @@ export default function AiCoachChatDrawer() {
   useEffect(() => {
     let active = true;
     loadedThreadRef.current = null;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setLoading(false);
+    setStreamStatus(null);
     void (async () => {
       try {
         const stored = await getChatThread(threadId);
@@ -186,16 +197,22 @@ export default function AiCoachChatDrawer() {
         }
         setAppliedMap({});
         setRevertSnapshots({});
+        setAppliedOrder([]);
         loadedThreadRef.current = threadId;
       } catch {
         if (active) {
           setMessages([getDefaultGreeting(pathname)]);
+          setAppliedMap({});
+          setRevertSnapshots({});
+          setAppliedOrder([]);
           loadedThreadRef.current = threadId;
         }
       }
     })();
     return () => {
       active = false;
+      abortRef.current?.abort();
+      abortRef.current = null;
     };
   }, [threadId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -215,6 +232,22 @@ export default function AiCoachChatDrawer() {
   }, [messages.length, loading]);
 
   useEffect(() => {
+    if (!copilotOpen) {
+      recognitionRef.current?.stop();
+      recognitionRef.current = null;
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore stop errors
+        }
+      }
+      mediaRecorderRef.current = null;
+      setIsListeningVoice(false);
+    }
+  }, [copilotOpen]);
+
+  useEffect(() => {
     return () => {
       abortRef.current?.abort();
       recognitionRef.current?.stop();
@@ -228,10 +261,14 @@ export default function AiCoachChatDrawer() {
 
   const handleClearChat = () => {
     abortRef.current?.abort();
+    abortRef.current = null;
     setLoading(false);
     setStreamStatus(null);
     setAppliedMap({});
     setRevertSnapshots({});
+    setAppliedOrder([]);
+    applyingKeyRef.current = null;
+    setApplyingKey(null);
     setActionNotice(null);
     setAttachedAudioFile(null);
     setAttachProjectVocal(false);
@@ -249,8 +286,14 @@ export default function AiCoachChatDrawer() {
 
   const handleStopStreaming = () => {
     abortRef.current?.abort();
+    abortRef.current = null;
     setLoading(false);
     setStreamStatus(null);
+    setMessages((prev) =>
+      prev.filter(
+        (m, i) => !(i === prev.length - 1 && m.role === 'assistant' && !m.content && !m.suggested_actions?.length)
+      )
+    );
   };
 
   const handleVoiceToggle = async () => {
@@ -323,9 +366,17 @@ export default function AiCoachChatDrawer() {
       };
       rec.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
+        if (mediaRecorderRef.current === rec) {
+          mediaRecorderRef.current = null;
+        }
         setIsListeningVoice(false);
+        if (!copilotOpenRef.current) return;
         try {
           const wavBlob = await encodeBlobToWav(new Blob(chunks, { type: rec.mimeType || 'audio/webm' }));
+          if (wavBlob.size > MAX_CHAT_AUDIO_BYTES) {
+            setActionNotice('Bản thu giọng nói vượt quá giới hạn 20 MB.');
+            return;
+          }
           const file = new File([wavBlob], `voice_note_${Date.now()}.wav`, { type: 'audio/wav' });
           setAttachedAudioFile(file);
           setInputValue((prev) => prev || 'Hãy nghe đoạn giọng/giai điệu vừa thu và nhận xét giúp tôi.');
@@ -346,8 +397,8 @@ export default function AiCoachChatDrawer() {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (file.size > 10 * 1024 * 1024) {
-      setActionNotice('Audio đính kèm vào Chat tối đa 10 MB.');
+    if (file.size > MAX_CHAT_AUDIO_BYTES) {
+      setActionNotice('Audio đính kèm vào Chat tối đa 20 MB.');
       return;
     }
     const err = validateAudioFileClient(file);
@@ -383,7 +434,7 @@ export default function AiCoachChatDrawer() {
 
     try {
       if (attachedAudioFile) {
-        const res = await chatWithCoachAudio({
+        const audioParams: Parameters<typeof chatWithCoachAudio>[0] & { signal?: AbortSignal } = {
           project_id: project.project_id,
           message: text,
           mode: assistantMode,
@@ -392,7 +443,10 @@ export default function AiCoachChatDrawer() {
           project_state: project,
           file: attachedAudioFile,
           filename: attachedAudioFile.name,
-        });
+          signal: controller.signal,
+        };
+        const res = await chatWithCoachAudio(audioParams);
+        if (controller.signal.aborted) return;
         setAttachedAudioFile(null);
         setMessages((prev) =>
           prev.map((m, i) =>
@@ -465,15 +519,23 @@ export default function AiCoachChatDrawer() {
       );
       setAttachProjectVocal(false);
     } catch (err) {
-      if ((err as { name?: string })?.name === 'AbortError') return;
+      if ((err as { name?: string })?.name === 'AbortError' || controller.signal.aborted) {
+        setMessages((prev) =>
+          prev.filter((m, i) => !(i === assistantIndex && m.role === 'assistant' && !m.content))
+        );
+        return;
+      }
       const errText =
         err instanceof ApiError ? `Lỗi: ${err.detail}` : 'AI Copilot hiện không phản hồi.';
       setMessages((prev) =>
         prev.map((m, i) => (i === assistantIndex ? { role: 'assistant', content: errText } : m))
       );
     } finally {
-      setStreamStatus(null);
-      setLoading(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setStreamStatus(null);
+        setLoading(false);
+      }
     }
   };
 
@@ -506,22 +568,31 @@ export default function AiCoachChatDrawer() {
     };
     setAppliedMap(pruneFromIdx);
     setRevertSnapshots(pruneFromIdx);
+    setAppliedOrder((prev) =>
+      prev.filter((k) => {
+        const m = k.match(/^(\d+):/);
+        return !m || Number(m[1]) < lastUserIdx;
+      })
+    );
     const rawUserContent = messages[lastUserIdx].content.replace(/\s*\[(?:Đính kèm|Kèm Vocal)[^\]]*\]$/, '').trim();
     const priorHistory = messages.slice(0, lastUserIdx);
     void sendConversationTurn(rawUserContent, priorHistory);
   };
 
-  const handleApplyAction = async (msgIdx: number, act: CoachSuggestedAction) => {
+  const handleApplyAction = async (msgIdx: number, act: CoachSuggestedAction): Promise<boolean> => {
     const key = msgIdx < 0 ? `fit:${act.id}` : `${msgIdx}:${act.id}`;
-    if (appliedMap[key]) return;
+    if (appliedMap[key] || applyingKeyRef.current !== null) return false;
+    applyingKeyRef.current = key;
     setApplyingKey(key);
     try {
       const res = await executeGlobalCoachAction(act, navigate);
-      setAppliedMap((prev) => ({ ...prev, [key]: true }));
-      if (res.snapshot) {
+      if (res.snapshot !== undefined) {
+        setAppliedMap((prev) => ({ ...prev, [key]: true }));
         setRevertSnapshots((prev) => ({ ...prev, [key]: res.snapshot as ProjectState }));
+        setAppliedOrder((prev) => (prev.includes(key) ? prev : [...prev, key]));
       }
       setActionNotice(res.notice);
+      return true;
     } catch (err) {
       setActionNotice(
         err instanceof ApiError
@@ -530,51 +601,72 @@ export default function AiCoachChatDrawer() {
             ? err.message
             : `Lỗi áp dụng: ${act.label}`
       );
+      return false;
     } finally {
+      applyingKeyRef.current = null;
       setApplyingKey(null);
     }
   };
 
   const handleApplyAll = async (msgIdx: number, acts: CoachSuggestedAction[]) => {
+    if (applyingKeyRef.current !== null) return;
     for (const act of acts) {
       const key = `${msgIdx}:${act.id}`;
       if (!appliedMap[key]) {
-        await handleApplyAction(msgIdx, act);
+        const ok = await handleApplyAction(msgIdx, act);
+        if (!ok) {
+          break;
+        }
       }
     }
   };
 
   const handleRevertAction = async (key: string, label: string) => {
     const snap = revertSnapshots[key];
-    if (!snap) return;
+    if (!snap || applyingKeyRef.current !== null) return;
     loadProjectIntoSession(snap, { dirty: true });
     await engine.syncFromProject(snap).catch(() => { });
+    await saveNow(true, snap).catch(() => { });
     setAppliedMap((prev) => ({ ...prev, [key]: false }));
     setRevertSnapshots((prev) => {
       const next = { ...prev };
       delete next[key];
       return next;
     });
+    setAppliedOrder((prev) => prev.filter((k) => k !== key));
     setActionNotice(`Đã hoàn tác đề xuất: ${label}`);
   };
 
   const handleRevertAll = async (msgIdx: number, acts: CoachSuggestedAction[]) => {
-    let earliestSnap: ProjectState | undefined;
+    if (applyingKeyRef.current !== null) return;
+    const targetKeys = new Set(acts.map((act) => `${msgIdx}:${act.id}`));
+    let earliestKey: string | undefined = appliedOrder.find(
+      (k) => targetKeys.has(k) && Boolean(revertSnapshots[k])
+    );
+    if (!earliestKey) {
+      for (const act of acts) {
+        const key = `${msgIdx}:${act.id}`;
+        if (revertSnapshots[key]) {
+          earliestKey = key;
+          break;
+        }
+      }
+    }
+    const earliestSnap = earliestKey ? revertSnapshots[earliestKey] : undefined;
+    if (!earliestSnap) return;
+
     const nextApplied = { ...appliedMap };
     const nextSnaps = { ...revertSnapshots };
-    for (const act of acts) {
-      const key = `${msgIdx}:${act.id}`;
-      if (!earliestSnap && nextSnaps[key]) {
-        earliestSnap = nextSnaps[key];
-      }
+    for (const key of targetKeys) {
       nextApplied[key] = false;
       delete nextSnaps[key];
     }
-    if (!earliestSnap) return;
     loadProjectIntoSession(earliestSnap, { dirty: true });
     await engine.syncFromProject(earliestSnap).catch(() => { });
+    await saveNow(true, earliestSnap).catch(() => { });
     setAppliedMap(nextApplied);
     setRevertSnapshots(nextSnaps);
+    setAppliedOrder((prev) => prev.filter((k) => !targetKeys.has(k)));
     setActionNotice('Đã hoàn tác toàn bộ thay đổi trong nhóm đề xuất.');
   };
 
@@ -691,7 +783,7 @@ export default function AiCoachChatDrawer() {
                 <button
                   key={fix.id}
                   type="button"
-                  disabled={applied}
+                  disabled={applied || applyingKey !== null}
                   onClick={() =>
                     void handleApplyAction(-1, {
                       id: fix.id,

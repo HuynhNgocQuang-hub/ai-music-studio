@@ -120,6 +120,7 @@ function getAllDraftsWithDb(db: IDBDatabase): Promise<StoredDraft[]> {
     const req = store.getAll();
     req.onsuccess = () => resolve((req.result as StoredDraft[]) ?? []);
     req.onerror = () => reject(req.error);
+    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
   });
 }
 
@@ -140,6 +141,7 @@ async function deleteDraftInternal(db: IDBDatabase, projectId: string): Promise<
     };
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
   });
 }
 
@@ -184,10 +186,36 @@ export async function saveDraft(
  * Mark a draft as cleanly saved (so the restore prompt does not nag for already-saved work).
  */
 export async function markDraftSaved(projectId: string): Promise<void> {
-  if (!isBrowser()) return;
-  const draft = await getDraft(projectId);
-  if (!draft) return;
-  await saveDraft({ ...draft.state, source: 'saved' }, { dirty: false });
+  if (!isBrowser() || !projectId) return;
+  await withDatabase((db) =>
+    new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(DRAFTS_STORE, 'readwrite');
+      const store = tx.objectStore(DRAFTS_STORE);
+      const req = store.get(projectId);
+      req.onsuccess = () => {
+        const draft = (req.result as StoredDraft | undefined) ?? null;
+        if (!draft) return;
+        const now = new Date().toISOString();
+        const normalizedState: ProjectState = {
+          ...draft.state,
+          source: 'saved',
+          updated_at: now,
+        };
+        const entry: StoredDraft = {
+          project_id: draft.project_id,
+          state: normalizedState,
+          updated_at: now,
+          dirty: false,
+          size_bytes: estimateStateBytes(normalizedState),
+        };
+        store.put(entry);
+      };
+      req.onerror = () => reject(req.error ?? new Error('IndexedDB read error'));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB write error'));
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+    })
+  );
 }
 
 export async function getDraft(projectId: string): Promise<StoredDraft | null> {

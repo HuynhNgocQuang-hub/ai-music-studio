@@ -28,6 +28,7 @@ import java.util.regex.Pattern;
 public class CoachLyricistAgent {
 
     private static final Pattern PHO_WORD_PATTERN = Pattern.compile("\\bpho\\b");
+    private static final Pattern MUDDY_U_PATTERN = Pattern.compile("\\bu\\b");
 
     private final LlmAdapter llm;
     private final JavaAudioFallbackService audioFallback;
@@ -673,7 +674,7 @@ public class CoachLyricistAgent {
                     Map.of("track_id", targetReverbTrack, "reverb_send", 0.28, "delay_send", 0.14)
             ));
         }
-        if (normMsg.contains("bung") || normMsg.contains("u ") || normMsg.contains("duc") || normMsg.contains("muddy")) {
+        if (normMsg.contains("bung") || MUDDY_U_PATTERN.matcher(normMsg).find() || normMsg.contains("duc") || normMsg.contains("muddy")) {
             actions.add(new CoachSuggestedAction(
                     "cut_harmony_low",
                     instrumental ? "Cắt Low Harmony (-2.5 dB) làm sạch Kick & Bass" : "Cắt Low Harmony (-2.5 dB) làm thoáng Vocal",

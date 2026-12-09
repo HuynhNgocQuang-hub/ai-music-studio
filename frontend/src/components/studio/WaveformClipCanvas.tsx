@@ -90,9 +90,12 @@ export default function WaveformClipCanvas({
     const rect = canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
+    const MAX_CANVAS_DIM = 16384;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const width = Math.round(rect.width * dpr);
-    const height = Math.round(rect.height * dpr);
+    const rawWidth = Math.max(1, Math.round(rect.width * dpr));
+    const rawHeight = Math.max(1, Math.round(rect.height * dpr));
+    const width = Math.min(MAX_CANVAS_DIM, rawWidth);
+    const height = Math.min(MAX_CANVAS_DIM, rawHeight);
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
       canvas.height = height;
@@ -100,14 +103,22 @@ export default function WaveformClipCanvas({
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, width, height);
+    if (rawWidth > MAX_CANVAS_DIM || rawHeight > MAX_CANVAS_DIM) {
+      ctx.scale(width / rawWidth, height / rawHeight);
+    }
 
-    const midY = height / 2;
-    const maxHalfH = Math.max(3, height * 0.45);
+    const midY = rawHeight / 2;
+    const maxHalfH = Math.max(3, rawHeight * 0.45);
     const desiredSamples = Math.max(48, Math.min(480, Math.round(rect.width / 1.4)));
     const densePeaks = resamplePeaks(effectivePeaks, desiredSamples);
     const n = densePeaks.length;
-    if (n < 2) return;
+    if (n < 2) {
+      ctx.restore();
+      return;
+    }
 
     const upperY = new Float32Array(n);
     const lowerY = new Float32Array(n);
@@ -123,7 +134,7 @@ export default function WaveformClipCanvas({
         amp *= Math.max(0.05, (1 - ratio) / fadeOutRatio);
       }
       const half = Math.max(dpr * 0.75, amp * maxHalfH);
-      xCoords[i] = ratio * width;
+      xCoords[i] = ratio * rawWidth;
       upperY[i] = midY - half;
       lowerY[i] = midY + half;
     }
@@ -142,7 +153,7 @@ export default function WaveformClipCanvas({
 
     // Crisp zero-crossing axis across full clip width
     ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
-    ctx.fillRect(0, midY - 0.5, width, Math.max(1, dpr * 0.6));
+    ctx.fillRect(0, midY - 0.5, rawWidth, Math.max(1, dpr * 0.6));
 
     // Base continuous symmetric filled polygon
     traceWaveformPath();
@@ -170,7 +181,7 @@ export default function WaveformClipCanvas({
     if (typeof playProgress === 'number' && playProgress > 0) {
       ctx.save();
       ctx.beginPath();
-      ctx.rect(0, 0, Math.min(width, playProgress * width), height);
+      ctx.rect(0, 0, Math.min(rawWidth, playProgress * rawWidth), rawHeight);
       ctx.clip();
       traceWaveformPath();
       ctx.fillStyle = playedColor;
@@ -180,39 +191,40 @@ export default function WaveformClipCanvas({
 
     // Diagonal FL-style fade-in / fade-out envelope curve guides
     if (fadeInRatio > 0.008) {
-      const fw = Math.min(width * 0.48, fadeInRatio * width);
+      const fw = Math.min(rawWidth * 0.48, fadeInRatio * rawWidth);
       ctx.fillStyle = 'rgba(9, 13, 22, 0.42)';
       ctx.beginPath();
       ctx.moveTo(0, 0);
       ctx.lineTo(fw, 0);
-      ctx.quadraticCurveTo(fw * 0.35, height * 0.35, 0, height);
+      ctx.quadraticCurveTo(fw * 0.35, rawHeight * 0.35, 0, rawHeight);
       ctx.closePath();
       ctx.fill();
 
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
       ctx.lineWidth = Math.max(1, dpr * 0.75);
       ctx.beginPath();
-      ctx.moveTo(0, height);
-      ctx.quadraticCurveTo(fw * 0.35, height * 0.35, fw, 0);
+      ctx.moveTo(0, rawHeight);
+      ctx.quadraticCurveTo(fw * 0.35, rawHeight * 0.35, fw, 0);
       ctx.stroke();
     }
     if (fadeOutRatio > 0.008) {
-      const fw = Math.min(width * 0.48, fadeOutRatio * width);
+      const fw = Math.min(rawWidth * 0.48, fadeOutRatio * rawWidth);
       ctx.fillStyle = 'rgba(9, 13, 22, 0.42)';
       ctx.beginPath();
-      ctx.moveTo(width, 0);
-      ctx.lineTo(width - fw, 0);
-      ctx.quadraticCurveTo(width - fw * 0.35, height * 0.35, width, height);
+      ctx.moveTo(rawWidth, 0);
+      ctx.lineTo(rawWidth - fw, 0);
+      ctx.quadraticCurveTo(rawWidth - fw * 0.35, rawHeight * 0.35, rawWidth, rawHeight);
       ctx.closePath();
       ctx.fill();
 
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
       ctx.lineWidth = Math.max(1, dpr * 0.75);
       ctx.beginPath();
-      ctx.moveTo(width - fw, 0);
-      ctx.quadraticCurveTo(width - fw * 0.35, height * 0.35, width, height);
+      ctx.moveTo(rawWidth - fw, 0);
+      ctx.quadraticCurveTo(rawWidth - fw * 0.35, rawHeight * 0.35, rawWidth, rawHeight);
       ctx.stroke();
     }
+    ctx.restore();
   }, [effectivePeaks, hasRealPeaks, color, strokeColor, playedColor, playProgress, fadeInRatio, fadeOutRatio, sizeTick]);
 
   return (

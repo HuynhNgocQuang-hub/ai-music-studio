@@ -43,7 +43,9 @@ public class ProjectAnalysis {
     public ProjectAnalysis() {}
 
     public double getBpm() { return bpm; }
-    public void setBpm(double bpm) { this.bpm = Math.max(40.0, Math.min(220.0, bpm)); }
+    public void setBpm(double bpm) {
+        this.bpm = Double.isFinite(bpm) ? Math.max(40.0, Math.min(220.0, bpm)) : 120.0;
+    }
 
     public String getTimeSignature() { return timeSignature; }
     public void setTimeSignature(String timeSignature) { this.timeSignature = timeSignature != null ? timeSignature : "4/4"; }
@@ -55,7 +57,9 @@ public class ProjectAnalysis {
     public void setDetectedScale(String detectedScale) { this.detectedScale = detectedScale != null ? detectedScale : "major"; }
 
     public double getKeyConfidence() { return keyConfidence; }
-    public void setKeyConfidence(double keyConfidence) { this.keyConfidence = keyConfidence; }
+    public void setKeyConfidence(double keyConfidence) {
+        this.keyConfidence = Double.isFinite(keyConfidence) ? Math.max(0.0, Math.min(1.0, keyConfidence)) : 0.8;
+    }
 
     public boolean isLowConfidenceWarning() { return lowConfidenceWarning; }
     public void setLowConfidenceWarning(boolean lowConfidenceWarning) { this.lowConfidenceWarning = lowConfidenceWarning; }
@@ -64,7 +68,9 @@ public class ProjectAnalysis {
     public void setBars(int bars) { this.bars = Math.max(1, bars); }
 
     public double getDurationSec() { return durationSec; }
-    public void setDurationSec(double durationSec) { this.durationSec = Math.max(0.0, durationSec); }
+    public void setDurationSec(double durationSec) {
+        this.durationSec = Double.isFinite(durationSec) ? Math.max(0.0, durationSec) : 0.0;
+    }
 
     public boolean isBpmLocked() { return bpmLocked; }
     public void setBpmLocked(boolean bpmLocked) { this.bpmLocked = bpmLocked; }

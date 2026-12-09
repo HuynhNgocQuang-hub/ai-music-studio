@@ -1057,7 +1057,7 @@ def test_end_to_end_full_lifecycle_workflow(api_client):
 
 
 def test_full_spectrum_copilot_stream_and_audio(api_client):
-    """Verify Global + Studio AI Copilot: /api/coach/chat, SSE /stream, /audio DSP upload & 10MB guard."""
+    """Verify Global + Studio AI Copilot: /api/coach/chat, SSE /stream, /audio DSP upload & 20MB guard."""
     up = api_client.post(
         "/api/audio/upload",
         data={"title": "Copilot E2E Song", "mode": "hum"},

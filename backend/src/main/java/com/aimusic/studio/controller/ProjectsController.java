@@ -194,7 +194,8 @@ public class ProjectsController {
         if (existing.isPresent() && !isInvited) {
             projectAccess.requireWriteAccess(existing.get(), "Cannot overwrite another creator's project.");
         }
-        validateReferencedAudioAssets(projectId, payload);
+        projectAccess.validateBarBounds(payload);
+        projectAccess.requireProjectAudioRefsAccess(payload, projectId);
         if (existing.isPresent()) {
             store.pushUndo(projectId, existing.get());
         }
@@ -214,11 +215,20 @@ public class ProjectsController {
 
     @PostMapping("/{projectId}/undo")
     public ProjectState undoProject(@PathVariable("projectId") String projectId) {
-        projectAccess.findOrRehydrate(projectId).ifPresent(p ->
+        Optional<ProjectState> currentOpt = projectAccess.findOrRehydrate(projectId);
+        currentOpt.ifPresent(p ->
                 projectAccess.requireWriteAccess(p, "Cannot undo changes on another creator's project."));
         ProjectState restored = store.popUndo(projectId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "No undo history available for this project."));
+        if (currentOpt.isPresent()) {
+            ProjectState current = currentOpt.get();
+            restored.setOwnerId(current.getOwnerId());
+            restored.setVisibility(current.getVisibility());
+            restored.setShareSlug(current.getShareSlug());
+            restored.setPublishedAt(current.getPublishedAt());
+            restored = store.saveProject(restored);
+        }
         projectAccess.mirrorToCloud(restored, null);
         return restored;
     }
@@ -353,6 +363,7 @@ public class ProjectsController {
             throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,
                     "Uploaded .aimusic archive exceeds maximum allowed size.");
         }
+        java.util.concurrent.atomic.AtomicBoolean existedBefore = new java.util.concurrent.atomic.AtomicBoolean(false);
         ProjectState imported = audioFallback.importAimusicBundle(
                 file.getBytes(),
                 store,
@@ -361,6 +372,7 @@ public class ProjectsController {
                 candidate -> {
                     Optional<ProjectState> existing = projectAccess.findOrRehydrate(candidate.getProjectId());
                     if (existing.isPresent()) {
+                        existedBefore.set(true);
                         projectAccess.requireWriteAccess(existing.get(),
                                 "Cannot overwrite another creator's existing project during .aimusic import.");
                     }
@@ -368,22 +380,31 @@ public class ProjectsController {
                     projectAccess.bindOwnerOnSave(candidate, existing);
                 }
         );
+        try {
+            projectAccess.validateBarBounds(imported);
+            projectAccess.requireProjectAudioRefsAccess(imported, imported.getProjectId());
+            if (quotaService != null) {
+                long importedBytes = store.collectAudioAssets(imported).values().stream()
+                        .mapToLong(b -> b != null ? b.length : 0L)
+                        .sum();
+                if (importedBytes > 0) {
+                    quotaService.addStorageBytes(AuthContextHolder.getActorQuotaKey(), importedBytes);
+                }
+            }
+        } catch (ResponseStatusException ex) {
+            if (!existedBefore.get()) {
+                for (String ref : store.collectAudioRefs(imported)) {
+                    String refPid = AudioController.extractProjectIdFromAudioRef(ref);
+                    if (imported.getProjectId().equals(refPid)) {
+                        store.deleteAudioBytes(ref);
+                    }
+                }
+                store.deleteProject(imported.getProjectId());
+            }
+            throw ex;
+        }
         projectAccess.mirrorToCloud(imported, null);
         return imported;
-    }
-
-    private void validateReferencedAudioAssets(String projectId, ProjectState payload) {
-        for (String ref : store.collectAudioRefs(payload)) {
-            if (ref.contains("..")) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid audio asset reference.");
-            }
-            String refPid = AudioController.extractProjectIdFromAudioRef(ref);
-            if (refPid != null && !refPid.equals(projectId)) {
-                projectAccess.findOrRehydrate(refPid).ifPresent(refProject ->
-                        projectAccess.requireReadAccess(refProject,
-                                "Cannot reference audio assets from another creator's private project."));
-            }
-        }
     }
 
     private static boolean matchesFilter(ProjectState p, String search, String genre, String keyFilter) {

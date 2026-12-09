@@ -1,48 +1,160 @@
 import React, { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 
+function normalizeInlineNumericTex(text: string): string {
+  return text.replace(/(?<!\$)\$([+-]?\d+(?:\.\d+)?)\$(?!\$)/g, '$1');
+}
+
+function findClosingBoldSpan(
+  text: string,
+  fromIdx: number
+): { innerEnd: number; nextIdx: number } | null {
+  let j = fromIdx;
+  let openItalic = false;
+  while (j < text.length) {
+    if (text[j] === '`') {
+      const codeEnd = text.indexOf('`', j + 1);
+      if (codeEnd !== -1) {
+        j = codeEnd + 1;
+        continue;
+      }
+    }
+    if (text.startsWith('**', j)) {
+      if (text[j + 2] === '*' && text[j + 3] !== '*' && openItalic && j > fromIdx) {
+        return { innerEnd: j + 1, nextIdx: j + 3 };
+      }
+      if (j > fromIdx) {
+        return { innerEnd: j, nextIdx: j + 2 };
+      }
+    }
+    if (text[j] === '*') {
+      if (!openItalic) {
+        if (text[j + 1] !== ' ') openItalic = true;
+      } else {
+        openItalic = false;
+      }
+    }
+    j++;
+  }
+  return null;
+}
+
+function findClosingItalicSpan(
+  text: string,
+  fromIdx: number
+): { innerEnd: number; nextIdx: number } | null {
+  let j = fromIdx;
+  let openBold = false;
+  while (j < text.length) {
+    if (text[j] === '`') {
+      const codeEnd = text.indexOf('`', j + 1);
+      if (codeEnd !== -1) {
+        j = codeEnd + 1;
+        continue;
+      }
+    }
+    if (text.startsWith('**', j)) {
+      if (text[j + 2] === '*' && text[j + 3] !== '*' && openBold && j > fromIdx) {
+        return { innerEnd: j + 2, nextIdx: j + 3 };
+      }
+      openBold = !openBold;
+      j += 2;
+      continue;
+    }
+    if (text[j] === '*' && j > fromIdx) {
+      return { innerEnd: j, nextIdx: j + 1 };
+    }
+    j++;
+  }
+  return null;
+}
+
 function renderInlineMarkdown(text: string, depth = 0): React.ReactNode[] {
+  if (depth >= 3) {
+    return [normalizeInlineNumericTex(text)];
+  }
   const parts: React.ReactNode[] = [];
-  const tokenRegex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
-  let lastIdx = 0;
-  let match: RegExpExecArray | null;
+  let plainStart = 0;
+  let i = 0;
   let keyIdx = 0;
 
-  while ((match = tokenRegex.exec(text)) !== null) {
-    if (match.index > lastIdx) {
-      parts.push(text.slice(lastIdx, match.index));
+  const flushPlain = (endIdx: number) => {
+    if (endIdx > plainStart) {
+      parts.push(normalizeInlineNumericTex(text.slice(plainStart, endIdx)));
     }
-    const token = match[0];
-    if (token.startsWith('`') && token.endsWith('`')) {
-      parts.push(
-        <code
-          key={keyIdx++}
-          className="rounded bg-black/45 px-1 py-0.5 font-mono text-[11px] text-amber-200"
-        >
-          {token.slice(1, -1)}
-        </code>
-      );
-    } else if (token.startsWith('**') && token.endsWith('**')) {
-      const inner = token.slice(2, -2);
-      parts.push(
-        <strong key={keyIdx++} className="font-semibold text-white">
-          {depth < 2 ? renderInlineMarkdown(inner, depth + 1) : inner}
-        </strong>
-      );
-    } else if (token.startsWith('*') && token.endsWith('*')) {
-      const inner = token.slice(1, -1);
-      parts.push(
-        <em key={keyIdx++} className="italic text-sky-200">
-          {depth < 2 ? renderInlineMarkdown(inner, depth + 1) : inner}
-        </em>
-      );
+  };
+
+  while (i < text.length) {
+    if (text[i] === '`') {
+      const end = text.indexOf('`', i + 1);
+      if (end !== -1 && end > i + 1) {
+        flushPlain(i);
+        parts.push(
+          <code
+            key={keyIdx++}
+            className="rounded bg-black/45 px-1 py-0.5 font-mono text-[11px] text-amber-200"
+          >
+            {text.slice(i + 1, end)}
+          </code>
+        );
+        i = end + 1;
+        plainStart = i;
+        continue;
+      }
     }
-    lastIdx = match.index + token.length;
+
+    if (text.startsWith('***', i) && text[i + 3] !== '*') {
+      const end = text.indexOf('***', i + 3);
+      if (end !== -1 && end > i + 3) {
+        const inner = text.slice(i + 3, end);
+        flushPlain(i);
+        parts.push(
+          <strong key={keyIdx++} className="font-semibold text-white">
+            <em className="italic text-sky-200">{renderInlineMarkdown(inner, depth + 1)}</em>
+          </strong>
+        );
+        i = end + 3;
+        plainStart = i;
+        continue;
+      }
+    }
+
+    if (text.startsWith('**', i)) {
+      const match = findClosingBoldSpan(text, i + 2);
+      if (match) {
+        const inner = text.slice(i + 2, match.innerEnd);
+        flushPlain(i);
+        parts.push(
+          <strong key={keyIdx++} className="font-semibold text-white">
+            {renderInlineMarkdown(inner, depth + 1)}
+          </strong>
+        );
+        i = match.nextIdx;
+        plainStart = i;
+        continue;
+      }
+    }
+
+    if (text[i] === '*' && !text.startsWith('**', i) && text[i + 1] !== ' ') {
+      const match = findClosingItalicSpan(text, i + 1);
+      if (match) {
+        const inner = text.slice(i + 1, match.innerEnd);
+        flushPlain(i);
+        parts.push(
+          <em key={keyIdx++} className="italic text-sky-200">
+            {renderInlineMarkdown(inner, depth + 1)}
+          </em>
+        );
+        i = match.nextIdx;
+        plainStart = i;
+        continue;
+      }
+    }
+
+    i++;
   }
 
-  if (lastIdx < text.length) {
-    parts.push(text.slice(lastIdx));
-  }
+  flushPlain(text.length);
   return parts;
 }
 

@@ -314,9 +314,6 @@ public class StudioController {
 
         ProjectState state = loadProjectState(validProjectId, null);
         projectAccess.requireWriteAccess(state, "Cannot upload overdub audio to another creator's project.");
-        if (quotaService != null) {
-            quotaService.addStorageBytes(AuthContextHolder.getActorQuotaKey(), audioBytes.length);
-        }
         double bpm = state.getAnalysis() != null && state.getAnalysis().getBpm() > 0
                 ? state.getAnalysis().getBpm() : 100.0;
         String key = state.getAnalysis() != null ? state.getAnalysis().getDetectedKey() : "C";
@@ -348,6 +345,7 @@ public class StudioController {
             state = existingOpt.orElseThrow(() -> new ResponseStatusException(
                     HttpStatus.NOT_FOUND, "Project '" + projectId + "' not found."));
         }
+        projectAccess.requireProjectAudioRefsAccess(state, projectId);
         double bpm = state.getAnalysis() != null && state.getAnalysis().getBpm() > 0
                 ? state.getAnalysis().getBpm() : 120.0;
 
@@ -414,6 +412,7 @@ public class StudioController {
             state = existingOpt.orElseThrow(() -> new ResponseStatusException(
                     HttpStatus.NOT_FOUND, "Project '" + projectId + "' not found."));
         }
+        projectAccess.requireProjectAudioRefsAccess(state, projectId);
         existingOpt.ifPresent(prev -> store.pushUndo(projectId, prev));
 
         JavaAudioFallbackService.AutoMixResult mixResult = audioFallback.autoMixProject(state, store);
@@ -435,8 +434,16 @@ public class StudioController {
         ProjectState state = existingOpt.orElseThrow(() -> new ResponseStatusException(
                 HttpStatus.NOT_FOUND, "Project '" + projectId + "' not found."));
         projectAccess.requireWriteAccess(state, "Cannot modify another creator's project.");
+        projectAccess.requireProjectAudioRefsAccess(state, projectId);
 
         String explicitRef = req.get("source_ref") != null ? req.get("source_ref").toString().trim() : null;
+        if (explicitRef != null && !explicitRef.isBlank()) {
+            projectAccess.requireAudioRefReadAccess(
+                    explicitRef,
+                    projectId,
+                    "Cannot separate stems from another creator's private audio asset."
+            );
+        }
         byte[] sourceBytes = resolveVocalBytes(state, explicitRef);
         if (sourceBytes == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Project has no audio asset to separate stems.");
@@ -523,10 +530,17 @@ public class StudioController {
 
         ProjectState state = loadProjectState(projectId, null);
         projectAccess.requireWriteAccess(state, "Cannot synthesize vocals onto another creator's private project.");
+        if (quotaService != null) {
+            quotaService.consumeGenerateQuota(AuthContextHolder.get(), AuthContextHolder.getActorQuotaKey());
+        }
         LlmContextHolder.set(LlmContextHolder.extractFromRequest(request));
         try {
             byte[] preMutationSnapshot = objectMapper.writeValueAsBytes(state);
             AudioClip clip = vocalSynthesisService.synthesizeSingleSectionClip(state, text, startBar, voice, style);
+            if (quotaService != null && clip != null && clip.getSource() != null && clip.getSource().startsWith("mem://")) {
+                store.getAudioBytes(clip.getSource()).ifPresent(bytes ->
+                        quotaService.addStorageBytes(AuthContextHolder.getActorQuotaKey(), bytes.length));
+            }
             ProjectState undoSnapshot = objectMapper.readValue(preMutationSnapshot, ProjectState.class);
             store.pushUndo(projectId, undoSnapshot);
             state.setVersion(state.getVersion() + 1);
@@ -575,6 +589,11 @@ public class StudioController {
         ProjectState state = existingOpt.orElseThrow(() -> new ResponseStatusException(
                 HttpStatus.NOT_FOUND, "Project '" + projectId + "' not found."));
         projectAccess.requireWriteAccess(state, "Cannot modify another creator's project.");
+        if (req.get("total_bars") != null) {
+            double rawTotalBars = requireFiniteParam(req.get("total_bars"), "total_bars", 8.0);
+            projectAccess.validateTotalBarsRange((int) Math.round(rawTotalBars), "total_bars");
+        }
+        projectAccess.validateBarBounds(state);
 
         TrackState track = state.getTracks() != null ? state.getTracks().get(trackId) : null;
         if (track == null || !"midi".equalsIgnoreCase(track.getType())) {
@@ -780,13 +799,16 @@ public class StudioController {
                 "Cannot inspect or process another creator's private cloud project."));
         if (inlineState != null) {
             inlineState.setProjectId(projectId);
+            projectAccess.requireProjectAudioRefsAccess(inlineState, projectId);
             projectAccess.bindOwnerOnSave(inlineState, existing);
             return inlineState;
         }
-        return existing.orElseGet(() -> {
+        ProjectState resolved = existing.orElseGet(() -> {
             ProjectState created = ProjectState.createDefault(projectId, "Untitled Project");
             projectAccess.bindOwnerOnSave(created, Optional.empty());
             return created;
         });
+        projectAccess.requireProjectAudioRefsAccess(resolved, projectId);
+        return resolved;
     }
 }

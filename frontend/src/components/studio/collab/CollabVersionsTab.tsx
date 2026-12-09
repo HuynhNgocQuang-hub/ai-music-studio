@@ -7,7 +7,7 @@ interface CollabVersionsTabProps {
   versionsBusy: boolean;
   isRoomOwner: boolean;
   canRestoreCheckpoint?: boolean;
-  onSaveCheckpoint: (label?: string) => Promise<unknown>;
+  onSaveCheckpoint: (label?: string) => Promise<boolean>;
   onRestoreCheckpoint: (versionId: string) => Promise<unknown>;
   onDeleteCheckpoint: (versionId: string) => Promise<void>;
 }
@@ -26,8 +26,10 @@ export default function CollabVersionsTab({
   const handleSaveVersion = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await onSaveCheckpoint(versionLabel.trim() || undefined);
-      setVersionLabel('');
+      const ok = await onSaveCheckpoint(versionLabel.trim() || undefined);
+      if (ok) {
+        setVersionLabel('');
+      }
     } catch {
       // Keep checkpoint label if save fails
     }
@@ -73,8 +75,8 @@ export default function CollabVersionsTab({
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
-                  <p className="truncate font-bold text-white">{v.label}</p>
-                  <p className="mt-0.5 text-[10px] text-slate-400">
+                  <p className="min-w-0 break-words font-bold text-white">{v.label}</p>
+                  <p className="mt-0.5 min-w-0 break-words text-[10px] text-slate-400">
                     {Math.round(v.bpm)} BPM • {v.total_bars} bars • {v.author_name}
                   </p>
                   <p className="text-[9px] text-slate-400">

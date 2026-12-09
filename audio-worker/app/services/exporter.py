@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import math
 import os
+import re
 import shutil
 import zipfile
 
@@ -284,10 +285,18 @@ def export_stems_zip(stems: dict[str, np.ndarray], sample_rate: int = 44100) -> 
     if len(lengths) > 1:
         raise ValueError("All exported stems must have identical sample lengths from t=0.")
 
+    used_names: set[str] = set()
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for name, arr in stems.items():
-            zf.writestr(f"stems/{name}.wav", export_wav(arr, sample_rate=sample_rate))
+            base = re.sub(r"[^A-Za-z0-9_-]", "_", str(name)).strip("_") or "track"
+            candidate = base
+            suffix = 2
+            while candidate in used_names:
+                candidate = f"{base}_{suffix}"
+                suffix += 1
+            used_names.add(candidate)
+            zf.writestr(f"stems/{candidate}.wav", export_wav(arr, sample_rate=sample_rate))
     return buf.getvalue()
 
 

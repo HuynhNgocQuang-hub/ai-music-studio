@@ -121,6 +121,7 @@ export default function PianoRollEditor({
   onAuditionNote,
   onNotice,
 }: PianoRollEditorProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const velScrollRef = useRef<HTMLDivElement | null>(null);
   const suppressGridClickUntilRef = useRef<number>(0);
@@ -238,6 +239,7 @@ export default function PianoRollEditor({
   useEffect(() => {
     if (selectedNoteIdx === null) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.key !== 'Delete' && e.key !== 'Backspace') return;
       const target = e.target as HTMLElement | null;
       if (
@@ -246,6 +248,15 @@ export default function PianoRollEditor({
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable)
+      ) {
+        return;
+      }
+      const activeEl = document.activeElement;
+      if (
+        activeEl &&
+        activeEl !== document.body &&
+        containerRef.current &&
+        !containerRef.current.contains(activeEl)
       ) {
         return;
       }
@@ -556,7 +567,27 @@ export default function PianoRollEditor({
   };
 
   return (
-    <div className="flex h-full min-w-0 flex-col gap-1.5">
+    <div
+      ref={containerRef}
+      tabIndex={-1}
+      onPointerDownCapture={(e) => {
+        const el = e.target as HTMLElement | null;
+        if (
+          el &&
+          (el.tagName === 'INPUT' ||
+            el.tagName === 'TEXTAREA' ||
+            el.tagName === 'SELECT' ||
+            el.tagName === 'BUTTON' ||
+            el.isContentEditable)
+        ) {
+          return;
+        }
+        if (containerRef.current && !containerRef.current.contains(document.activeElement)) {
+          containerRef.current.focus({ preventScroll: true });
+        }
+      }}
+      className="flex h-full min-w-0 flex-col gap-1.5 focus:outline-none"
+    >
       {/* Piano Roll Single-Row Hardware Toolbar */}
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 pb-0.5">
         <div className="flex min-w-0 flex-wrap items-center gap-1">
@@ -1211,6 +1242,10 @@ export default function PianoRollEditor({
                       velWorkingNotesRef.current = notes.map((n) => ({ ...n }));
                       velDragDirtyRef.current = false;
                       setVelDragActive(true);
+                      setVelFromClientY(e.clientY, e.currentTarget.parentElement);
+                    }}
+                    onPointerMove={(e) => {
+                      if (!velDragActive) return;
                       setVelFromClientY(e.clientY, e.currentTarget.parentElement);
                     }}
                     onPointerEnter={(e) => {

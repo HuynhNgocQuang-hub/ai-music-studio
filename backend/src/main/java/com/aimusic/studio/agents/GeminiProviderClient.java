@@ -43,9 +43,12 @@ public class GeminiProviderClient implements LlmProviderClient {
     private static final String LYRIA_MODEL = "lyria-3.5";
     private static final int MAX_INLINE_AUDIO_BYTES = 20_000_000;
     private static final long LYRIA_COOLDOWN_MS = 10 * 60 * 1000L;
+    private static final long MODEL_404_TTL_MS = 10 * 60 * 1000L;
     private static final long TRANSIENT_COOLDOWN_MS = 45_000L;
 
-    private static final ConcurrentHashMap<String, String> MODEL_404_REDIRECTS = new ConcurrentHashMap<>();
+    private record RedirectEntry(String targetModel, long expiresAtMs) {}
+
+    private static final ConcurrentHashMap<String, RedirectEntry> MODEL_404_REDIRECTS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Long> LYRIA_BLOCKED_UNTIL = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Long> MODEL_COOLDOWN_UNTIL = new ConcurrentHashMap<>();
 
@@ -386,7 +389,7 @@ public class GeminiProviderClient implements LlmProviderClient {
     private static List<String> candidateTextModels(AppProperties properties) {
         String configured = properties.getGeminiModel() != null && !properties.getGeminiModel().isBlank()
                 ? properties.getGeminiModel().trim() : DEFAULT_MODEL;
-        String redirected = MODEL_404_REDIRECTS.getOrDefault(configured.toLowerCase(Locale.ROOT), configured);
+        String redirected = resolveModelRedirect(configured);
         Set<String> ordered = new LinkedHashSet<>();
         if (!redirected.toLowerCase(Locale.ROOT).startsWith("gemini-2.")
                 && !redirected.toLowerCase(Locale.ROOT).startsWith("gemini-1.")) {
@@ -395,6 +398,27 @@ public class GeminiProviderClient implements LlmProviderClient {
         ordered.add(DEFAULT_MODEL);
         ordered.add(RELIABLE_FALLBACK_MODEL);
         return new ArrayList<>(ordered);
+    }
+
+    private static String resolveModelRedirect(String model) {
+        if (model == null) return DEFAULT_MODEL;
+        String key = model.toLowerCase(Locale.ROOT);
+        RedirectEntry entry = MODEL_404_REDIRECTS.get(key);
+        if (entry == null) return model;
+        if (entry.expiresAtMs() <= System.currentTimeMillis()) {
+            MODEL_404_REDIRECTS.remove(key, entry);
+            return model;
+        }
+        return entry.targetModel();
+    }
+
+    private static void recordModel404Redirect(String lowerModel, String targetModel) {
+        long nowTs = System.currentTimeMillis();
+        if (MODEL_404_REDIRECTS.size() >= 64) {
+            MODEL_404_REDIRECTS.entrySet().removeIf(e -> e.getValue().expiresAtMs() <= nowTs);
+            if (MODEL_404_REDIRECTS.size() >= 64) MODEL_404_REDIRECTS.clear();
+        }
+        MODEL_404_REDIRECTS.put(lowerModel, new RedirectEntry(targetModel, nowTs + MODEL_404_TTL_MS));
     }
 
     private ModelResponse executeWithFallbackModels(
@@ -412,12 +436,19 @@ public class GeminiProviderClient implements LlmProviderClient {
 
         for (int i = 0; i < orderedModels.size(); i++) {
             String candidate = orderedModels.get(i);
+            if (i > 0 && LlmContextHolder.hasActiveBudget() && !LlmContextHolder.hasRemainingBudget()) {
+                log.warn("Skipping fallback Gemini model '{}' because job budget is exhausted.", candidate);
+                break;
+            }
+            int attemptTimeoutSec = LlmContextHolder.hasActiveBudget()
+                    ? LlmContextHolder.getEffectiveTimeoutSeconds(timeoutSec)
+                    : timeoutSec;
             lastModel = candidate;
             Map<String, Object> reqBody = new LinkedHashMap<>(baseBody);
             reqBody.put("model", candidate);
             String jsonBody = objectMapper.writeValueAsString(reqBody);
             try {
-                HttpResponse<String> resp = sendInteractionRequest(apiKey, jsonBody, timeoutSec);
+                HttpResponse<String> resp = sendInteractionRequest(apiKey, jsonBody, attemptTimeoutSec);
                 lastResp = resp;
                 int code = resp.statusCode();
                 if (code >= 200 && code < 300) {
@@ -427,7 +458,7 @@ public class GeminiProviderClient implements LlmProviderClient {
                 boolean retryable = (code == 404 || code == 503 || code == 429 || code == 500 || code == 502);
                 String lowerCand = candidate.toLowerCase(Locale.ROOT);
                 if (code == 404 && !RELIABLE_FALLBACK_MODEL.equalsIgnoreCase(candidate) && !lowerCand.contains("tts")) {
-                    MODEL_404_REDIRECTS.put(lowerCand, RELIABLE_FALLBACK_MODEL);
+                    recordModel404Redirect(lowerCand, RELIABLE_FALLBACK_MODEL);
                 }
                 if ((code == 503 || code == 429 || code == 500 || code == 502) && orderedModels.size() > 1) {
                     markModelCooldown(keyHash, lowerCand);
@@ -446,7 +477,7 @@ public class GeminiProviderClient implements LlmProviderClient {
                 }
                 if (i < orderedModels.size() - 1) {
                     log.warn("Gemini model '{}' timed out after {}s; trying fallback model '{}'.",
-                            candidate, timeoutSec, orderedModels.get(i + 1));
+                            candidate, attemptTimeoutSec, orderedModels.get(i + 1));
                     continue;
                 }
                 throw ex;

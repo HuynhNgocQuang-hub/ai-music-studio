@@ -366,6 +366,7 @@ export default function StudioPage() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [collabOpen, setCollabOpen] = useState<boolean>(Boolean(collabCodeFromUrl));
   const [collabDrawerTab, setCollabDrawerTab] = useState<'collab' | 'chat_lock' | 'versions'>('collab');
+  const [localCollabError, setLocalCollabError] = useState<string | null>(null);
   const [publishBusy, setPublishBusy] = useState(false);
   const [publishError, setPublishError] = useState<string | null>(null);
   const [exportBusy, setExportBusy] = useState(false);
@@ -486,7 +487,11 @@ export default function StudioPage() {
   const [lastOverdubClipId, setLastOverdubClipId] = useState<string | null>(null);
   const overdubRecorderRef = useRef<MediaRecorder | null>(null);
   const overdubCancelledRef = useRef(false);
+  const overdubStartingRef = useRef(false);
   const sseCleanupRef = useRef<(() => void) | null>(null);
+  const fullRegenSseCleanupRef = useRef<(() => void) | null>(null);
+  const trackJobPidRef = useRef<string | null>(null);
+  const fullRegenJobPidRef = useRef<string | null>(null);
   const [overdubAnchorMode, setOverdubAnchorMode] = useState<OverdubAnchorMode>('playhead');
   const [countInBars, setCountInBars] = useState<0 | 1 | 2>(1);
   const [countInBeatLeft, setCountInBeatLeft] = useState<number | null>(null);
@@ -524,13 +529,57 @@ export default function StudioPage() {
     setStudioUiMeta({ studioMode, activeTab });
   }, [studioMode, activeTab, setStudioUiMeta]);
 
+  const cancelOverdubSession = useCallback(() => {
+    overdubCancelledRef.current = true;
+    overdubStartingRef.current = false;
+    const rec = overdubRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop();
+      } catch {
+        // Ignore stop errors on cleanup
+      }
+    }
+    overdubRecorderRef.current = null;
+    setIsOverdubbing(false);
+    setCountInBeatLeft(null);
+  }, []);
+
+  const cleanupProjectScopedAsync = useCallback(
+    (nextPid?: string) => {
+      cancelOverdubSession();
+      if (autoFollowTimerRef.current) {
+        clearTimeout(autoFollowTimerRef.current);
+        autoFollowTimerRef.current = null;
+      }
+      if (!nextPid || trackJobPidRef.current !== nextPid) {
+        sseCleanupRef.current?.();
+        sseCleanupRef.current = null;
+        trackJobPidRef.current = null;
+        setBusyJobTrack(null);
+      }
+      if (!nextPid || fullRegenJobPidRef.current !== nextPid) {
+        fullRegenSseCleanupRef.current?.();
+        fullRegenSseCleanupRef.current = null;
+        fullRegenJobPidRef.current = null;
+        setRegenFullBusy(false);
+        setRegenJobId(null);
+      }
+    },
+    [cancelOverdubSession]
+  );
+
   // Load project from IndexedDB or Backend only when routeId changes
   useEffect(() => {
     if (!routeId || (!collabCodeFromUrl && routeId === latestProjectRef.current.project_id)) {
       return;
     }
+    cleanupProjectScopedAsync();
+    undoStackRef.current = [];
+    redoStackRef.current = [];
     setUndoStack([]);
     setRedoStack([]);
+    setLocalCollabError(null);
     setLastOverdubClipId(null);
     setChordsDirty(false);
     let active = true;
@@ -703,6 +752,15 @@ export default function StudioPage() {
   }, [audioSignature, engine]);
 
   useEffect(() => {
+    const pid = project.project_id;
+    return () => {
+      if (latestProjectRef.current.project_id !== pid) {
+        cleanupProjectScopedAsync(latestProjectRef.current.project_id);
+      }
+    };
+  }, [project.project_id, cleanupProjectScopedAsync]);
+
+  useEffect(() => {
     engine.setPreferPreRenderedMix(false);
     const unsub = engine.subscribe(setTransport);
     const snap = engine.getSnapshot();
@@ -711,22 +769,9 @@ export default function StudioPage() {
     }
     return () => {
       unsub();
-      overdubCancelledRef.current = true;
-      if (overdubRecorderRef.current && overdubRecorderRef.current.state !== 'inactive') {
-        try {
-          overdubRecorderRef.current.stop();
-        } catch {
-          // Ignore stop errors on unmount
-        }
-      }
-      sseCleanupRef.current?.();
-      sseCleanupRef.current = null;
-      if (autoFollowTimerRef.current) {
-        clearTimeout(autoFollowTimerRef.current);
-        autoFollowTimerRef.current = null;
-      }
+      cleanupProjectScopedAsync();
     };
-  }, [engine]);
+  }, [engine, cleanupProjectScopedAsync]);
 
   const scheduleAutoFollowRetune = useCallback(
     (nextState: ProjectState) => {
@@ -741,6 +786,7 @@ export default function StudioPage() {
         return;
       }
       autoFollowTimerRef.current = window.setTimeout(() => {
+        autoFollowTimerRef.current = null;
         void (async () => {
           const latest = latestProjectRef.current;
           if (!latest.autotune_settings.auto_follow_project_key || !latest.autotune_settings.enabled) {
@@ -748,15 +794,25 @@ export default function StudioPage() {
           }
           try {
             const saved = await saveNow(true, latest, collabCodeFromUrl);
+            const targetPid = saved.project_id;
+            if (latestProjectRef.current.project_id !== targetPid) {
+              return;
+            }
             const res = await autotuneAudio({
-              project_id: saved.project_id,
+              project_id: targetPid,
               autotune_settings: saved.autotune_settings,
             });
+            if (latestProjectRef.current.project_id !== targetPid) {
+              return;
+            }
             const updated = updateProject((prev) => ({
               ...prev,
               audio_assets: { ...prev.audio_assets, tuned_vocal_ref: res.tuned_vocal_ref },
             }));
             await engine.syncFromProject(updated, { forceSlots: ['autotune'] });
+            if (latestProjectRef.current.project_id !== targetPid) {
+              return;
+            }
             setStudioNotice(
               `Auto-Follow đã đồng bộ Auto-Tune theo ${updated.analysis.detected_key} ${updated.analysis.detected_scale}.`
             );
@@ -769,16 +825,23 @@ export default function StudioPage() {
     [collabCodeFromUrl, engine, saveNow, updateProject]
   );
 
+  const pushUndoSnapshot = useCallback((prev: ProjectState) => {
+    const nextUndo = [...undoStackRef.current.slice(-49), prev];
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = [];
+    setUndoStack(nextUndo);
+    setRedoStack([]);
+  }, []);
+
   const mutateWithUndo = useCallback(
     (updater: (prev: ProjectState) => ProjectState): ProjectState => {
       const prev = latestProjectRef.current;
-      setUndoStack((s) => [...s.slice(-49), prev]);
-      setRedoStack([]);
+      pushUndoSnapshot(prev);
       const next = updateProject(updater);
       latestProjectRef.current = next;
       return next;
     },
-    [updateProject]
+    [pushUndoSnapshot, updateProject]
   );
 
   const handleChannelEq = (
@@ -1127,37 +1190,58 @@ export default function StudioPage() {
     setStudioNotice(`Đang tạo lại track ${trackId}...`);
     try {
       const saved = await saveNow(true, undefined, collabCodeFromUrl);
+      const targetPid = saved.project_id;
+      if (latestProjectRef.current.project_id !== targetPid) {
+        setBusyJobTrack((cur) => (cur === trackId ? null : cur));
+        return false;
+      }
       const { job_id } = await regenerateTrackJob({
-        project_id: saved.project_id,
+        project_id: targetPid,
         target_track: trackId,
         instrument: track.instrument || 'grand_piano',
       });
+      if (latestProjectRef.current.project_id !== targetPid) {
+        setBusyJobTrack((cur) => (cur === trackId ? null : cur));
+        return false;
+      }
+      trackJobPidRef.current = targetPid;
       sseCleanupRef.current?.();
       sseCleanupRef.current = subscribeJobEvents(
         job_id,
         (evt) => {
+          if (latestProjectRef.current.project_id !== targetPid) {
+            setBusyJobTrack((cur) => (cur === trackId ? null : cur));
+            return;
+          }
           if (evt.type === 'completed') {
-            setBusyJobTrack(null);
+            sseCleanupRef.current = null;
+            trackJobPidRef.current = null;
+            setBusyJobTrack((cur) => (cur === trackId ? null : cur));
             if (evt.project_state) {
-              setUndoStack((s) => [...s.slice(-49), saved]);
-              setRedoStack([]);
+              pushUndoSnapshot(saved);
               loadProjectIntoSession(evt.project_state, { dirty: true });
               void engine.syncFromProject(evt.project_state);
             }
             setStudioNotice(`Đã cập nhật lại track ${trackId}.`);
           } else if (evt.type === 'error') {
-            setBusyJobTrack(null);
+            sseCleanupRef.current = null;
+            trackJobPidRef.current = null;
+            setBusyJobTrack((cur) => (cur === trackId ? null : cur));
             setStudioNotice(evt.message || evt.error || 'Lỗi tạo lại track.');
           }
         },
         () => {
-          setBusyJobTrack(null);
-          setStudioNotice(`Mất kết nối SSE khi tạo lại track ${trackId}.`);
+          sseCleanupRef.current = null;
+          trackJobPidRef.current = null;
+          setBusyJobTrack((cur) => (cur === trackId ? null : cur));
+          if (latestProjectRef.current.project_id === targetPid) {
+            setStudioNotice(`Mất kết nối SSE khi tạo lại track ${trackId}.`);
+          }
         }
       );
       return true;
     } catch (err) {
-      setBusyJobTrack(null);
+      setBusyJobTrack((cur) => (cur === trackId ? null : cur));
       const msg = err instanceof ApiError ? err.detail : 'Không thể gọi API regenerate-track.';
       lastApiErrorRef.current = msg;
       setStudioNotice(msg);
@@ -1171,6 +1255,11 @@ export default function StudioPage() {
     setStudioNotice('Đang đồng bộ hòa âm cho các track chưa khóa...');
     try {
       const saved = await saveNow(true, undefined, collabCodeFromUrl);
+      const targetPid = saved.project_id;
+      if (latestProjectRef.current.project_id !== targetPid) {
+        setBusyJobTrack((cur) => (cur === 'rearrange' ? null : cur));
+        return false;
+      }
       const lockedTracks = Object.entries(saved.tracks)
         .filter(([k, t]) => {
           const collabLock = collab.trackLocks[k];
@@ -1178,39 +1267,55 @@ export default function StudioPage() {
         })
         .map(([k]) => k);
       const { job_id } = await rearrangeChordsJob({
-        project_id: saved.project_id,
+        project_id: targetPid,
         chords: saved.song_structure.chords,
         locked_tracks: lockedTracks,
         sections: saved.song_structure.sections,
         total_bars: saved.song_structure.total_bars,
       });
+      if (latestProjectRef.current.project_id !== targetPid) {
+        setBusyJobTrack((cur) => (cur === 'rearrange' ? null : cur));
+        return false;
+      }
+      trackJobPidRef.current = targetPid;
       sseCleanupRef.current?.();
       sseCleanupRef.current = subscribeJobEvents(
         job_id,
         (evt) => {
+          if (latestProjectRef.current.project_id !== targetPid) {
+            setBusyJobTrack((cur) => (cur === 'rearrange' ? null : cur));
+            return;
+          }
           if (evt.type === 'completed') {
-            setBusyJobTrack(null);
+            sseCleanupRef.current = null;
+            trackJobPidRef.current = null;
+            setBusyJobTrack((cur) => (cur === 'rearrange' ? null : cur));
             setChordsDirty(false);
             if (evt.project_state) {
-              setUndoStack((s) => [...s.slice(-49), saved]);
-              setRedoStack([]);
+              pushUndoSnapshot(saved);
               loadProjectIntoSession(evt.project_state, { dirty: true });
               void engine.syncFromProject(evt.project_state);
             }
             setStudioNotice('Đã đồng bộ nhạc đệm theo hợp âm mới.');
           } else if (evt.type === 'error') {
-            setBusyJobTrack(null);
+            sseCleanupRef.current = null;
+            trackJobPidRef.current = null;
+            setBusyJobTrack((cur) => (cur === 'rearrange' ? null : cur));
             setStudioNotice(evt.message || evt.error || 'Lỗi đồng bộ hợp âm.');
           }
         },
         () => {
-          setBusyJobTrack(null);
-          setStudioNotice('Mất kết nối SSE khi đồng bộ hợp âm.');
+          sseCleanupRef.current = null;
+          trackJobPidRef.current = null;
+          setBusyJobTrack((cur) => (cur === 'rearrange' ? null : cur));
+          if (latestProjectRef.current.project_id === targetPid) {
+            setStudioNotice('Mất kết nối SSE khi đồng bộ hợp âm.');
+          }
         }
       );
       return true;
     } catch (err) {
-      setBusyJobTrack(null);
+      setBusyJobTrack((cur) => (cur === 'rearrange' ? null : cur));
       const msg = err instanceof ApiError ? err.detail : 'Không thể kết nối API rearrange.';
       lastApiErrorRef.current = msg;
       setStudioNotice(msg);
@@ -1226,39 +1331,61 @@ export default function StudioPage() {
     setStudioNotice(`Đang phối lại toàn bài (${current.config.genre} • ${current.config.mood})...`);
     try {
       const saved = await saveNow(true, current, collabCodeFromUrl);
+      const targetPid = saved.project_id;
+      if (latestProjectRef.current.project_id !== targetPid) {
+        setRegenFullBusy(false);
+        return false;
+      }
       const { job_id } = await startGenerateJob({
-        project_id: saved.project_id,
+        project_id: targetPid,
         config: saved.config,
       });
+      if (latestProjectRef.current.project_id !== targetPid) {
+        setRegenFullBusy(false);
+        return false;
+      }
+      fullRegenJobPidRef.current = targetPid;
       setRegenJobId(job_id);
-      sseCleanupRef.current?.();
-      sseCleanupRef.current = subscribeJobEvents(
+      fullRegenSseCleanupRef.current?.();
+      fullRegenSseCleanupRef.current = subscribeJobEvents(
         job_id,
         (evt) => {
+          if (latestProjectRef.current.project_id !== targetPid) {
+            setRegenFullBusy(false);
+            setRegenJobId(null);
+            return;
+          }
           if (typeof evt.progress === 'number') {
             setRegenProgress(evt.progress);
           }
           if (evt.type === 'completed') {
+            fullRegenSseCleanupRef.current = null;
+            fullRegenJobPidRef.current = null;
             setRegenFullBusy(false);
             setRegenJobId(null);
             setRegenProgress(100);
             if (evt.project_state) {
-              setUndoStack((s) => [...s.slice(-49), saved]);
-              setRedoStack([]);
+              pushUndoSnapshot(saved);
               loadProjectIntoSession(evt.project_state, { dirty: true });
               void engine.syncFromProject(evt.project_state);
             }
             setStudioNotice('Đã phối lại toàn bộ bài hát bằng Multi-Agent.');
           } else if (evt.type === 'error') {
+            fullRegenSseCleanupRef.current = null;
+            fullRegenJobPidRef.current = null;
             setRegenFullBusy(false);
             setRegenJobId(null);
             setStudioNotice(evt.message || evt.error || 'Lỗi phối lại toàn bài.');
           }
         },
         () => {
+          fullRegenSseCleanupRef.current = null;
+          fullRegenJobPidRef.current = null;
           setRegenFullBusy(false);
           setRegenJobId(null);
-          setStudioNotice('Mất kết nối SSE khi phối lại bài hát.');
+          if (latestProjectRef.current.project_id === targetPid) {
+            setStudioNotice('Mất kết nối SSE khi phối lại bài hát.');
+          }
         }
       );
       return true;
@@ -1279,17 +1406,35 @@ export default function StudioPage() {
     } catch {
       // ignore
     }
-    sseCleanupRef.current?.();
-    sseCleanupRef.current = null;
+    fullRegenSseCleanupRef.current?.();
+    fullRegenSseCleanupRef.current = null;
+    fullRegenJobPidRef.current = null;
     setRegenFullBusy(false);
     setRegenJobId(null);
     setStudioNotice('Đã hủy tác vụ phối lại toàn bài.');
   };
 
-  const handleStartOverdub = async () => {
-    if (isOverdubbing) {
-      overdubRecorderRef.current?.stop();
+  const stopOrCancelActiveOverdub = (): boolean => {
+    const rec = overdubRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      rec.stop();
       setIsOverdubbing(false);
+      setCountInBeatLeft(null);
+      return true;
+    }
+    if (isOverdubbing || countInBeatLeft !== null || overdubStartingRef.current) {
+      overdubCancelledRef.current = true;
+      overdubStartingRef.current = false;
+      setCountInBeatLeft(null);
+      setIsOverdubbing(false);
+      engine.pause();
+      return true;
+    }
+    return false;
+  };
+
+  const handleStartOverdub = async () => {
+    if (stopOrCancelActiveOverdub()) {
       return;
     }
     const lockMsg = getTrackLockReason('vocal');
@@ -1301,11 +1446,15 @@ export default function StudioPage() {
       setStudioNotice('Trình duyệt không hỗ trợ Microphone cho Overdub.');
       return;
     }
+    let stream: MediaStream | null = null;
     try {
       overdubCancelledRef.current = false;
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (overdubCancelledRef.current) {
+      overdubStartingRef.current = true;
+      const targetPid = latestProjectRef.current.project_id;
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (overdubCancelledRef.current || latestProjectRef.current.project_id !== targetPid) {
         stream.getTracks().forEach((t) => t.stop());
+        overdubStartingRef.current = false;
         return;
       }
       const recorder = new MediaRecorder(stream);
@@ -1314,41 +1463,46 @@ export default function StudioPage() {
         if (e.data.size > 0) chunks.push(e.data);
       };
       recorder.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
+        stream?.getTracks().forEach((t) => t.stop());
+        if (overdubRecorderRef.current === recorder) {
+          overdubRecorderRef.current = null;
+        }
+        setIsOverdubbing(false);
         engine.stop();
-        if (overdubCancelledRef.current) return;
+        if (overdubCancelledRef.current || latestProjectRef.current.project_id !== targetPid) return;
         const rawBlob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
         setStudioNotice('Đang lưu Overdub & chạy AI Fit Check...');
         try {
           const wavBlob = await encodeBlobToWav(rawBlob);
-          if (overdubCancelledRef.current) return;
+          if (overdubCancelledRef.current || latestProjectRef.current.project_id !== targetPid) return;
           const current = latestProjectRef.current;
           try {
             const saved = await saveNow(true, current, collabCodeFromUrl);
-            if (overdubCancelledRef.current) return;
-            const clipRes = await uploadTrackClip(saved.project_id, wavBlob, 'vocal');
+            const commitPid = saved.project_id;
+            if (overdubCancelledRef.current || latestProjectRef.current.project_id !== commitPid) return;
+            const clipRes = await uploadTrackClip(commitPid, wavBlob, 'vocal');
+            if (overdubCancelledRef.current || latestProjectRef.current.project_id !== commitPid) return;
             const clip = clipRes.clip;
             const cacheKey = clip.source || clipRes.audio_ref || clip.id;
 
-            await saveAudioBlob(saved.project_id, cacheKey, wavBlob);
+            await saveAudioBlob(commitPid, cacheKey, wavBlob);
             await engine.loadAudioFromBlob(cacheKey, wavBlob);
-            if (overdubCancelledRef.current) return;
+            if (overdubCancelledRef.current || latestProjectRef.current.project_id !== commitPid) return;
 
             setLastOverdubClipId(clip.id);
-            setUndoStack((s) => [...s.slice(-49), saved]);
-            setRedoStack([]);
+            pushUndoSnapshot(saved);
             loadProjectIntoSession(clipRes.project_state, { dirty: false });
             await engine.syncFromProject(clipRes.project_state);
-            if (overdubCancelledRef.current) return;
+            if (overdubCancelledRef.current || latestProjectRef.current.project_id !== commitPid) return;
 
             try {
-              const res = await overdubFitCheck(saved.project_id, wavBlob);
-              if (overdubCancelledRef.current) return;
+              const res = await overdubFitCheck(commitPid, wavBlob);
+              if (overdubCancelledRef.current || latestProjectRef.current.project_id !== commitPid) return;
               setLatestFitCheck(res);
               setCopilotOpen(true);
               setStudioNotice('Đã upload bản thu Overdub và hoàn tất AI Fit Check.');
             } catch (fitErr) {
-              if (overdubCancelledRef.current) return;
+              if (overdubCancelledRef.current || latestProjectRef.current.project_id !== commitPid) return;
               setStudioNotice(
                 fitErr instanceof ApiError
                   ? `Đã lưu Overdub (Fit Check lỗi: ${fitErr.detail})`
@@ -1356,12 +1510,12 @@ export default function StudioPage() {
               );
             }
           } catch {
-            if (overdubCancelledRef.current) return;
+            if (overdubCancelledRef.current || latestProjectRef.current.project_id !== targetPid) return;
             const localClipId = `clip_overdub_${Date.now()}`;
             const localSource = `idb://overdub/${localClipId}`;
             await saveAudioBlob(current.project_id, localSource, wavBlob);
             await engine.loadAudioFromBlob(localSource, wavBlob);
-            if (overdubCancelledRef.current) return;
+            if (overdubCancelledRef.current || latestProjectRef.current.project_id !== targetPid) return;
             const newClip: AudioClip = {
               id: localClipId,
               source: localSource,
@@ -1387,15 +1541,22 @@ export default function StudioPage() {
             );
           }
         } catch (err) {
-          if (overdubCancelledRef.current) return;
+          if (overdubCancelledRef.current || latestProjectRef.current.project_id !== targetPid) return;
           setStudioNotice(err instanceof ApiError ? err.detail : 'Không thể xử lý bản thu Micro.');
         }
       };
       overdubRecorderRef.current = recorder;
       recorder.start();
+      overdubStartingRef.current = false;
       engine.play(0);
       setIsOverdubbing(true);
     } catch {
+      if (stream) {
+        stream.getTracks().forEach((t) => t.stop());
+      }
+      overdubStartingRef.current = false;
+      overdubRecorderRef.current = null;
+      setIsOverdubbing(false);
       setStudioNotice('Không thể truy cập Microphone để thu đè.');
     }
   };
@@ -2282,16 +2443,21 @@ export default function StudioPage() {
             ? Math.max(4, Math.min(256, Math.round(payload.total_bars)))
             : prev.song_structure.total_bars;
         if (typeof payload.add_section_name === 'string' && payload.add_section_name.trim()) {
-          const bars = Math.max(1, Math.min(16, Number(payload.section_bars) || 4));
+          const requestedBars = Math.max(1, Math.min(16, Number(payload.section_bars) || 4));
           const last = nextSections[nextSections.length - 1];
           const startBar = last ? last.start_bar + last.bars : 1;
-          nextSections.push({
-            name: payload.add_section_name.trim(),
-            start_bar: startBar,
-            bars,
-            energy: typeof payload.section_energy === 'number' ? Math.max(0.1, Math.min(1, payload.section_energy)) : 0.78,
-          });
-          nextTotalBars = Math.max(4, startBar + bars - 1);
+          if (startBar <= 256) {
+            const bars = Math.max(1, Math.min(requestedBars, 256 - startBar + 1));
+            nextSections.push({
+              name: payload.add_section_name.trim(),
+              start_bar: startBar,
+              bars,
+              energy: typeof payload.section_energy === 'number' ? Math.max(0.1, Math.min(1, payload.section_energy)) : 0.78,
+            });
+            nextTotalBars = Math.max(4, Math.min(256, Math.max(nextTotalBars, startBar + bars - 1)));
+          } else {
+            nextTotalBars = 256;
+          }
         }
         return {
           ...prev,
@@ -2573,9 +2739,15 @@ export default function StudioPage() {
     setStudioNotice('AI đang phân tích khoảng lặng & căn nhịp Vocal...');
     try {
       const saved = await saveNow(true, undefined, collabCodeFromUrl);
-      const res = await autoTrimVocal(saved.project_id);
-      setUndoStack((s) => [...s.slice(-49), saved]);
-      setRedoStack([]);
+      const targetPid = saved.project_id;
+      if (latestProjectRef.current.project_id !== targetPid) {
+        return false;
+      }
+      const res = await autoTrimVocal(targetPid);
+      if (latestProjectRef.current.project_id !== targetPid) {
+        return false;
+      }
+      pushUndoSnapshot(saved);
       loadProjectIntoSession(res.project_state, { dirty: false });
       await engine.syncFromProject(res.project_state);
       setStudioNotice(
@@ -2598,9 +2770,15 @@ export default function StudioPage() {
     setStudioNotice('AI đang cân bằng Gain, Pan và Master Limiter (-1.0 dBFS)...');
     try {
       const saved = await saveNow(true, undefined, collabCodeFromUrl);
-      const res = await autoMixProject(saved.project_id);
-      setUndoStack((s) => [...s.slice(-49), saved]);
-      setRedoStack([]);
+      const targetPid = saved.project_id;
+      if (latestProjectRef.current.project_id !== targetPid) {
+        return false;
+      }
+      const res = await autoMixProject(targetPid);
+      if (latestProjectRef.current.project_id !== targetPid) {
+        return false;
+      }
+      pushUndoSnapshot(saved);
       loadProjectIntoSession(res.project_state, { dirty: false });
       await engine.syncFromProject(res.project_state);
       const detail =
@@ -2637,9 +2815,15 @@ export default function StudioPage() {
     setStudioNotice('AI DSP đang tách riêng Stem Vocal & Beat/Texture...');
     try {
       const saved = await saveNow(true, undefined, collabCodeFromUrl);
-      const res = await separateStems(saved.project_id, sourceRef);
-      setUndoStack((s) => [...s.slice(-49), saved]);
-      setRedoStack([]);
+      const targetPid = saved.project_id;
+      if (latestProjectRef.current.project_id !== targetPid) {
+        return false;
+      }
+      const res = await separateStems(targetPid, sourceRef);
+      if (latestProjectRef.current.project_id !== targetPid) {
+        return false;
+      }
+      pushUndoSnapshot(saved);
       engine.invalidateSlots(['vocal', 'texture']);
       loadProjectIntoSession(res.project_state, { dirty: false });
       await engine.syncFromProject(res.project_state);
@@ -2656,11 +2840,7 @@ export default function StudioPage() {
   };
 
   const handleStartSyncedOverdub = async (explicitStartBar?: number) => {
-    if (isOverdubbing || countInBeatLeft !== null) {
-      overdubCancelledRef.current = true;
-      setCountInBeatLeft(null);
-      overdubRecorderRef.current?.stop();
-      setIsOverdubbing(false);
+    if (stopOrCancelActiveOverdub()) {
       return;
     }
     const lockMsg = getTrackLockReason('vocal');
@@ -2672,8 +2852,11 @@ export default function StudioPage() {
       setStudioNotice('Trình duyệt không hỗ trợ Microphone cho Overdub.');
       return;
     }
+    let stream: MediaStream | null = null;
     try {
       overdubCancelledRef.current = false;
+      overdubStartingRef.current = true;
+      const targetPid = latestProjectRef.current.project_id;
       const anchorBar =
         explicitStartBar !== undefined
           ? Math.max(1, explicitStartBar)
@@ -2698,7 +2881,12 @@ export default function StudioPage() {
           autoGainControl: false,
         };
 
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
+      if (overdubCancelledRef.current || latestProjectRef.current.project_id !== targetPid) {
+        stream.getTracks().forEach((t) => t.stop());
+        overdubStartingRef.current = false;
+        return;
+      }
       if (countInBars > 0) {
         setStudioNotice(`Đếm nhịp ${countInBars} bar trước khi thu tại Bar ${anchorBar}...`);
         const completed = await engine.playCountIn(
@@ -2709,8 +2897,9 @@ export default function StudioPage() {
           () => overdubCancelledRef.current
         );
         setCountInBeatLeft(null);
-        if (!completed) {
+        if (!completed || overdubCancelledRef.current || latestProjectRef.current.project_id !== targetPid) {
           stream.getTracks().forEach((t) => t.stop());
+          overdubStartingRef.current = false;
           return;
         }
       }
@@ -2727,31 +2916,43 @@ export default function StudioPage() {
         if (ev.data.size > 0) chunks.push(ev.data);
       };
       recorder.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
+        stream?.getTracks().forEach((t) => t.stop());
+        if (overdubRecorderRef.current === recorder) {
+          overdubRecorderRef.current = null;
+        }
+        setIsOverdubbing(false);
         engine.pause();
+        if (overdubCancelledRef.current || latestProjectRef.current.project_id !== targetPid) return;
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
         if (blob.size < 256) return;
         let wavBlob: Blob;
         try {
           wavBlob = await encodeBlobToWav(blob);
         } catch {
-          setStudioNotice('Không thể giải mã audio từ Micro (WAV encode failed).');
+          if (!overdubCancelledRef.current && latestProjectRef.current.project_id === targetPid) {
+            setStudioNotice('Không thể giải mã audio từ Micro (WAV encode failed).');
+          }
           return;
         }
+        if (overdubCancelledRef.current || latestProjectRef.current.project_id !== targetPid) return;
         setStudioNotice(`Đang đồng bộ Overdub tại Bar ${anchorBar} (${compensatedOffsetMs}ms) & chạy Fit Check...`);
         try {
           const saved = await saveNow(true, undefined, collabCodeFromUrl);
+          const commitPid = saved.project_id;
+          if (overdubCancelledRef.current || latestProjectRef.current.project_id !== commitPid) return;
           const upRes = await uploadTrackClip(
-            saved.project_id,
+            commitPid,
             wavBlob,
             'vocal',
             anchorBar,
             compensatedOffsetMs
           );
+          if (overdubCancelledRef.current || latestProjectRef.current.project_id !== commitPid) return;
           if (upRes.audio_ref) {
-            await saveAudioBlob(saved.project_id, upRes.audio_ref, wavBlob);
+            await saveAudioBlob(commitPid, upRes.audio_ref, wavBlob);
             await engine.loadAudioFromBlob(upRes.audio_ref, wavBlob);
           }
+          if (overdubCancelledRef.current || latestProjectRef.current.project_id !== commitPid) return;
           const synced = {
             ...upRes.project_state,
             tracks: {
@@ -2761,13 +2962,14 @@ export default function StudioPage() {
                 : upRes.project_state.tracks.vocal,
             },
           };
-          setUndoStack((s) => [...s.slice(-49), saved]);
-          setRedoStack([]);
+          pushUndoSnapshot(saved);
           loadProjectIntoSession(synced, { dirty: false });
           await engine.syncFromProject(synced);
+          if (overdubCancelledRef.current || latestProjectRef.current.project_id !== commitPid) return;
           setLastOverdubClipId(upRes.clip.id);
           try {
-            const fitRes = await overdubFitCheck(saved.project_id, wavBlob);
+            const fitRes = await overdubFitCheck(commitPid, wavBlob);
+            if (overdubCancelledRef.current || latestProjectRef.current.project_id !== commitPid) return;
             setLatestFitCheck(fitRes);
             setCopilotOpen(true);
           } catch {
@@ -2775,11 +2977,13 @@ export default function StudioPage() {
           }
           setStudioNotice(`Đã thu xong tại Bar ${anchorBar} (${compensatedOffsetMs}ms sync) và gắn lên track Vocal.`);
         } catch {
+          if (overdubCancelledRef.current || latestProjectRef.current.project_id !== targetPid) return;
           const localClipId = `clip_overdub_${Date.now()}`;
           const localSource = `idb://overdub/${localClipId}`;
           const current = latestProjectRef.current;
           await saveAudioBlob(current.project_id, localSource, wavBlob);
           await engine.loadAudioFromBlob(localSource, wavBlob);
+          if (overdubCancelledRef.current || latestProjectRef.current.project_id !== targetPid) return;
           const nextClip: AudioClip = {
             id: localClipId,
             source: localSource,
@@ -2807,11 +3011,18 @@ export default function StudioPage() {
 
       overdubRecorderRef.current = recorder;
       recorder.start();
+      overdubStartingRef.current = false;
       engine.seek(anchorSec);
       engine.play(anchorSec);
       setIsOverdubbing(true);
       setStudioNotice(`Đang thu Overdub từ Bar ${anchorBar} (bù trễ ${compensatedOffsetMs}ms)...`);
     } catch {
+      if (stream) {
+        stream.getTracks().forEach((t) => t.stop());
+      }
+      overdubStartingRef.current = false;
+      overdubRecorderRef.current = null;
+      setIsOverdubbing(false);
       setCountInBeatLeft(null);
       setStudioNotice('Không thể truy cập Microphone.');
     }
@@ -2829,11 +3040,15 @@ export default function StudioPage() {
     setStudioNotice(`Đang tải vocal "${file.name}" lên track Vocal tại Bar ${startBar}...`);
     try {
       const saved = await saveNow(true, undefined, collabCodeFromUrl);
-      const res = await uploadTrackClip(saved.project_id, file, 'vocal', startBar, offsetMs);
+      const targetPid = saved.project_id;
+      if (latestProjectRef.current.project_id !== targetPid) return;
+      const res = await uploadTrackClip(targetPid, file, 'vocal', startBar, offsetMs);
+      if (latestProjectRef.current.project_id !== targetPid) return;
       if (res.audio_ref) {
-        await saveAudioBlob(saved.project_id, res.audio_ref, file);
+        await saveAudioBlob(targetPid, res.audio_ref, file);
         await engine.loadAudioFromBlob(res.audio_ref, file);
       }
+      if (latestProjectRef.current.project_id !== targetPid) return;
       const unmutedState: ProjectState = {
         ...res.project_state,
         tracks: {
@@ -2843,8 +3058,7 @@ export default function StudioPage() {
             : res.project_state.tracks.vocal,
         },
       };
-      setUndoStack((s) => [...s.slice(-49), saved]);
-      setRedoStack([]);
+      pushUndoSnapshot(saved);
       loadProjectIntoSession(unmutedState, { dirty: false });
       await engine.syncFromProject(unmutedState);
       setLastOverdubClipId(res.clip.id);
@@ -2867,12 +3081,15 @@ export default function StudioPage() {
     setStudioNotice(`Gemini AI đang hát thử (${voice || selectedAiVoice}) cho Bar ${startBar}...`);
     try {
       const saved = await saveNow(true, undefined, collabCodeFromUrl);
+      const targetPid = saved.project_id;
+      if (latestProjectRef.current.project_id !== targetPid) return;
       const res = await synthesizeStudioVocal({
-        project_id: saved.project_id,
+        project_id: targetPid,
         text: text.trim(),
         start_bar: Math.max(1, startBar),
         voice: voice || selectedAiVoice,
       });
+      if (latestProjectRef.current.project_id !== targetPid) return;
       const unmutedState: ProjectState = {
         ...res.project_state,
         tracks: {
@@ -2882,8 +3099,7 @@ export default function StudioPage() {
             : res.project_state.tracks.vocal,
         },
       };
-      setUndoStack((s) => [...s.slice(-49), saved]);
-      setRedoStack([]);
+      pushUndoSnapshot(saved);
       loadProjectIntoSession(unmutedState, { dirty: false });
       await engine.syncFromProject(unmutedState);
       setLastOverdubClipId(res.clip.id);
@@ -2918,13 +3134,16 @@ export default function StudioPage() {
     setStudioNotice(`Đang import audio sample "${file.name}" vào track Texture...`);
     try {
       const saved = await saveNow(true, undefined, collabCodeFromUrl);
-      const res = await uploadTrackClip(saved.project_id, file, 'texture');
+      const targetPid = saved.project_id;
+      if (latestProjectRef.current.project_id !== targetPid) return;
+      const res = await uploadTrackClip(targetPid, file, 'texture');
+      if (latestProjectRef.current.project_id !== targetPid) return;
       if (res.audio_ref) {
-        await saveAudioBlob(saved.project_id, res.audio_ref, file);
+        await saveAudioBlob(targetPid, res.audio_ref, file);
         await engine.loadAudioFromBlob(res.audio_ref, file);
       }
-      setUndoStack((s) => [...s.slice(-49), saved]);
-      setRedoStack([]);
+      if (latestProjectRef.current.project_id !== targetPid) return;
+      pushUndoSnapshot(saved);
       loadProjectIntoSession(res.project_state, { dirty: false });
       await engine.syncFromProject(res.project_state);
       setStudioNotice(`Đã import sample "${file.name}" vào track Texture.`);
@@ -4891,22 +5110,38 @@ export default function StudioPage() {
               barComments={collab.barComments}
               versions={collab.versions}
               versionsBusy={collab.versionsBusy}
-              collabError={collab.collabError}
+              collabError={localCollabError || collab.collabError}
               onEnableInvite={async () => {
+                setLocalCollabError(null);
                 try {
                   const saved = await saveNow(true, undefined, collabCodeFromUrl);
-                  await collab.enableInvite(saved.project_id);
+                  const res = (await collab.enableInvite(saved.project_id)) as unknown;
+                  if (res === false) {
+                    return false;
+                  }
+                  return true;
                 } catch (err) {
-                  setStudioNotice(err instanceof ApiError ? err.detail : 'Không thể bật phòng cộng tác.');
+                  const msg = err instanceof ApiError ? err.detail : 'Không thể bật phòng cộng tác.';
+                  setLocalCollabError(msg);
+                  setStudioNotice(msg);
+                  return false;
                 }
               }}
               onCloseInvite={collab.closeInvite}
               onAddBarComment={async (payload) => {
+                setLocalCollabError(null);
                 try {
                   const saved = await saveNow(true, undefined, collabCodeFromUrl);
-                  await collab.addBarComment(payload, saved.project_id);
+                  const res = (await collab.addBarComment(payload, saved.project_id)) as unknown;
+                  if (res === false) {
+                    return false;
+                  }
+                  return true;
                 } catch (err) {
-                  setStudioNotice(err instanceof ApiError ? err.detail : 'Không thể thêm ghi chú.');
+                  const msg = err instanceof ApiError ? err.detail : 'Không thể thêm ghi chú.';
+                  setLocalCollabError(msg);
+                  setStudioNotice(msg);
+                  return false;
                 }
               }}
               onToggleResolved={collab.toggleResolved}
@@ -4914,14 +5149,30 @@ export default function StudioPage() {
               onSeekToBar={handleSeekToBar}
               onBroadcastCue={collab.broadcastCue}
               onToggleTrackLock={collab.toggleTrackLock}
-              onSendRoomChat={collab.sendRoomChat}
+              onSendRoomChat={(text) => {
+                setLocalCollabError(null);
+                const clean = text.trim();
+                if (!clean) return false;
+                const res = collab.sendRoomChat(text) as unknown;
+                if (res === false || !collab.wsConnected) {
+                  if (!collab.wsConnected) {
+                    setLocalCollabError('WebSocket chưa kết nối LIVE để gửi tin nhắn.');
+                  }
+                  return false;
+                }
+                return true;
+              }}
               onSaveCheckpoint={async (label) => {
+                setLocalCollabError(null);
                 try {
                   const saved = await saveNow(true, undefined, collabCodeFromUrl);
-                  return collab.saveCheckpoint(label, saved, saved.project_id);
+                  const cp = await collab.saveCheckpoint(label, saved, saved.project_id);
+                  return Boolean(cp);
                 } catch (err) {
-                  setStudioNotice(err instanceof ApiError ? err.detail : 'Không thể lưu Checkpoint.');
-                  return null;
+                  const msg = err instanceof ApiError ? err.detail : 'Không thể lưu Checkpoint.';
+                  setLocalCollabError(msg);
+                  setStudioNotice(msg);
+                  return false;
                 }
               }}
               onRestoreCheckpoint={collab.restoreCheckpoint}

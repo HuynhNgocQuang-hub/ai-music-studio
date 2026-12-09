@@ -3,16 +3,21 @@ package com.aimusic.studio.controller;
 import com.aimusic.studio.agents.LlmAdapter;
 import com.aimusic.studio.agents.LlmContextHolder;
 import com.aimusic.studio.audio.AudioWorkerClient;
+import com.aimusic.studio.cloud.AuthContextHolder;
+import com.aimusic.studio.cloud.AuthInterceptor;
 import com.aimusic.studio.cloud.CloudDatabaseService;
 import com.aimusic.studio.cloud.ObjectStorageService;
+import com.aimusic.studio.cloud.UserPrincipal;
 import com.aimusic.studio.config.AppProperties;
 import com.aimusic.studio.model.dto.HealthResponse;
 import com.aimusic.studio.store.ProjectStateStore;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -135,10 +140,33 @@ public class HealthController {
     }
 
     @PostMapping("/api/settings/cache/clear")
-    public Map<String, Object> clearTempCache() {
+    public Map<String, Object> clearTempCache(HttpServletRequest request) {
+        UserPrincipal principal = AuthContextHolder.get();
+        boolean isAuthenticated = principal != null && !principal.isGuest();
+        boolean isLocalLoopback = (cloudDb == null || !cloudDb.isPostgresConnected()) && isLoopbackRequest(request);
+        if (!isAuthenticated && !isLocalLoopback) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Clearing temporary cache requires authentication or local loopback access."
+            );
+        }
         Map<String, Object> res = new LinkedHashMap<>(store.clearCache());
         res.put("status", "cleared");
         return res;
+    }
+
+    private static boolean isLoopbackRequest(HttpServletRequest request) {
+        if (request == null || !AuthInterceptor.isLoopbackAddress(request.getRemoteAddr())) {
+            return false;
+        }
+        String forwarded = request.getHeader("X-Forwarded-For");
+        if (forwarded != null && !forwarded.isBlank()) {
+            String firstHop = forwarded.split(",")[0].trim();
+            if (!AuthInterceptor.isLoopbackAddress(firstHop)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private boolean isBinaryAvailableCached(String binary) {

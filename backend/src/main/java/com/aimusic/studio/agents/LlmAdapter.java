@@ -242,7 +242,7 @@ public class LlmAdapter {
     ) {
         Provider selected = resolveProvider(role, explicitProvider);
         LlmProviderClient client = clients.get(selected);
-        if (selected == Provider.MOCK || client == null || LlmContextHolder.shouldSkipExternalLlm()) {
+        if (selected == Provider.MOCK || client == null || LlmContextHolder.shouldSkipExternalLlm(selected.value())) {
             return generateMock(prompt, role, asJson);
         }
         try {
@@ -254,10 +254,10 @@ public class LlmAdapter {
             return new LlmResponse(resp.provider(), resp.model(), resp.text(), parsed, false);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            LlmContextHolder.markExternalLlmFailure();
+            LlmContextHolder.markExternalLlmFailure(selected.value());
             log.warn("LLM {} call via {} interrupted; falling back to mock.", asJson ? "JSON" : "text", selected.value());
         } catch (Exception ex) {
-            LlmContextHolder.markExternalLlmFailure();
+            LlmContextHolder.markExternalLlmFailure(selected.value());
             log.warn("LLM {} call via {} failed ({}); falling back to mock.", asJson ? "JSON" : "text", selected.value(), ex.getMessage());
         }
         return generateMock(prompt, role, asJson);
@@ -306,7 +306,7 @@ public class LlmAdapter {
             }
         }
         LlmProviderClient client = clients.get(selected);
-        if (selected == Provider.MOCK || client == null || LlmContextHolder.shouldSkipExternalLlm()) {
+        if (selected == Provider.MOCK || client == null || LlmContextHolder.shouldSkipExternalLlm(selected.value())) {
             return new ToolLlmResponse(Provider.MOCK, "mock-music-v1", "", List.of(), true);
         }
         try {
@@ -314,10 +314,10 @@ public class LlmAdapter {
                     history, prompt, systemPrompt, audioBytes, audioMime, toolDeclarations, apiKeyFor(selected), properties);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            LlmContextHolder.markExternalLlmFailure();
+            LlmContextHolder.markExternalLlmFailure(selected.value());
             log.warn("LLM tool call via {} interrupted; falling back to mock.", selected.value());
         } catch (Exception ex) {
-            LlmContextHolder.markExternalLlmFailure();
+            LlmContextHolder.markExternalLlmFailure(selected.value());
             log.warn("LLM tool call via {} failed ({}); falling back to mock.", selected.value(), ex.getMessage());
         }
         return new ToolLlmResponse(Provider.MOCK, "mock-music-v1", "", List.of(), true);

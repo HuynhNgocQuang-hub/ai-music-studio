@@ -10,7 +10,8 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class LlmContextHolder {
 
@@ -30,7 +31,8 @@ public final class LlmContextHolder {
 
     private static final class JobBudget {
         final long deadlineNanos;
-        final AtomicBoolean externalLlmFailed = new AtomicBoolean(false);
+        final Set<String> failedProviders = ConcurrentHashMap.newKeySet();
+        volatile boolean allExternalFailed = false;
 
         JobBudget(long deadlineNanos) {
             this.deadlineNanos = deadlineNanos;
@@ -68,16 +70,31 @@ public final class LlmContextHolder {
     }
 
     public static void markExternalLlmFailure() {
+        markExternalLlmFailure(null);
+    }
+
+    public static void markExternalLlmFailure(String provider) {
         JobBudget budget = JOB_BUDGET.get();
-        if (budget != null) {
-            budget.externalLlmFailed.set(true);
+        if (budget == null) return;
+        if (provider == null || provider.isBlank()) {
+            budget.allExternalFailed = true;
+        } else {
+            budget.failedProviders.add(provider.trim().toLowerCase(Locale.ROOT));
         }
     }
 
     public static boolean shouldSkipExternalLlm() {
+        return shouldSkipExternalLlm(null);
+    }
+
+    public static boolean shouldSkipExternalLlm(String provider) {
         JobBudget budget = JOB_BUDGET.get();
         if (budget == null) return false;
-        if (budget.externalLlmFailed.get()) return true;
+        if (budget.allExternalFailed) return true;
+        if (provider != null && !provider.isBlank()
+                && budget.failedProviders.contains(provider.trim().toLowerCase(Locale.ROOT))) {
+            return true;
+        }
         return System.nanoTime() >= (budget.deadlineNanos - 4_000_000_000L);
     }
 

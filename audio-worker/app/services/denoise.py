@@ -24,6 +24,9 @@ except ImportError:  # pragma: no cover
 
 
 SAMPLE_RATE = int(os.getenv("SAMPLE_RATE", "44100"))
+MIN_SAMPLE_RATE = 8000
+MAX_SAMPLE_RATE = 192000
+MAX_RESAMPLED_SAMPLES = int(os.getenv("MAX_RESAMPLED_SAMPLES", str(96000 * 360)))
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "50"))
 MIN_DURATION_SEC = float(os.getenv("MIN_DURATION_SEC", "3.0"))
 MAX_VOCAL_DURATION_SEC = float(os.getenv("MAX_VOCAL_DURATION_SEC", "300.0"))
@@ -39,8 +42,33 @@ class AudioValidationError(Exception):
         self.status_code = status_code
 
 
-def _resample_mono(samples: np.ndarray, orig_sr: int, target_sr: int) -> np.ndarray:
-    if orig_sr == target_sr or len(samples) == 0:
+def _resample_mono(
+    samples: np.ndarray,
+    orig_sr: int,
+    target_sr: int,
+    max_samples: int = MAX_RESAMPLED_SAMPLES,
+) -> np.ndarray:
+    if orig_sr < MIN_SAMPLE_RATE or orig_sr > MAX_SAMPLE_RATE:
+        raise AudioValidationError(
+            f"Unsupported source sample rate {orig_sr} Hz (allowed {MIN_SAMPLE_RATE}..{MAX_SAMPLE_RATE} Hz).",
+            status_code=400,
+        )
+    if target_sr < MIN_SAMPLE_RATE or target_sr > MAX_SAMPLE_RATE:
+        raise AudioValidationError(
+            f"Unsupported target sample rate {target_sr} Hz (allowed {MIN_SAMPLE_RATE}..{MAX_SAMPLE_RATE} Hz).",
+            status_code=400,
+        )
+    if max_samples <= 0:
+        raise AudioValidationError("Invalid max_samples limit for resampling.", status_code=400)
+    if len(samples) == 0:
+        return samples.astype(np.float32)
+    est_len = int(math.ceil(len(samples) * (target_sr / orig_sr)))
+    if est_len > max_samples:
+        raise AudioValidationError(
+            f"Resampled audio length ({est_len} samples) exceeds safety limit ({max_samples}).",
+            status_code=400,
+        )
+    if orig_sr == target_sr:
         return samples.astype(np.float32)
     gcd = int(np.gcd(orig_sr, target_sr))
     up = target_sr // gcd
@@ -49,6 +77,11 @@ def _resample_mono(samples: np.ndarray, orig_sr: int, target_sr: int) -> np.ndar
         resampled = signal.resample_poly(samples, up, down)
     else:
         new_len = max(1, int(round(len(samples) * target_sr / orig_sr)))
+        if new_len > max_samples:
+            raise AudioValidationError(
+                f"Resampled audio length ({new_len} samples) exceeds safety limit ({max_samples}).",
+                status_code=400,
+            )
         x_old = np.linspace(0.0, 1.0, len(samples), endpoint=False)
         x_new = np.linspace(0.0, 1.0, new_len, endpoint=False)
         resampled = np.interp(x_new, x_old, samples)

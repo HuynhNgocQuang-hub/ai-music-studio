@@ -66,24 +66,53 @@ export default function SettingsPage() {
   const [pwFeedback, setPwFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [exportBusy, setExportBusy] = useState(false);
   const [exportFeedback, setExportFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const unmountedRef = useRef(false);
+  const healthSeqRef = useRef(0);
+  const storageSeqRef = useRef(0);
+  const savedToastTimerRef = useRef<number | null>(null);
+  const cacheNoticeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      healthSeqRef.current += 1;
+      storageSeqRef.current += 1;
+      if (savedToastTimerRef.current !== null) {
+        window.clearTimeout(savedToastTimerRef.current);
+        savedToastTimerRef.current = null;
+      }
+      if (cacheNoticeTimerRef.current !== null) {
+        window.clearTimeout(cacheNoticeTimerRef.current);
+        cacheNoticeTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const refreshHealth = useCallback(async () => {
+    const seq = ++healthSeqRef.current;
     setCheckingHealth(true);
     setHealthError(null);
     try {
       const res = await checkHealth();
+      if (unmountedRef.current || seq !== healthSeqRef.current) return;
       setHealth(res);
     } catch {
+      if (unmountedRef.current || seq !== healthSeqRef.current) return;
       setHealth(null);
       setHealthError('Không thể kết nối Backend Spring Boot tại URL đã cấu hình.');
     } finally {
-      setCheckingHealth(false);
+      if (!unmountedRef.current && seq === healthSeqRef.current) {
+        setCheckingHealth(false);
+      }
     }
   }, []);
 
   const refreshStorage = useCallback(async () => {
+    const seq = ++storageSeqRef.current;
     try {
       const usage = await getStorageUsageBytes();
+      if (unmountedRef.current || seq !== storageSeqRef.current) return;
       setStorageInfo(usage);
     } catch {
       // ignore
@@ -108,11 +137,29 @@ export default function SettingsPage() {
     setExportFeedback(null);
   }, [authenticated, user.user_id]);
 
+  const showCacheNotice = useCallback((msg: string) => {
+    if (unmountedRef.current) return;
+    setCacheNotice(msg);
+    if (cacheNoticeTimerRef.current !== null) {
+      window.clearTimeout(cacheNoticeTimerRef.current);
+    }
+    cacheNoticeTimerRef.current = window.setTimeout(() => {
+      cacheNoticeTimerRef.current = null;
+      if (!unmountedRef.current) setCacheNotice(null);
+    }, 3000);
+  }, []);
+
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     saveStudioSettings(settings);
     setSavedToast(true);
-    setTimeout(() => setSavedToast(false), 2500);
+    if (savedToastTimerRef.current !== null) {
+      window.clearTimeout(savedToastTimerRef.current);
+    }
+    savedToastTimerRef.current = window.setTimeout(() => {
+      savedToastTimerRef.current = null;
+      if (!unmountedRef.current) setSavedToast(false);
+    }, 2500);
     void refreshHealth();
     void refreshAuth();
   };
@@ -122,9 +169,10 @@ export default function SettingsPage() {
     try {
       await clearLocalDrafts();
     } catch {
-      setCacheNotice('Không thể xóa toàn bộ cache IndexedDB.');
+      showCacheNotice('Không thể xóa toàn bộ cache IndexedDB.');
       return;
     }
+    if (unmountedRef.current) return;
     let backendCleared = false;
     try {
       await clearBackendCache();
@@ -132,31 +180,37 @@ export default function SettingsPage() {
     } catch {
       // Backend may be offline; IndexedDB drafts are cleared
     }
+    if (unmountedRef.current) return;
     await refreshStorage().catch(() => {});
-    setCacheNotice(
+    showCacheNotice(
       backendCleared
         ? 'Đã dọn cache IndexedDB và Backend Spring Boot.'
         : 'Đã dọn cache IndexedDB (Backend offline).'
     );
-    setTimeout(() => setCacheNotice(null), 3000);
   };
 
   const handleTestLlm = async () => {
+    if (testingLlm) return;
     saveStudioSettings(settings);
     setTestingLlm(true);
     setLlmTestResult(null);
     try {
       const res = await testLlmConnection();
+      if (unmountedRef.current) return;
       setLlmTestResult(res);
       void refreshHealth();
     } catch (err) {
-      setLlmTestResult({
-        ok: false,
-        provider: settings.defaultProvider,
-        message: err instanceof Error ? err.message : 'Không thể kết nối Backend để kiểm tra API Key.',
-      });
+      if (!unmountedRef.current) {
+        setLlmTestResult({
+          ok: false,
+          provider: settings.defaultProvider,
+          message: err instanceof Error ? err.message : 'Không thể kết nối Backend để kiểm tra API Key.',
+        });
+      }
     } finally {
-      setTestingLlm(false);
+      if (!unmountedRef.current) {
+        setTestingLlm(false);
+      }
     }
   };
 
@@ -187,6 +241,7 @@ export default function SettingsPage() {
     setPwBusy(true);
     try {
       const res = await changeAccountPassword(isOauthUser ? '' : currentPassword, newPassword);
+      if (unmountedRef.current) return;
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
@@ -197,17 +252,21 @@ export default function SettingsPage() {
           : `Trạng thái: ${res.status}`,
       });
     } catch (err) {
-      setPwFeedback({
-        type: 'error',
-        text:
-          err instanceof ApiError
-            ? err.detail
-            : err instanceof Error
-            ? err.message
-            : 'Không thể đổi mật khẩu tài khoản Cloud.',
-      });
+      if (!unmountedRef.current) {
+        setPwFeedback({
+          type: 'error',
+          text:
+            err instanceof ApiError
+              ? err.detail
+              : err instanceof Error
+              ? err.message
+              : 'Không thể đổi mật khẩu tài khoản Cloud.',
+        });
+      }
     } finally {
-      setPwBusy(false);
+      if (!unmountedRef.current) {
+        setPwBusy(false);
+      }
     }
   };
 
@@ -224,6 +283,7 @@ export default function SettingsPage() {
     setExportBusy(true);
     try {
       const data = await exportAccountData();
+      if (unmountedRef.current) return;
       triggerBlobDownload(
         new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }),
         'aimusic-account-data.json'
@@ -233,17 +293,21 @@ export default function SettingsPage() {
         text: 'Đã xuất và tải xuống tệp aimusic-account-data.json.',
       });
     } catch (err) {
-      setExportFeedback({
-        type: 'error',
-        text:
-          err instanceof ApiError
-            ? err.detail
-            : err instanceof Error
-            ? err.message
-            : 'Không thể xuất dữ liệu cá nhân.',
-      });
+      if (!unmountedRef.current) {
+        setExportFeedback({
+          type: 'error',
+          text:
+            err instanceof ApiError
+              ? err.detail
+              : err instanceof Error
+              ? err.message
+              : 'Không thể xuất dữ liệu cá nhân.',
+        });
+      }
     } finally {
-      setExportBusy(false);
+      if (!unmountedRef.current) {
+        setExportBusy(false);
+      }
     }
   };
 
@@ -259,16 +323,16 @@ export default function SettingsPage() {
 
       {/* Infrastructure Health Card */}
       <section className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#16191f] p-5">
-        <div className="flex items-center justify-between">
-          <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
-            <Activity className="h-4 w-4 text-emerald-400" />
-            <span>Trạng thái Hạ tầng Local (Docker + Spring Boot)</span>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="flex min-w-0 items-center gap-2 text-sm font-semibold text-white">
+            <Activity className="h-4 w-4 shrink-0 text-emerald-400" />
+            <span className="min-w-0">Trạng thái Hạ tầng Local (Docker + Spring Boot)</span>
           </h2>
           <button
             type="button"
             disabled={checkingHealth}
             onClick={() => void refreshHealth()}
-            className="flex items-center gap-1.5 rounded-full border border-white/10 px-3.5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-white/10"
+            className="flex shrink-0 items-center gap-1.5 rounded-full border border-white/10 px-3.5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-white/10"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${checkingHealth ? 'animate-spin' : ''}`} />
             <span>Kiểm tra lại</span>
@@ -355,13 +419,17 @@ export default function SettingsPage() {
                 setSf2Busy(true);
                 void uploadSoundFont(file)
                   .then((res) => {
-                    setCacheNotice(`Đã nạp SoundFont ${res.filename} (${Math.round(res.size_bytes / 1024)} KB).`);
+                    if (unmountedRef.current) return;
+                    showCacheNotice(`Đã nạp SoundFont ${res.filename} (${Math.round(res.size_bytes / 1024)} KB).`);
                     void refreshHealth();
                   })
                   .catch((err) => {
-                    setCacheNotice(err instanceof Error ? err.message : 'Lỗi tải file .sf2.');
+                    if (unmountedRef.current) return;
+                    showCacheNotice(err instanceof Error ? err.message : 'Lỗi tải file .sf2.');
                   })
-                  .finally(() => setSf2Busy(false));
+                  .finally(() => {
+                    if (!unmountedRef.current) setSf2Busy(false);
+                  });
               }}
             />
             <button

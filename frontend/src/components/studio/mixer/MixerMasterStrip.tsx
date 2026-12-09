@@ -31,24 +31,28 @@ export default function MixerMasterStrip({
   const masterWidthPct = Math.round((project.mastering.master_stereo_width ?? 1.0) * 100);
   const hasMasterFx = gluePct > 0 || warmthPct > 0 || masterWidthPct !== 100;
 
+  const targetLufs = project.mastering.target_lufs ?? -14;
+  const hasPresetLufs = targetLufs === -9 || targetLufs === -14 || targetLufs === -16;
+
   const currentMasterFxSnapshot = (): MasterFxPatch => ({
     master_comp_amount: project.mastering.master_comp_amount ?? 0,
     master_warmth: project.mastering.master_warmth ?? 0,
     master_stereo_width: project.mastering.master_stereo_width ?? 1,
   });
 
-  const applyMasterFx = (patch: MasterFxPatch, withUndo = false) => {
-    if (masterFxDragOriginRef.current && !withUndo) {
+  const applyMasterFx = (patch: MasterFxPatch, withUndo?: boolean) => {
+    const shouldUndo = withUndo ?? masterFxDragOriginRef.current === null;
+    if (masterFxDragOriginRef.current && !shouldUndo) {
       masterFxDragLatestRef.current = {
         ...(masterFxDragLatestRef.current ?? masterFxDragOriginRef.current),
         ...patch,
       };
     }
     if (onMasterFx) {
-      onMasterFx(patch, withUndo);
+      onMasterFx(patch, shouldUndo);
       return;
     }
-    const mutate = withUndo ? onMutateWithUndo : onUpdateProject;
+    const mutate = shouldUndo ? onMutateWithUndo : onUpdateProject;
     mutate((p) => ({
       ...p,
       mastering: {
@@ -140,7 +144,7 @@ export default function MixerMasterStrip({
           <select
             id="mixer-master-lufs"
             name="masterTargetLufs"
-            value={String(project.mastering.target_lufs ?? -14)}
+            value={String(targetLufs)}
             onChange={(e) => {
               const nextLufs = Number(e.target.value);
               onMutateWithUndo((p) => ({
@@ -150,6 +154,9 @@ export default function MixerMasterStrip({
             }}
             className="w-full rounded border border-emerald-400/25 bg-[#0b0d11] px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-200"
           >
+            {!hasPresetLufs && (
+              <option value={String(targetLufs)}>{targetLufs} LUFS (Tùy chỉnh)</option>
+            )}
             <option value="-9">-9 LUFS (Club / EDM)</option>
             <option value="-14">-14 LUFS (Streaming Chuẩn)</option>
             <option value="-16">-16 LUFS (Apple / Dynamic)</option>
@@ -193,6 +200,7 @@ export default function MixerMasterStrip({
           {hasMasterFx && (
             <button
               type="button"
+              aria-label="Reset Master FX"
               onClick={() =>
                 applyMasterFx(
                   { master_comp_amount: 0, master_warmth: 0, master_stereo_width: 1 },
@@ -224,10 +232,26 @@ export default function MixerMasterStrip({
               }}
               onPointerUp={commitMasterFxDrag}
               onPointerCancel={commitMasterFxDrag}
+              onBlur={commitMasterFxDrag}
+              onKeyDown={(e) => {
+                if (
+                  e.key === 'ArrowLeft' ||
+                  e.key === 'ArrowRight' ||
+                  e.key === 'ArrowUp' ||
+                  e.key === 'ArrowDown' ||
+                  e.key === 'PageUp' ||
+                  e.key === 'PageDown' ||
+                  e.key === 'Home' ||
+                  e.key === 'End'
+                ) {
+                  masterFxDragOriginRef.current = null;
+                  masterFxDragLatestRef.current = null;
+                }
+              }}
               onChange={(e) => ctrl.onChange(Number(e.target.value))}
               className={`min-h-[24px] w-full min-w-0 flex-1 cursor-pointer ${ctrl.accent}`}
             />
-            <span className="w-7 shrink-0 text-right tabular-nums text-slate-300">
+            <span className="min-w-[34px] shrink-0 text-right tabular-nums text-slate-300">
               {ctrl.display}
             </span>
           </div>

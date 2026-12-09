@@ -54,7 +54,10 @@ public class ComposerAgent {
         List<MidiNote> rawNotes = new ArrayList<>();
         if (analysis.getRawMelodyMidi() != null) {
             for (MidiNote n : analysis.getRawMelodyMidi()) {
-                rawNotes.add(MusicTheory.normalizeMidiNote(n));
+                MidiNote normalized = MusicTheory.normalizeMidiNote(n);
+                if (normalized != null) {
+                    rawNotes.add(normalized);
+                }
             }
         }
         if (rawNotes.isEmpty()) {

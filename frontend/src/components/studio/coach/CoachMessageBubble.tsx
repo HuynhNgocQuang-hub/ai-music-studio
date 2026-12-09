@@ -12,7 +12,7 @@ interface CoachMessageBubbleProps {
   appliedMap: Record<string, boolean>;
   revertSnapshots: Record<string, ProjectState>;
   applyingKey: string | null;
-  onApplyAction: (msgIdx: number, act: CoachSuggestedAction) => Promise<void>;
+  onApplyAction: (msgIdx: number, act: CoachSuggestedAction) => Promise<boolean | void>;
   onApplyAll: (msgIdx: number, acts: CoachSuggestedAction[]) => Promise<void>;
   onRevertAction: (actionKey: string, label: string) => Promise<void>;
   onRevertAll: (msgIdx: number, acts: CoachSuggestedAction[]) => Promise<void>;
@@ -141,8 +141,9 @@ export default function CoachMessageBubble({
               {unappliedCount >= 2 && (
                 <button
                   type="button"
+                  disabled={applyingKey !== null}
                   onClick={() => void onApplyAll(index, actions)}
-                  className="inline-flex min-h-[24px] items-center gap-1 rounded-md bg-amber-500/25 px-2.5 py-0.5 text-[10px] font-bold text-amber-200 hover:bg-amber-500/35"
+                  className="inline-flex min-h-[24px] items-center gap-1 rounded-md bg-amber-500/25 px-2.5 py-0.5 text-[10px] font-bold text-amber-200 hover:bg-amber-500/35 disabled:opacity-40"
                 >
                   <CheckCheck className="h-3 w-3" /> Áp dụng tất cả ({unappliedCount})
                 </button>
@@ -150,8 +151,9 @@ export default function CoachMessageBubble({
               {revertibleAppliedCount >= 2 && (
                 <button
                   type="button"
+                  disabled={applyingKey !== null}
                   onClick={() => void onRevertAll(index, actions)}
-                  className="inline-flex min-h-[24px] items-center gap-1 rounded-md border border-rose-400/35 bg-rose-500/15 px-2.5 py-0.5 text-[10px] font-bold text-rose-200 hover:bg-rose-500/25"
+                  className="inline-flex min-h-[24px] items-center gap-1 rounded-md border border-rose-400/35 bg-rose-500/15 px-2.5 py-0.5 text-[10px] font-bold text-rose-200 hover:bg-rose-500/25 disabled:opacity-40"
                 >
                   <Undo2 className="h-3 w-3" /> Hoàn tác tất cả
                 </button>
@@ -171,7 +173,7 @@ export default function CoachMessageBubble({
                 <div key={act.id} className="inline-flex flex-wrap items-center gap-1">
                   <button
                     type="button"
-                    disabled={applied || busy}
+                    disabled={applied || applyingKey !== null}
                     onClick={() => void onApplyAction(index, act)}
                     title={paramTag || act.action}
                     className={`inline-flex min-h-[26px] items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium text-white transition ${
@@ -190,9 +192,10 @@ export default function CoachMessageBubble({
                   {canRevert && (
                     <button
                       type="button"
+                      disabled={applyingKey !== null}
                       title="Hoàn tác thay đổi vừa áp dụng"
                       onClick={() => void onRevertAction(actionKey, act.label)}
-                      className="inline-flex min-h-[26px] items-center gap-0.5 rounded-full border border-white/15 bg-white/10 px-2 py-1 text-[10px] text-slate-200 hover:bg-rose-500/30 hover:text-rose-100"
+                      className="inline-flex min-h-[26px] items-center gap-0.5 rounded-full border border-white/15 bg-white/10 px-2 py-1 text-[10px] text-slate-200 hover:bg-rose-500/30 hover:text-rose-100 disabled:opacity-40"
                     >
                       <Undo2 className="h-2.5 w-2.5" /> Hoàn tác
                     </button>

@@ -25,7 +25,7 @@ public class SongSection {
         this.name = name;
         this.startBar = Math.max(1, startBar);
         this.bars = Math.max(1, bars);
-        this.energy = Math.max(0.0, Math.min(1.0, energy));
+        this.energy = Double.isFinite(energy) ? Math.max(0.0, Math.min(1.0, energy)) : 0.7;
         this.hasUserMotif = hasUserMotif;
     }
 
@@ -39,7 +39,9 @@ public class SongSection {
     public void setBars(int bars) { this.bars = Math.max(1, bars); }
 
     public double getEnergy() { return energy; }
-    public void setEnergy(double energy) { this.energy = Math.max(0.0, Math.min(1.0, energy)); }
+    public void setEnergy(double energy) {
+        this.energy = Double.isFinite(energy) ? Math.max(0.0, Math.min(1.0, energy)) : 0.7;
+    }
 
     public boolean isHasUserMotif() { return hasUserMotif; }
     public void setHasUserMotif(boolean hasUserMotif) { this.hasUserMotif = hasUserMotif; }

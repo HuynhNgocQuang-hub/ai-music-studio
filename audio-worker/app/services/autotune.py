@@ -27,7 +27,9 @@ def resolve_autotune_settings(settings: AutotuneSettings) -> AutotuneSettings:
     if preset_cfg is None:
         return settings
     if settings.preset == "off":
-        return settings.model_copy(update={"enabled": False, "mix_percent": 0.0})
+        if not settings.enabled or settings.mix_percent <= 0.0:
+            return settings.model_copy(update={"enabled": False, "mix_percent": 0.0})
+        return settings
 
     updates: dict[str, float | bool] = {}
     fields_set = settings.model_fields_set
@@ -41,12 +43,14 @@ def resolve_autotune_settings(settings: AutotuneSettings) -> AutotuneSettings:
 
 def apply_preset(preset: str, key: str = "C", scale: str = "major") -> AutotuneSettings:
     """Build AutotuneSettings from a quick preset name."""
-    cfg = PRESET_PARAMS.get(preset, PRESET_PARAMS["off"])
+    norm_preset = (preset or "off").strip().lower()
+    norm_scale = (scale or "major").strip().lower()
+    cfg = PRESET_PARAMS.get(norm_preset, PRESET_PARAMS["off"])
     return AutotuneSettings(
         enabled=bool(cfg["enabled"]),
-        preset=preset if preset in PRESET_PARAMS else "off",  # type: ignore[arg-type]
+        preset=norm_preset if norm_preset in PRESET_PARAMS else "off",  # type: ignore[arg-type]
         key=key,
-        scale=scale if scale in SCALE_INTERVALS else "major",  # type: ignore[arg-type]
+        scale=norm_scale if norm_scale in SCALE_INTERVALS else "major",  # type: ignore[arg-type]
         retune_speed_ms=float(cfg["retune_speed_ms"]),
         humanize=float(cfg["humanize"]),
         mix_percent=float(cfg["mix_percent"]),
@@ -160,7 +164,7 @@ def apply_autotune(
     samples, sr = decode_wav_bytes(wav_bytes)
     effective = resolve_autotune_settings(settings)
 
-    if not effective.enabled or effective.preset == "off" or effective.mix_percent <= 0.0:
+    if not effective.enabled or effective.mix_percent <= 0.0:
         return encode_wav_bytes(samples, sr), effective, sr
 
     hop_length = 512

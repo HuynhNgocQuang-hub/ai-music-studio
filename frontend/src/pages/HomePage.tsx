@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
@@ -41,6 +41,16 @@ export default function HomePage() {
   const [remoteItems, setRemoteItems] = useState<ProjectSummary[]>([]);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
+  const [openingSessionId, setOpeningSessionId] = useState<string | null>(null);
+  const unmountedRef = useRef(false);
+  const openingBusyRef = useRef(false);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -101,6 +111,7 @@ export default function HomePage() {
   };
 
   const handleOpenSession = async (item: SessionEntry) => {
+    if (openingBusyRef.current) return;
     setSessionError(null);
     if (item.fullState) {
       const draft = recentDrafts.find((d) => d.project_id === item.project_id);
@@ -112,12 +123,22 @@ export default function HomePage() {
       navigate(`/studio/${encodeURIComponent(item.project_id)}`);
       return;
     }
+    openingBusyRef.current = true;
+    setOpeningSessionId(item.project_id);
     try {
       const remote = await getProject(item.project_id);
+      if (unmountedRef.current) return;
       loadProjectIntoSession(remote, { dirty: false });
       navigate(`/studio/${encodeURIComponent(item.project_id)}`);
     } catch (err) {
-      setSessionError(err instanceof Error ? err.message : 'Không thể mở session từ máy chủ.');
+      if (!unmountedRef.current) {
+        setSessionError(err instanceof Error ? err.message : 'Không thể mở session từ máy chủ.');
+      }
+    } finally {
+      openingBusyRef.current = false;
+      if (!unmountedRef.current) {
+        setOpeningSessionId(null);
+      }
     }
   };
 
@@ -128,13 +149,17 @@ export default function HomePage() {
     if (hasRemote && isSessionOwner(item.owner_id)) {
       try {
         await deleteProject(item.project_id);
+        if (unmountedRef.current) return;
         setRemoteItems((prev) => prev.filter((r) => r.project_id !== item.project_id));
       } catch (err) {
-        setSessionError(err instanceof Error ? err.message : 'Không thể xóa session trên máy chủ.');
+        if (!unmountedRef.current) {
+          setSessionError(err instanceof Error ? err.message : 'Không thể xóa session trên máy chủ.');
+        }
         return;
       }
     }
     await discardDraftById(item.project_id).catch(() => {});
+    if (unmountedRef.current) return;
     setRecentDrafts((prev) => prev.filter((d) => d.project_id !== item.project_id));
     if (project.project_id === item.project_id) {
       resetProject();
@@ -277,10 +302,11 @@ export default function HomePage() {
                     )}
                     <button
                       type="button"
+                      disabled={openingSessionId !== null}
                       onClick={() => void handleOpenSession(item)}
-                      className="rounded border border-white/15 bg-[#232730] px-3 py-1 text-xs font-semibold text-white transition hover:border-amber-400 hover:bg-amber-500 hover:text-slate-950"
+                      className="rounded border border-white/15 bg-[#232730] px-3 py-1 text-xs font-semibold text-white transition hover:border-amber-400 hover:bg-amber-500 hover:text-slate-950 disabled:opacity-50"
                     >
-                      Mở trong Studio
+                      {openingSessionId === item.project_id ? 'Đang mở...' : 'Mở trong Studio'}
                     </button>
                     {(item.hasLocalDraft || isSessionOwner(item.owner_id)) &&
                       (confirmDeleteId === item.project_id ? (

@@ -35,16 +35,16 @@ interface StudioCollabPanelProps {
   versions: ProjectVersionSummary[];
   versionsBusy: boolean;
   collabError: string | null;
-  onEnableInvite: () => Promise<void>;
+  onEnableInvite: () => Promise<boolean | void>;
   onCloseInvite: () => Promise<void>;
-  onAddBarComment: (payload: { bar_number: number; track_id?: string; text: string }) => Promise<void>;
+  onAddBarComment: (payload: { bar_number: number; track_id?: string; text: string }) => Promise<boolean>;
   onToggleResolved: (commentId: string, nextResolved: boolean) => Promise<void>;
   onDeleteComment: (commentId: string) => Promise<void>;
   onSeekToBar: (barNumber: number) => void;
   onBroadcastCue: () => void;
   onToggleTrackLock: (trackId: string, locked: boolean) => void;
-  onSendRoomChat: (text: string) => void;
-  onSaveCheckpoint: (label?: string) => Promise<unknown>;
+  onSendRoomChat: (text: string) => boolean | void;
+  onSaveCheckpoint: (label?: string) => Promise<boolean>;
   onRestoreCheckpoint: (versionId: string) => Promise<unknown>;
   onDeleteCheckpoint: (versionId: string) => Promise<void>;
   voiceJoined?: boolean;
@@ -180,15 +180,15 @@ export default function StudioCollabPanel({
         </button>
       </div>
 
-      <div className="flex-1 space-y-3 overflow-y-auto p-3 text-xs">
+      <div className="min-w-0 flex-1 space-y-3 overflow-y-auto p-3 text-xs">
         {collabError && (
-          <div className="rounded border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200">
+          <div className="min-w-0 break-words rounded border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200">
             {collabError}
           </div>
         )}
 
         {lastSyncNotice && (
-          <p className="rounded bg-sky-500/10 px-2 py-1 text-[10px] text-sky-200">{lastSyncNotice}</p>
+          <p className="min-w-0 break-words rounded bg-sky-500/10 px-2 py-1 text-[10px] text-sky-200">{lastSyncNotice}</p>
         )}
 
         {drawerTab === 'collab' && (

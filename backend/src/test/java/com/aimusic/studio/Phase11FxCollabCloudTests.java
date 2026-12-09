@@ -443,6 +443,131 @@ class Phase11FxCollabCloudTests {
         assertEquals(30, toolDeclarations.size());
     }
 
+    @Test
+    void phase11p0OauthDevRejectsImpersonatingArbitraryVictimEmails() throws Exception {
+        RegisteredUser victim = registerUserWithEmail("p11p0_victim", "Pass1234!", "Victim Account");
+
+        // 1. Reject impersonating an existing password-registered user's email
+        mockMvc.perform(post("/api/auth/oauth/dev")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "provider", "google",
+                                "email", victim.email()
+                        ))))
+                .andExpect(status().isForbidden());
+
+        // 2. Reject impersonating arbitrary custom emails via dev sandbox endpoint
+        String arbitraryEmail = "arbitrary_" + UUID.randomUUID().toString().substring(0, 6) + "@victim.test";
+        mockMvc.perform(post("/api/auth/oauth/dev")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "provider", "github",
+                                "email", arbitraryEmail
+                        ))))
+                .andExpect(status().isForbidden());
+
+        // 3. Default local sandbox login (without custom email override) succeeds
+        mockMvc.perform(post("/api/auth/oauth/dev")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "provider", "google"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.authenticated").value(true));
+    }
+
+    @Test
+    void phase11p0CrossTenantMemIdorAnalyzeAndSeparateStemsRejected() throws Exception {
+        String aliceToken = registerUser("p11p0_alice", "Pass1234!", "Alice Owner");
+        String bobToken = registerUser("p11p0_bob", "Pass1234!", "Bob Attacker");
+
+        String alicePid = "proj_alice_" + UUID.randomUUID().toString().substring(0, 8);
+        String aliceRef = "mem://raw/" + alicePid + ".wav";
+        byte[] dummyWav = audioFallback.encodeWavStereo(new float[4410][2], 44100);
+        store.saveAudioBytes(aliceRef, dummyWav);
+
+        ProjectState aliceState = ProjectState.createDefault(alicePid, "Alice Private Audio");
+        aliceState.setVisibility("private");
+        aliceState.getAudioAssets().setRawInputRef(aliceRef);
+        mockMvc.perform(put("/api/projects/" + alicePid + "/sync")
+                        .header("Authorization", "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(aliceState)))
+                .andExpect(status().isOk());
+
+        String bobPid = "proj_bob_" + UUID.randomUUID().toString().substring(0, 8);
+        ProjectState bobState = ProjectState.createDefault(bobPid, "Bob Project");
+        bobState.setVisibility("private");
+        mockMvc.perform(put("/api/projects/" + bobPid + "/sync")
+                        .header("Authorization", "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(bobState)))
+                .andExpect(status().isOk());
+
+        // Bob must not read Alice's mem:// audio ref via /api/audio/analyze
+        mockMvc.perform(post("/api/audio/analyze")
+                        .header("Authorization", "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "project_id", bobPid,
+                                "source_ref", aliceRef
+                        ))))
+                .andExpect(status().isForbidden());
+
+        // Bob must not read Alice's mem:// audio ref via /api/studio/separate-stems
+        mockMvc.perform(post("/api/studio/separate-stems")
+                        .header("Authorization", "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "project_id", bobPid,
+                                "source_ref", aliceRef
+                        ))))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void phase11p0SyncProjectRejectsTotalBarsOver256() throws Exception {
+        String token = registerUser("p11p0_bars", "Pass1234!", "Bars Guard");
+        String pid = "proj_bars_" + UUID.randomUUID().toString().substring(0, 8);
+        ProjectState state = ProjectState.createDefault(pid, "Too Many Bars");
+        state.getSongStructure().setTotalBars(257);
+
+        mockMvc.perform(put("/api/projects/" + pid + "/sync")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(state)))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void phase11p0SettingsCacheClearPreservesCancelFlagsAndEnforcesAccess() throws Exception {
+        String token = registerUser("p11p0_cache", "Pass1234!", "Cache Operator");
+        String jobId = "job_cancel_keep_" + UUID.randomUUID().toString().substring(0, 8);
+        String tempRef = "mem://raw/tmp_" + UUID.randomUUID().toString().substring(0, 8) + ".wav";
+
+        store.saveAudioBytes(tempRef, new byte[]{1, 2, 3, 4});
+        store.setJob(jobId, Map.of("job_id", jobId, "status", "running", "owner_id", "u_test"), 3600);
+        store.setCancelFlag(jobId, 3600);
+        assertTrue(store.isCancelled(jobId));
+
+        // Guest request forwarded from a non-loopback address is rejected with 403
+        mockMvc.perform(post("/api/settings/cache/clear")
+                        .header("X-Forwarded-For", "203.0.113.50"))
+                .andExpect(status().isForbidden());
+
+        MvcResult clearRes = mockMvc.perform(post("/api/settings/cache/clear")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("cleared"))
+                .andReturn();
+        JsonNode clearJson = objectMapper.readTree(clearRes.getResponse().getContentAsString());
+        assertTrue(clearJson.path("cleared_audio").asInt(0) >= 1,
+                "Temporary audio cache entries should be cleared");
+
+        assertTrue(store.isCancelled(jobId), "Active job cancellation flags must survive cache clear");
+        assertTrue(store.getJob(jobId).isPresent(), "Active job records must survive cache clear");
+    }
+
     private JsonNode waitForCondition(
             BlockingQueue<JsonNode> q,
             Predicate<JsonNode> pred,

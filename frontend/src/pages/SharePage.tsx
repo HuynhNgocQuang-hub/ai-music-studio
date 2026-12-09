@@ -90,6 +90,22 @@ export default function SharePage() {
   const [remixing, setRemixing] = useState(false);
   const [unpublishing, setUnpublishing] = useState(false);
   const reqSeqRef = useRef(0);
+  const unmountedRef = useRef(false);
+  const activeSlugRef = useRef<string | undefined>(slug);
+  const copyTimerRef = useRef<number | null>(null);
+  activeSlugRef.current = slug;
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      reqSeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (search === debouncedSearch) return;
@@ -109,45 +125,50 @@ export default function SharePage() {
         listPublicReleases({ page, limit: 12, search: debouncedSearch, genre, sort, scope: feedScope }),
         listCreators(8).catch(() => ({ items: [], total: 0 })),
       ]);
-      if (seq !== reqSeqRef.current) return;
+      if (unmountedRef.current || seq !== reqSeqRef.current) return;
       setGallery(res.items || []);
       setTotalReleases(res.total || 0);
       setTotalPages(Math.max(1, res.total_pages || 1));
       setTopCreators(creatorsRes.items || []);
     } catch (err) {
-      if (seq !== reqSeqRef.current) return;
+      if (unmountedRef.current || seq !== reqSeqRef.current) return;
       setError(err instanceof ApiError ? err.detail : 'Không thể tải danh sách bản phát hành.');
     } finally {
-      if (seq === reqSeqRef.current) {
+      if (!unmountedRef.current && seq === reqSeqRef.current) {
         setLoading(false);
       }
     }
   }, [page, debouncedSearch, genre, sort, feedScope]);
 
   useEffect(() => {
-    let active = true;
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopied(false);
     setPinnedTimestampSec(null);
     setActionError(null);
 
     if (slug) {
+      const seq = ++reqSeqRef.current;
       setLoading(true);
       setError(null);
       getPublicShare(slug)
         .then((res) => {
-          if (active) {
-            setRelease(res);
-            setComments(res.comments || []);
-          }
+          if (unmountedRef.current || seq !== reqSeqRef.current) return;
+          setRelease(res);
+          setComments(res.comments || []);
         })
         .catch((err) => {
-          if (active) {
-            setRelease(null);
-            setComments([]);
-            setError(err instanceof ApiError ? err.detail : 'Không tìm thấy bản nhạc được chia sẻ.');
-          }
+          if (unmountedRef.current || seq !== reqSeqRef.current) return;
+          setRelease(null);
+          setComments([]);
+          setError(err instanceof ApiError ? err.detail : 'Không tìm thấy bản nhạc được chia sẻ.');
         })
         .finally(() => {
-          if (active) setLoading(false);
+          if (!unmountedRef.current && seq === reqSeqRef.current) {
+            setLoading(false);
+          }
         });
     } else {
       setRelease(null);
@@ -156,9 +177,13 @@ export default function SharePage() {
     }
 
     return () => {
-      active = false;
+      reqSeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
     };
-  }, [slug, loadGallery, authenticated, user.user_id]);
+  }, [slug, loadGallery, authenticated, user?.user_id]);
 
   const isCurrentRelease = Boolean(
     release && playback.activeRelease?.share_slug === release.share_slug
@@ -171,38 +196,54 @@ export default function SharePage() {
       ? playback.durationSec
       : metadataDurationSec;
 
+  const detailQueue = release
+    ? gallery.some((item) => item.share_slug === release.share_slug)
+      ? gallery
+      : [release, ...gallery]
+    : gallery;
+
   const togglePlay = () => {
     if (!release) return;
-    playback.playRelease(release, gallery.length > 0 ? gallery : [release]);
+    playback.playRelease(release, detailQueue);
   };
 
   const seekAndPlayAt = (ts: number) => {
     if (!release) return;
-    playback.seekReleaseAt(release, ts, gallery.length > 0 ? gallery : [release]);
+    playback.seekReleaseAt(release, ts, detailQueue);
   };
 
   const handleToggleLike = async () => {
     if (!release || likeBusy) return;
+    const targetSlug = release.share_slug;
     setActionError(null);
     setLikeBusy(true);
     try {
-      const res = await toggleShareLike(release.share_slug);
+      const res = await toggleShareLike(targetSlug);
+      if (unmountedRef.current || activeSlugRef.current !== targetSlug) return;
       setRelease((prev) =>
-        prev ? { ...prev, liked_by_me: res.liked, likes_count: res.likes_count } : prev
+        prev && prev.share_slug === targetSlug
+          ? { ...prev, liked_by_me: res.liked, likes_count: res.likes_count }
+          : prev
       );
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.detail : 'Không thể cập nhật lượt thích.');
+      if (!unmountedRef.current && activeSlugRef.current === targetSlug) {
+        setActionError(err instanceof ApiError ? err.detail : 'Không thể cập nhật lượt thích.');
+      }
     } finally {
-      setLikeBusy(false);
+      if (!unmountedRef.current) {
+        setLikeBusy(false);
+      }
     }
   };
 
   const handleToggleFollowCreator = async (targetCreatorId: string) => {
     if (!targetCreatorId || followBusy) return;
+    const targetSlug = activeSlugRef.current;
     setActionError(null);
     setFollowBusy(true);
     try {
       const res = await toggleFollowCreator(targetCreatorId);
+      if (unmountedRef.current || activeSlugRef.current !== targetSlug) return;
       setRelease((prev) =>
         prev && prev.owner_id === targetCreatorId
           ? { ...prev, creator_followed: res.following }
@@ -216,15 +257,20 @@ export default function SharePage() {
         )
       );
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.detail : 'Không thể cập nhật trạng thái theo dõi.');
+      if (!unmountedRef.current && activeSlugRef.current === targetSlug) {
+        setActionError(err instanceof ApiError ? err.detail : 'Không thể cập nhật trạng thái theo dõi.');
+      }
     } finally {
-      setFollowBusy(false);
+      if (!unmountedRef.current) {
+        setFollowBusy(false);
+      }
     }
   };
 
   const handleSubmitComment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!release || !commentText.trim() || commentBusy) return;
+    const targetSlug = release.share_slug;
     const stamp = pinnedTimestampSec ?? currentTimeSec;
     const beatsPerBar = getBeatsPerBar(release.time_signature);
     const estimatedBar =
@@ -232,16 +278,17 @@ export default function SharePage() {
     setActionError(null);
     setCommentBusy(true);
     try {
-      const created = await postShareComment(release.share_slug, {
+      const created = await postShareComment(targetSlug, {
         timestamp_sec: Number(stamp.toFixed(2)),
         bar_number: estimatedBar,
         text: commentText.trim(),
       });
+      if (unmountedRef.current || activeSlugRef.current !== targetSlug) return;
       setComments((prev) =>
         [...prev, created].sort((a, b) => a.timestamp_sec - b.timestamp_sec)
       );
       setRelease((prev) =>
-        prev
+        prev && prev.share_slug === targetSlug
           ? {
               ...prev,
               comments_count: created.comments_count ?? (prev.comments_count ?? 0) + 1,
@@ -251,47 +298,72 @@ export default function SharePage() {
       setCommentText('');
       setPinnedTimestampSec(null);
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.detail : 'Không thể đăng bình luận.');
+      if (!unmountedRef.current && activeSlugRef.current === targetSlug) {
+        setActionError(err instanceof ApiError ? err.detail : 'Không thể đăng bình luận.');
+      }
     } finally {
-      setCommentBusy(false);
+      if (!unmountedRef.current) {
+        setCommentBusy(false);
+      }
     }
   };
 
   const handleDeleteComment = async (commentId: string) => {
     if (!release) return;
+    const targetSlug = release.share_slug;
     setActionError(null);
     try {
-      const res = await deleteShareComment(release.share_slug, commentId);
+      const res = await deleteShareComment(targetSlug, commentId);
+      if (unmountedRef.current || activeSlugRef.current !== targetSlug) return;
       setComments((prev) => prev.filter((c) => c.id !== commentId));
-      setRelease((prev) => (prev ? { ...prev, comments_count: res.comments_count } : prev));
+      setRelease((prev) =>
+        prev && prev.share_slug === targetSlug ? { ...prev, comments_count: res.comments_count } : prev
+      );
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.detail : 'Không có quyền xóa bình luận này.');
+      if (!unmountedRef.current && activeSlugRef.current === targetSlug) {
+        setActionError(err instanceof ApiError ? err.detail : 'Không có quyền xóa bình luận này.');
+      }
     }
   };
 
   const handleDownloadMaster = async () => {
     if (!release || downloading) return;
+    const targetSlug = release.share_slug;
+    const masterFmt = release.master_format;
     setActionError(null);
     setDownloading(true);
     try {
       const blob = await requestBlob(
-        `/api/share/${encodeURIComponent(release.share_slug)}/audio`,
+        `/api/share/${encodeURIComponent(targetSlug)}/audio`,
         { method: 'GET' }
       );
-      triggerBlobDownload(blob, `${release.share_slug}.${release.master_format}`);
+      if (unmountedRef.current) return;
+      triggerBlobDownload(blob, `${targetSlug}.${masterFmt}`);
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.detail : 'Không thể tải xuống file Master.');
+      if (!unmountedRef.current && activeSlugRef.current === targetSlug) {
+        setActionError(err instanceof ApiError ? err.detail : 'Không thể tải xuống file Master.');
+      }
     } finally {
-      setDownloading(false);
+      if (!unmountedRef.current) {
+        setDownloading(false);
+      }
     }
   };
 
   const handleCopyShareLink = async () => {
     if (typeof window === 'undefined' || !release) return;
+    const targetSlug = release.share_slug;
     try {
-      await navigator.clipboard.writeText(`${window.location.origin}/share/${release.share_slug}`);
+      await navigator.clipboard.writeText(`${window.location.origin}/share/${targetSlug}`);
+      if (unmountedRef.current || activeSlugRef.current !== targetSlug) return;
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        if (!unmountedRef.current) setCopied(false);
+      }, 2000);
     } catch {
       // ignore clipboard errors
     }
@@ -299,13 +371,17 @@ export default function SharePage() {
 
   const handleRemixInStudio = async () => {
     if (!release || remixing) return;
+    const targetSlug = release.share_slug;
+    const snapshot = release;
     setActionError(null);
     setRemixing(true);
     try {
-      const state = await getProject(release.project_id);
+      const state = await getProject(snapshot.project_id);
+      if (unmountedRef.current || activeSlugRef.current !== targetSlug) return;
       const remixId = `remix_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const remixTitle = `${state.title || release.title} (Remix)`;
-      await cloneProjectAudioBlobs(release.project_id, remixId).catch(() => {});
+      const remixTitle = `${state.title || snapshot.title} (Remix)`;
+      await cloneProjectAudioBlobs(snapshot.project_id, remixId).catch(() => {});
+      if (unmountedRef.current || activeSlugRef.current !== targetSlug) return;
       loadProjectIntoSession(
         {
           ...state,
@@ -317,11 +393,11 @@ export default function SharePage() {
           share_slug: null,
           published_at: null,
           remixed_from: {
-            project_id: release.project_id,
-            share_slug: release.share_slug,
-            title: release.title,
-            artist: release.artist,
-            ...(release.owner_id ? { owner_id: release.owner_id } : {}),
+            project_id: snapshot.project_id,
+            share_slug: snapshot.share_slug,
+            title: snapshot.title,
+            artist: snapshot.artist,
+            ...(snapshot.owner_id ? { owner_id: snapshot.owner_id } : {}),
           },
           source: 'draft',
           config: { ...state.config, title: remixTitle },
@@ -330,23 +406,34 @@ export default function SharePage() {
       );
       navigate(`/studio/${encodeURIComponent(remixId)}`);
     } catch {
-      setActionError('Không thể tải project gốc để Remix. Vui lòng thử lại.');
+      if (!unmountedRef.current && activeSlugRef.current === targetSlug) {
+        setActionError('Không thể tải project gốc để Remix. Vui lòng thử lại.');
+      }
     } finally {
-      setRemixing(false);
+      if (!unmountedRef.current) {
+        setRemixing(false);
+      }
     }
   };
 
   const handleUnpublishFromShare = async () => {
-    if (!release) return;
+    if (!release || unpublishing) return;
+    const targetSlug = release.share_slug;
+    const targetProjectId = release.project_id;
     setActionError(null);
     setUnpublishing(true);
     try {
-      await unpublishProject(release.project_id);
+      await unpublishProject(targetProjectId);
+      if (unmountedRef.current || activeSlugRef.current !== targetSlug) return;
       navigate('/share', { replace: true });
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.detail : 'Không thể thu hồi liên kết công khai.');
+      if (!unmountedRef.current && activeSlugRef.current === targetSlug) {
+        setActionError(err instanceof ApiError ? err.detail : 'Không thể thu hồi liên kết công khai.');
+      }
     } finally {
-      setUnpublishing(false);
+      if (!unmountedRef.current) {
+        setUnpublishing(false);
+      }
     }
   };
 
@@ -553,7 +640,7 @@ export default function SharePage() {
                 return (
                 <article
                   key={item.share_slug}
-                  className={`group flex flex-col justify-between rounded-2xl border bg-[#16191f] p-4 transition ${
+                  className={`group flex min-w-0 flex-col justify-between rounded-2xl border bg-[#16191f] p-4 transition ${
                     isCardPlaying
                       ? 'border-amber-400/75 shadow-[0_0_20px_rgba(245,158,11,0.12)]'
                       : 'border-white/10 hover:border-amber-400/50'
@@ -815,7 +902,7 @@ export default function SharePage() {
                 onChange={(e) => {
                   const next = Number(e.target.value);
                   if (!isCurrentRelease && release) {
-                    playback.seekReleaseAt(release, next);
+                    playback.seekReleaseAt(release, next, detailQueue);
                   } else {
                     playback.seekTo(next);
                   }
@@ -1014,7 +1101,9 @@ export default function SharePage() {
             {comments.map((c) => {
               const canDelete =
                 isOwner ||
-                (authenticated ? c.author_id === user.user_id : c.author_id === 'guest');
+                (authenticated
+                  ? c.author_id === user?.user_id
+                  : c.author_id === 'guest' || Boolean(c.author_id?.startsWith('guest:')));
               return (
                 <div
                   key={c.id}

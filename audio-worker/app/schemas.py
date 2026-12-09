@@ -68,6 +68,13 @@ class AutotuneSettings(_WorkerBaseModel):
     mix_percent: float = Field(default=100.0, ge=0.0, le=100.0)
     auto_follow_project_key: bool = True
 
+    @field_validator("preset", "scale", mode="before")
+    @classmethod
+    def normalize_lowercase(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
 
 class SongStructure(_WorkerBaseModel):
     """Minimal song structure fields needed by audio renderer."""
@@ -78,11 +85,11 @@ class SongStructure(_WorkerBaseModel):
 class AudioClip(_WorkerBaseModel):
     """Audio clip on an audio track timeline."""
 
-    id: str = "clip_1"
+    id: Optional[str] = None
     source: str
     start_bar: float = Field(default=1.0, ge=1.0)
     trim_start_sec: float = Field(default=0.0, ge=0.0)
-    trim_end_sec: Optional[float] = None
+    trim_end_sec: Optional[float] = Field(default=None, ge=0.0)
     fade_in_ms: float = Field(default=20.0, ge=0.0)
     fade_out_ms: float = Field(default=20.0, ge=0.0)
     offset_ms: float = 0.0
@@ -117,16 +124,24 @@ class MasteringSettings(_WorkerBaseModel):
     """Auto-mix and limiter mastering settings."""
 
     auto_mix_enabled: bool = True
-    limiter_ceiling_db: float = Field(default=-1.0, le=-1.0)
+    limiter_ceiling_db: float = Field(default=-1.0, ge=-24.0, le=-1.0)
     target_lufs: float = Field(default=-14.0, ge=-30.0, le=-5.0)
     master_comp_amount: float = Field(default=0.0, ge=0.0, le=1.0)
     master_stereo_width: float = Field(default=1.0, ge=0.5, le=2.0)
     master_warmth: float = Field(default=0.0, ge=0.0, le=1.0)
 
-    @field_validator("limiter_ceiling_db")
+    @field_validator("limiter_ceiling_db", mode="before")
     @classmethod
-    def enforce_ceiling(cls, value: float) -> float:
-        return min(value, -1.0)
+    def enforce_ceiling(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            return value
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            return value
+        if not math.isfinite(num):
+            return value
+        return min(num, -1.0)
 
     @field_validator("target_lufs")
     @classmethod

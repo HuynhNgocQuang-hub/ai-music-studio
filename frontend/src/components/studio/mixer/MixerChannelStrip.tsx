@@ -81,15 +81,16 @@ export default function MixerChannelStrip({
     saturation: track.saturation ?? 0,
   });
 
-  const applyChannelFx = (fxPatch: ChannelFxPatch, withUndo = false) => {
-    if (fxDragOriginRef.current && !withUndo) {
+  const applyChannelFx = (fxPatch: ChannelFxPatch, withUndo?: boolean) => {
+    const shouldUndo = withUndo ?? fxDragOriginRef.current === null;
+    if (fxDragOriginRef.current && !shouldUndo) {
       fxDragLatestRef.current = { ...(fxDragLatestRef.current ?? fxDragOriginRef.current), ...fxPatch };
     }
     if (onChannelFx) {
-      onChannelFx(trackId, fxPatch, withUndo);
+      onChannelFx(trackId, fxPatch, shouldUndo);
       return;
     }
-    const mutate = withUndo || !onUpdateProject ? onMutateWithUndo : onUpdateProject;
+    const mutate = shouldUndo || !onUpdateProject ? onMutateWithUndo : onUpdateProject;
     mutate((p) => {
       const curr = p.tracks[trackId];
       if (!curr) return p;
@@ -273,6 +274,7 @@ export default function MixerChannelStrip({
             {hasEqChange && (
               <button
                 type="button"
+                aria-label={`Reset EQ ${trackId}`}
                 onClick={() => onChannelEq(trackId, { lowDb: 0, midDb: 0, highDb: 0 }, true)}
                 className="min-h-[24px] px-1 text-[9px] text-amber-300 hover:text-amber-200"
               >
@@ -313,6 +315,7 @@ export default function MixerChannelStrip({
               {hasSendChange && (
                 <button
                   type="button"
+                  aria-label={`Reset FX Send ${trackId}`}
                   onClick={() => onChannelSend(trackId, { reverbSend: 0, delaySend: 0 }, true)}
                   className="min-h-[24px] px-1 text-[9px] text-amber-300 hover:text-amber-200"
                 >
@@ -381,6 +384,7 @@ export default function MixerChannelStrip({
             {hasFxChange && (
               <button
                 type="button"
+                aria-label={`Reset FX Rack ${trackId}`}
                 onClick={() =>
                   applyChannelFx(
                     {
@@ -420,10 +424,26 @@ export default function MixerChannelStrip({
                     }}
                     onPointerUp={commitFxDrag}
                     onPointerCancel={commitFxDrag}
+                    onBlur={commitFxDrag}
+                    onKeyDown={(e) => {
+                      if (
+                        e.key === 'ArrowLeft' ||
+                        e.key === 'ArrowRight' ||
+                        e.key === 'ArrowUp' ||
+                        e.key === 'ArrowDown' ||
+                        e.key === 'PageUp' ||
+                        e.key === 'PageDown' ||
+                        e.key === 'Home' ||
+                        e.key === 'End'
+                      ) {
+                        fxDragOriginRef.current = null;
+                        fxDragLatestRef.current = null;
+                      }
+                    }}
                     onChange={(e) => ctrl.onChange(Number(e.target.value))}
                     className={`min-h-[24px] w-full min-w-0 flex-1 cursor-pointer ${ctrl.accent}`}
                   />
-                  <span className="w-7 shrink-0 text-right tabular-nums text-slate-300">
+                  <span className="min-w-[34px] shrink-0 text-right tabular-nums text-slate-300">
                     {ctrl.display}
                   </span>
                 </div>
@@ -468,6 +488,7 @@ export default function MixerChannelStrip({
           id={`mixer-vol-${trackId}`}
           name={`mixerVolume_${trackId}`}
           aria-label={`Volume fader ${trackId}`}
+          aria-orientation="vertical"
           type="range"
           min={0}
           max={120}

@@ -1,6 +1,7 @@
 package com.aimusic.studio.cloud;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -81,20 +82,20 @@ public class CreatorSocialRepository {
 
     public Map<String, Object> toggleCreatorFollow(String followerActorKey, String creatorId) {
         String key = (followerActorKey != null && !followerActorKey.isBlank()) ? followerActorKey : "guest:local";
-        Integer existing = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM creator_follows WHERE follower_id = ? AND creator_id = ?",
-                Integer.class, key, creatorId
-        );
+        int deleted = jdbc.update("DELETE FROM creator_follows WHERE follower_id = ? AND creator_id = ?", key, creatorId);
         boolean following;
-        if (existing != null && existing > 0) {
-            jdbc.update("DELETE FROM creator_follows WHERE follower_id = ? AND creator_id = ?", key, creatorId);
+        if (deleted > 0) {
             following = false;
         } else {
-            jdbc.update(
-                    "INSERT INTO creator_follows (follower_id, creator_id, created_at) VALUES (?, ?, ?)",
-                    key, creatorId, Instant.now().toString()
-            );
-            following = true;
+            try {
+                jdbc.update(
+                        "INSERT INTO creator_follows (follower_id, creator_id, created_at) VALUES (?, ?, ?)",
+                        key, creatorId, Instant.now().toString()
+                );
+                following = true;
+            } catch (DuplicateKeyException ex) {
+                following = true;
+            }
         }
         return Map.of(
                 "creator_id", creatorId,

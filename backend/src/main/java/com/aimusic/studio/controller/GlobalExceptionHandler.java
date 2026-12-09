@@ -2,6 +2,7 @@ package com.aimusic.studio.controller;
 
 import com.aimusic.studio.audio.AudioValidationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -40,6 +41,8 @@ public class GlobalExceptionHandler {
         body.put("detail", detail != null ? detail : status.getReasonPhrase());
         body.put("message", detail != null ? detail : status.getReasonPhrase());
         body.put("status", status.value());
-        return ResponseEntity.status(status).body(body);
+        return ResponseEntity.status(status)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(body);
     }
 }

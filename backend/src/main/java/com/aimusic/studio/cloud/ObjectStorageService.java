@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * S3/MinIO object storage client using AWS SigV4 with automatic local disk or memory fallback.
@@ -38,6 +39,7 @@ public class ObjectStorageService {
     private static final Logger log = LoggerFactory.getLogger(ObjectStorageService.class);
     private static final DateTimeFormatter AMZ_DATE_FMT = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'");
     private static final DateTimeFormatter DATE_STAMP_FMT = DateTimeFormatter.ofPattern("yyyyMMdd");
+    private static final long S3_REPROBE_INTERVAL_NANOS = Duration.ofSeconds(5).toNanos();
 
     private final String s3Endpoint;
     private final String bucket;
@@ -48,6 +50,7 @@ public class ObjectStorageService {
     private final HttpClient httpClient;
     private final AtomicBoolean s3Connected = new AtomicBoolean(false);
     private final AtomicBoolean bucketEnsured = new AtomicBoolean(false);
+    private final AtomicLong lastS3ProbeNanos = new AtomicLong(0L);
     private final ConcurrentHashMap<String, byte[]> memoryObjects = new ConcurrentHashMap<>();
 
     public ObjectStorageService(AppProperties properties) {
@@ -160,15 +163,28 @@ public class ObjectStorageService {
 
     public Optional<byte[]> getObject(String key) {
         String cleanKey = sanitizeKey(key);
-        if (!s3Endpoint.isEmpty() && s3Connected.get()) {
-            try {
-                HttpResponse<byte[]> resp = signedS3Request("GET", "/" + bucket + "/" + cleanKey, new byte[0], null);
-                if (resp.statusCode() == 200) {
-                    return Optional.of(resp.body());
+        if (!s3Endpoint.isEmpty()) {
+            if (!s3Connected.get()) {
+                long now = System.nanoTime();
+                long prev = lastS3ProbeNanos.get();
+                if (prev == 0L || (now - prev) >= S3_REPROBE_INTERVAL_NANOS) {
+                    if (lastS3ProbeNanos.compareAndSet(prev, now)) {
+                        probeS3();
+                    }
                 }
-            } catch (Exception ex) {
-                s3Connected.set(false);
-                log.debug("S3 GET {} failed ({}); trying local fallback.", cleanKey, ex.getMessage());
+            }
+            if (s3Connected.get()) {
+                try {
+                    HttpResponse<byte[]> resp = signedS3Request("GET", "/" + bucket + "/" + cleanKey, new byte[0], null);
+                    if (resp.statusCode() == 200) {
+                        s3Connected.set(true);
+                        return Optional.of(resp.body());
+                    }
+                } catch (Exception ex) {
+                    s3Connected.set(false);
+                    lastS3ProbeNanos.set(System.nanoTime());
+                    log.debug("S3 GET {} failed ({}); trying local fallback.", cleanKey, ex.getMessage());
+                }
             }
         }
         return readFallback(cleanKey);
@@ -194,6 +210,7 @@ public class ObjectStorageService {
     }
 
     private void probeS3() {
+        lastS3ProbeNanos.set(System.nanoTime());
         if (s3Endpoint.isEmpty()) {
             s3Connected.set(false);
             return;
@@ -305,7 +322,7 @@ public class ObjectStorageService {
 
     private Path resolveSafeFallbackPath(String cleanKey) {
         Path resolved = localRoot.resolve(cleanKey).normalize();
-        if (!resolved.startsWith(localRoot)) {
+        if (!resolved.startsWith(localRoot) || resolved.equals(localRoot)) {
             throw new IllegalArgumentException("Invalid object storage key.");
         }
         return resolved;
@@ -338,8 +355,11 @@ public class ObjectStorageService {
     }
 
     private static String sanitizeKey(String rawKey) {
-        String cleaned = (rawKey != null ? rawKey : "object").replace('\\', '/').replaceAll("^/+", "");
+        String cleaned = (rawKey != null ? rawKey : "object").trim().replace('\\', '/').replaceAll("^/+", "");
         cleaned = cleaned.replace("..", "_").replaceAll("[^A-Za-z0-9._/-]", "_");
+        if (".".equals(cleaned) || cleaned.startsWith("./") || cleaned.endsWith("/.") || cleaned.contains("/./")) {
+            throw new IllegalArgumentException("Invalid object storage key.");
+        }
         return cleaned.isBlank() ? "object" : cleaned;
     }
 

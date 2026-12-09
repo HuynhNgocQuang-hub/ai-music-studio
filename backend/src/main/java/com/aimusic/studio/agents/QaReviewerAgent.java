@@ -149,30 +149,32 @@ public class QaReviewerAgent {
         // Preserve Original Melody fidelity check (`FR-HUM-01`)
         if ("preserve".equalsIgnoreCase(cfg.getMelodyMode())
                 && analysis.getRawMelodyMidi() != null && !analysis.getRawMelodyMidi().isEmpty()
-                && projectState.getMelodyNotes() != null && !projectState.getMelodyNotes().isEmpty()
                 && (targetTrack == null || targetTrack.isBlank())) {
             List<MidiNote> raw = analysis.getRawMelodyMidi().stream()
                     .map(MusicTheory::normalizeMidiNote)
                     .filter(Objects::nonNull)
                     .toList();
-            List<MidiNote> comp = projectState.getMelodyNotes().stream()
+            List<MidiNote> rawMelody = projectState.getMelodyNotes() != null ? projectState.getMelodyNotes() : List.of();
+            List<MidiNote> comp = rawMelody.stream()
                     .map(MusicTheory::normalizeMidiNote)
                     .filter(Objects::nonNull)
                     .toList();
             double expectedShiftBeats = ("accompaniment".equalsIgnoreCase(cfg.getOutputMode())
                     && Boolean.TRUE.equals(cfg.getAddCountInTail())) ? beatsPerBar : 0.0;
-            if (raw.size() != comp.size()) {
-                issues.add("Preserve mode altered melody note count.");
-                fixTarget = "composer";
-                score -= 0.3;
-            } else {
-                for (int i = 0; i < raw.size(); i++) {
-                    if (raw.get(i).getPitch() != comp.get(i).getPitch()
-                            || Math.abs((raw.get(i).getStartBeat() + expectedShiftBeats) - comp.get(i).getStartBeat()) > 0.5) {
-                        issues.add("Preserve mode deviated from original melody pitch or >0.5 beat timing.");
-                        fixTarget = "composer";
-                        score -= 0.3;
-                        break;
+            if (!raw.isEmpty()) {
+                if (raw.size() != comp.size()) {
+                    issues.add("Preserve mode altered melody note count.");
+                    fixTarget = "composer";
+                    score -= 0.3;
+                } else {
+                    for (int i = 0; i < raw.size(); i++) {
+                        if (raw.get(i).getPitch() != comp.get(i).getPitch()
+                                || Math.abs((raw.get(i).getStartBeat() + expectedShiftBeats) - comp.get(i).getStartBeat()) > 0.5) {
+                            issues.add("Preserve mode deviated from original melody pitch or >0.5 beat timing.");
+                            fixTarget = "composer";
+                            score -= 0.3;
+                            break;
+                        }
                     }
                 }
             }

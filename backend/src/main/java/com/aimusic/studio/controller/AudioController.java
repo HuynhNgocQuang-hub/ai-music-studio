@@ -160,9 +160,13 @@ public class AudioController {
                 properties.getSampleRate()
         );
 
-        String resolvedTitle = (title == null || title.isBlank())
+        if (title != null && title.trim().length() > 255) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Title must not exceed 255 characters.");
+        }
+        String rawTitle = (title == null || title.isBlank())
                 ? (filename.lastIndexOf('.') > 0 ? filename.substring(0, filename.lastIndexOf('.')) : filename)
-                : title;
+                : title.trim();
+        String resolvedTitle = rawTitle.length() > 255 ? rawTitle.substring(0, 255) : rawTitle;
 
         ProjectState project = existingOpt.orElseGet(() -> ProjectState.createDefault(projectId, resolvedTitle));
         projectAccess.bindOwnerOnSave(project, existingOpt);
@@ -376,8 +380,16 @@ public class AudioController {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "Project '" + req.getProjectId() + "' not found."));
         projectAccess.requireWriteAccess(project, "Cannot analyze or update another creator's project.");
+        projectAccess.requireProjectAudioRefsAccess(project, project.getProjectId());
 
         String ref = req.getSourceRef();
+        if (ref != null && !ref.isBlank()) {
+            projectAccess.requireAudioRefReadAccess(
+                    ref,
+                    project.getProjectId(),
+                    "Cannot analyze audio assets from another creator's private project."
+            );
+        }
         if (ref == null || ref.isBlank()) ref = project.getAudioAssets().getDryDenoisedRef();
         if (ref == null || ref.isBlank()) ref = project.getAudioAssets().getRawInputRef();
         if (ref == null || ref.isBlank()) {
@@ -581,12 +593,7 @@ public class AudioController {
                 || !ref.matches("^mem://[A-Za-z0-9_./-]+$")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid audio asset reference.");
         }
-        String assetPid = extractProjectIdFromAudioRef(ref);
-        if (assetPid == null || assetPid.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Unmapped audio asset reference.");
-        }
-        projectAccess.findOrRehydrate(assetPid).ifPresent(p ->
-                projectAccess.requireReadAccess(p, "You do not have permission to access this audio asset."));
+        projectAccess.requireAudioRefReadAccess(ref, "You do not have permission to access this audio asset.");
         byte[] data = store.getAudioBytes(ref)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "Audio asset '" + ref + "' not found."));
@@ -597,29 +604,7 @@ public class AudioController {
     }
 
     static String extractProjectIdFromAudioRef(String ref) {
-        if (ref == null) {
-            return null;
-        }
-        if (ref.startsWith("mem://clips/")) {
-            String rest = ref.substring("mem://clips/".length());
-            int slash = rest.indexOf('/');
-            return slash > 0 ? rest.substring(0, slash) : null;
-        }
-        if (ref.startsWith("mem://raw/")) {
-            String file = ref.substring("mem://raw/".length());
-            if (file.indexOf('/') >= 0) return null;
-            int dot = file.lastIndexOf('.');
-            return dot > 0 ? file.substring(0, dot) : null;
-        }
-        for (String prefix : List.of("mem://processed/", "mem://stems/", "mem://ai_song/")) {
-            if (ref.startsWith(prefix)) {
-                String file = ref.substring(prefix.length());
-                if (file.indexOf('/') >= 0) return null;
-                int idx = file.lastIndexOf('_');
-                return idx > 0 ? file.substring(0, idx) : null;
-            }
-        }
-        return null;
+        return ProjectStateStore.extractProjectIdFromAudioRef(ref);
     }
 
     @GetMapping("/preview/{projectId}")

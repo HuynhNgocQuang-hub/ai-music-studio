@@ -516,6 +516,34 @@ public class ProjectStateStore {
         return refs;
     }
 
+    public static String extractProjectIdFromAudioRef(String ref) {
+        if (ref == null || ref.isBlank() || ref.length() > 256
+                || !ref.startsWith("mem://") || ref.contains("..")
+                || !ref.matches("^mem://[A-Za-z0-9_./-]+$")) {
+            return null;
+        }
+        if (ref.startsWith("mem://clips/")) {
+            String rest = ref.substring("mem://clips/".length());
+            int slash = rest.indexOf('/');
+            return slash > 0 ? rest.substring(0, slash) : null;
+        }
+        if (ref.startsWith("mem://raw/")) {
+            String file = ref.substring("mem://raw/".length());
+            if (file.indexOf('/') >= 0) return null;
+            int dot = file.lastIndexOf('.');
+            return dot > 0 ? file.substring(0, dot) : null;
+        }
+        for (String prefix : List.of("mem://processed/", "mem://stems/", "mem://ai_song/")) {
+            if (ref.startsWith(prefix)) {
+                String file = ref.substring(prefix.length());
+                if (file.indexOf('/') >= 0) return null;
+                int idx = file.lastIndexOf('_');
+                return idx > 0 ? file.substring(0, idx) : null;
+            }
+        }
+        return null;
+    }
+
     private static void addNonBlankRef(Set<String> refs, String ref) {
         if (ref != null && !ref.isBlank() && ref.startsWith("mem://")) {
             refs.add(ref);
@@ -680,29 +708,28 @@ public class ProjectStateStore {
     }
 
     public Map<String, Object> clearCache() {
-        int cleared = 0;
-        for (String prefix : List.of("audio:", "job:", "job_cancel:")) {
-            for (String key : memKeys(prefix)) {
-                if (memDelete(key)) {
-                    cleared++;
-                }
+        // Evict expired memory entries and clear only temporary audio buffers;
+        // preserve active job:* and job_cancel:* records so ownership & cancellations remain intact.
+        memKeys("");
+        int clearedAudio = 0;
+        for (String key : memKeys("audio:")) {
+            if (memDelete(key)) {
+                clearedAudio++;
             }
         }
         if (shouldUseRedis()) {
             try {
-                for (String pattern : List.of("audio:*", "job:*", "job_cancel:*")) {
-                    Set<String> keys = scanKeys(pattern);
-                    if (!keys.isEmpty()) {
-                        Long del = redisTemplate.delete(keys);
-                        if (del != null) cleared += del.intValue();
-                    }
+                Set<String> keys = scanKeys("audio:*");
+                if (!keys.isEmpty()) {
+                    Long del = redisTemplate.delete(keys);
+                    if (del != null) clearedAudio += del.intValue();
                 }
                 markRedisUp();
             } catch (Exception ex) {
                 markRedisDown(ex);
             }
         }
-        return Map.of("cleared_keys", cleared);
+        return Map.of("cleared_keys", clearedAudio, "cleared_audio", clearedAudio, "cleared", clearedAudio);
     }
 
     private Set<String> scanKeys(String pattern) {

@@ -4,9 +4,11 @@ import com.aimusic.studio.config.AppProperties;
 import com.aimusic.studio.model.AutotuneSettings;
 import com.aimusic.studio.model.ProjectState;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayOutputStream;
@@ -213,12 +215,17 @@ public class AudioWorkerClient {
                     .build();
             HttpResponse<byte[]> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray());
             byte[] respBody = resp.body();
-            if (resp.statusCode() >= 200 && resp.statusCode() < 300
-                    && respBody != null && respBody.length > 0) {
+            int code = resp.statusCode();
+            if (code >= 200 && code < 300 && respBody != null && respBody.length > 0) {
                 return Optional.of(respBody);
             }
-            log.warn("audio-worker {} returned HTTP {}: {}",
-                    path, resp.statusCode(), bodySnippet(respBody != null ? new String(respBody, StandardCharsets.UTF_8) : null));
+            String errText = respBody != null ? new String(respBody, StandardCharsets.UTF_8) : null;
+            log.warn("audio-worker {} returned HTTP {}: {}", path, code, bodySnippet(errText));
+            if (isClientValidationStatus(code)) {
+                throw new AudioValidationException(extractWorkerErrorMessage(errText, code), HttpStatus.valueOf(code));
+            }
+        } catch (AudioValidationException ex) {
+            throw ex;
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             log.debug("audio-worker {} interrupted; using Java fallback.", path);
@@ -264,10 +271,16 @@ public class AudioWorkerClient {
                     .build();
             HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
             String respBody = resp.body();
-            if (resp.statusCode() >= 200 && resp.statusCode() < 300 && respBody != null && !respBody.isBlank()) {
+            int code = resp.statusCode();
+            if (code >= 200 && code < 300 && respBody != null && !respBody.isBlank()) {
                 return Optional.of(objectMapper.readValue(respBody, new TypeReference<>() {}));
             }
-            log.warn("audio-worker {} returned HTTP {}: {}", path, resp.statusCode(), bodySnippet(respBody));
+            log.warn("audio-worker {} returned HTTP {}: {}", path, code, bodySnippet(respBody));
+            if (isClientValidationStatus(code)) {
+                throw new AudioValidationException(extractWorkerErrorMessage(respBody, code), HttpStatus.valueOf(code));
+            }
+        } catch (AudioValidationException ex) {
+            throw ex;
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             log.debug("audio-worker {} interrupted; using Java fallback.", path);
@@ -275,6 +288,26 @@ public class AudioWorkerClient {
             log.debug("audio-worker {} unavailable ({}); using Java fallback.", path, ex.getMessage());
         }
         return Optional.empty();
+    }
+
+    private static boolean isClientValidationStatus(int statusCode) {
+        return statusCode == 400 || statusCode == 413 || statusCode == 422;
+    }
+
+    private String extractWorkerErrorMessage(String rawBody, int statusCode) {
+        if (rawBody != null && !rawBody.isBlank()) {
+            try {
+                JsonNode root = objectMapper.readTree(rawBody);
+                for (String field : new String[]{"detail", "message", "error"}) {
+                    if (root.hasNonNull(field) && !root.path(field).asText("").isBlank()) {
+                        return root.path(field).asText();
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            return bodySnippet(rawBody);
+        }
+        return "Audio worker rejected request with HTTP " + statusCode + ".";
     }
 
     private static String bodySnippet(String body) {

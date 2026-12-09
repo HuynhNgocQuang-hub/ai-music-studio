@@ -22,6 +22,7 @@ if (Test-Path $EnvFile) {
 }
 
 $RedisPort = if ($env:REDIS_HOST_PORT) { $env:REDIS_HOST_PORT } else { '16379' }
+if (-not $env:REDIS_HOST_PORT) { $env:REDIS_HOST_PORT = $RedisPort }
 if (-not $env:REDIS_URL) { $env:REDIS_URL = "redis://127.0.0.1:${RedisPort}/0" }
 if (-not $env:AUDIO_WORKER_URL) { $env:AUDIO_WORKER_URL = 'http://127.0.0.1:8001' }
 if (-not $env:SERVER_PORT) { $env:SERVER_PORT = '8000' }

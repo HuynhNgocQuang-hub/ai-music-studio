@@ -140,12 +140,22 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
         setAutoSaveStatus('saving');
       }
 
+      const { authenticated: isAuth, userId } = authRef.current;
+      const currentUserId = isAuth ? userId : 'guest';
+      const effectiveCollabCode =
+        collabCodeOverride !== undefined
+          ? collabCodeOverride
+          : new URLSearchParams(locationRef.current.search).get('collab');
+      const isForeign = isForeignReadOnlyProject(state, currentUserId, effectiveCollabCode);
+
       const performAutoCloneAndSync = async (sourceState: ProjectState, ownerId: string): Promise<ProjectState> => {
         const oldId = sourceState.project_id;
         const cloned = buildAutoClonedProject(sourceState, ownerId);
         const synced = await syncProject(cloned.project_id, cloned);
         await cloneProjectAudioBlobs(oldId, synced.project_id).catch(() => {});
-        await deleteDraft(oldId).catch(() => {});
+        if (seq === saveSeqRef.current) {
+          await deleteDraft(oldId).catch(() => {});
+        }
         const savedClean = await saveDraft({ ...synced, source: 'saved' }, { dirty: false });
         if (seq === saveSeqRef.current) {
           if (savedClean) {
@@ -170,21 +180,16 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
       };
 
       try {
-        const saved = await saveDraft(state, { dirty: true });
-        if (saved && seq === saveSeqRef.current) {
-          setLastSavedAt(saved.updated_at);
+        if (!isForeign) {
+          const saved = await saveDraft(state, { dirty: true });
+          if (saved && seq === saveSeqRef.current) {
+            setLastSavedAt(saved.updated_at);
+          }
         }
 
         if (syncBackend) {
-          const { authenticated: isAuth, userId } = authRef.current;
-          const currentUserId = isAuth ? userId : 'guest';
-          const effectiveCollabCode =
-            collabCodeOverride !== undefined
-              ? collabCodeOverride
-              : new URLSearchParams(locationRef.current.search).get('collab');
-
           try {
-            if (isForeignReadOnlyProject(state, currentUserId, effectiveCollabCode)) {
+            if (isForeign) {
               return await performAutoCloneAndSync(state, currentUserId);
             }
 
@@ -200,26 +205,28 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
 
             if (seq === saveSeqRef.current) {
               const cleanEntry = await saveDraft({ ...synced, source: 'saved' }, { dirty: false });
-              if (cleanEntry && latestProjectRef.current.project_id === synced.project_id) {
-                setLastSavedAt(cleanEntry.updated_at);
+              if (seq === saveSeqRef.current) {
+                if (cleanEntry && latestProjectRef.current.project_id === synced.project_id) {
+                  setLastSavedAt(cleanEntry.updated_at);
+                }
+                latestProjectRef.current = synced;
+                setProjectState(synced);
+                isDirtyRef.current = false;
+                setAutoSaveStatus('saved');
+                setSyncError(null);
+                setRestorableDraft(null);
               }
-              latestProjectRef.current = synced;
-              setProjectState(synced);
-              isDirtyRef.current = false;
-              setAutoSaveStatus('saved');
-              setSyncError(null);
-              setRestorableDraft(null);
             }
             return synced;
           } catch (err) {
-            if (seq === saveSeqRef.current || latestProjectRef.current.project_id === state.project_id) {
+            if (seq === saveSeqRef.current) {
               const msg = err instanceof Error ? err.message : 'Lỗi đồng bộ state lên Redis.';
               setSyncError(msg);
               setAutoSaveStatus('error');
             }
             throw err;
           }
-        } else if (syncPromiseRef.current === null && seq === saveSeqRef.current) {
+        } else if (!isForeign && syncPromiseRef.current === null && seq === saveSeqRef.current) {
           setSyncError(null);
           setAutoSaveStatus('saved');
         }
@@ -246,6 +253,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
   }, [persistDraft]);
 
   const setProject = useCallback<React.Dispatch<React.SetStateAction<ProjectState>>>((value) => {
+    saveSeqRef.current += 1;
     const prev = latestProjectRef.current;
     const next = typeof value === 'function' ? value(prev) : value;
     latestProjectRef.current = next;
@@ -258,13 +266,17 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
     const prev = latestProjectRef.current;
     const next = updater(prev);
     const effectiveTitle = next.title ?? next.config.title ?? 'Untitled Session';
+    const nextConfig =
+      next.config.title === effectiveTitle
+        ? next.config
+        : {
+            ...next.config,
+            title: effectiveTitle,
+          };
     const normalized: ProjectState = {
       ...next,
       title: effectiveTitle,
-      config: {
-        ...next.config,
-        title: effectiveTitle,
-      },
+      config: nextConfig,
       version: (prev.version || 1) + 1,
       updated_at: new Date().toISOString(),
     };
@@ -322,20 +334,23 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
       collabCodeOverride?: string | null
     ): Promise<ProjectState> => {
       const targetState = overrideState;
+      const callerSeq = targetState ? ++saveSeqRef.current : saveSeqRef.current;
       if (targetState) {
-        saveSeqRef.current += 1;
         latestProjectRef.current = targetState;
+        setProjectState(targetState);
       }
       if (!syncToBackend) {
         return persistDraft(targetState ?? latestProjectRef.current, false, collabCodeOverride);
       }
-      if (syncPromiseRef.current) {
+      while (syncPromiseRef.current) {
         const prevResult = await syncPromiseRef.current.catch(() => null);
         if (!targetState && !isDirtyRef.current && prevResult) {
           return prevResult;
         }
       }
-      const p = persistDraft(targetState ?? latestProjectRef.current, true, collabCodeOverride);
+      const stateToSync =
+        targetState && callerSeq === saveSeqRef.current ? targetState : latestProjectRef.current;
+      const p = persistDraft(stateToSync, true, collabCodeOverride);
       syncPromiseRef.current = p;
       try {
         return await p;

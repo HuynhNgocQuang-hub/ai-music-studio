@@ -14,6 +14,7 @@ import {
   restoreProjectVersion,
   toggleStudioBarCommentResolved,
 } from '@/lib/api/client';
+import { mergeMidiDeltaNotes, type MidiDeltaOp } from '@/lib/music/fxHelpers';
 import type {
   CollabChatMessage,
   CollabPeerPresence,
@@ -24,40 +25,11 @@ import type {
   StudioBarComment,
 } from '@/types/project';
 
-export type MidiDeltaOp = 'upsert' | 'delete' | 'replace';
+export type { MidiDeltaOp };
 
 const VOICE_ICE_SERVERS: RTCConfiguration = {
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
 };
-
-function midiNoteKey(note: MidiNote): string {
-  return `${Math.round((Number(note.start_beat) || 0) * 1000)}:${Math.round(Number(note.pitch) || 0)}`;
-}
-
-function mergeMidiDeltaNotes(existing: MidiNote[], incoming: MidiNote[], op: string): MidiNote[] {
-  const byKey = new Map<string, MidiNote>();
-  if (op === 'replace') {
-    for (const note of incoming) {
-      byKey.set(midiNoteKey(note), note);
-    }
-  } else {
-    for (const note of existing) {
-      byKey.set(midiNoteKey(note), note);
-    }
-    if (op === 'delete' || op === 'remove') {
-      for (const note of incoming) {
-        byKey.delete(midiNoteKey(note));
-      }
-    } else {
-      for (const note of incoming) {
-        byKey.set(midiNoteKey(note), note);
-      }
-    }
-  }
-  return Array.from(byKey.values()).sort(
-    (a, b) => a.start_beat - b.start_beat || a.pitch - b.pitch
-  );
-}
 
 interface UseStudioCollabOptions {
   project: ProjectState;
@@ -105,7 +77,13 @@ export function useStudioCollab({
 
   const wsRef = useRef<WebSocket | null>(null);
   const syncTimerRef = useRef<number | null>(null);
+  const pendingSyncStateRef = useRef<ProjectState | null>(null);
   const applyingRemoteRef = useRef(false);
+  const remoteApplyTimerRef = useRef<number | null>(null);
+  const remoteApplyTokenRef = useRef(0);
+  const mountedRef = useRef(true);
+  const inFlightVoiceJoinRef = useRef(false);
+  const voiceJoinCancelledRef = useRef(false);
   const onRemoteStateRef = useRef(onRemoteState);
   onRemoteStateRef.current = onRemoteState;
   const projectIdRef = useRef(project.project_id);
@@ -122,6 +100,25 @@ export function useStudioCollab({
   const remoteAudioElsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
 
+  const runWithRemoteApply = useCallback((fn: () => void) => {
+    const token = ++remoteApplyTokenRef.current;
+    if (remoteApplyTimerRef.current !== null) {
+      window.clearTimeout(remoteApplyTimerRef.current);
+      remoteApplyTimerRef.current = null;
+    }
+    applyingRemoteRef.current = true;
+    try {
+      fn();
+    } finally {
+      remoteApplyTimerRef.current = window.setTimeout(() => {
+        if (remoteApplyTokenRef.current === token) {
+          applyingRemoteRef.current = false;
+          remoteApplyTimerRef.current = null;
+        }
+      }, 80);
+    }
+  }, []);
+
   const sendVoiceSignal = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -129,8 +126,11 @@ export function useStudioCollab({
     }
   }, []);
 
-  const cleanupPeerVoice = useCallback((peerId: string) => {
+  const cleanupPeerVoice = useCallback((peerId: string, expectedPc?: RTCPeerConnection) => {
     const pc = peerConnectionsRef.current.get(peerId);
+    if (expectedPc && pc !== expectedPc) {
+      return;
+    }
     if (pc) {
       pc.onicecandidate = null;
       pc.ontrack = null;
@@ -151,6 +151,7 @@ export function useStudioCollab({
 
   const cleanupAllVoice = useCallback(
     (notifyRoom: boolean) => {
+      voiceJoinCancelledRef.current = true;
       if (notifyRoom && voiceJoinedRef.current) {
         sendVoiceSignal({ signal_type: 'voice_state', payload: { joined: false } });
       }
@@ -218,7 +219,6 @@ export function useStudioCollab({
           oldPc.close();
         }
         peerConnectionsRef.current.delete(peerId);
-        pendingIceRef.current.delete(peerId);
       }
       const existing = peerConnectionsRef.current.get(peerId);
       if (existing) return existing;
@@ -245,7 +245,7 @@ export function useStudioCollab({
       };
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-          cleanupPeerVoice(peerId);
+          cleanupPeerVoice(peerId, pc);
         }
       };
       peerConnectionsRef.current.set(peerId, pc);
@@ -269,14 +269,16 @@ export function useStudioCollab({
       if (!pc) return;
       try {
         const offer = await pc.createOffer();
+        if (peerConnectionsRef.current.get(peerId) !== pc) return;
         await pc.setLocalDescription(offer);
+        if (peerConnectionsRef.current.get(peerId) !== pc) return;
         sendVoiceSignal({
           signal_type: 'offer',
           to_client_id: peerId,
           payload: { sdp: offer },
         });
       } catch {
-        cleanupPeerVoice(peerId);
+        cleanupPeerVoice(peerId, pc);
       }
     },
     [cleanupPeerVoice, getOrCreatePeerConnection, sendVoiceSignal]
@@ -337,16 +339,20 @@ export function useStudioCollab({
         if (!pc) return;
         try {
           await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+          if (peerConnectionsRef.current.get(fromId) !== pc) return;
           await flushPendingIce(fromId, pc);
+          if (peerConnectionsRef.current.get(fromId) !== pc) return;
           const answer = await pc.createAnswer();
+          if (peerConnectionsRef.current.get(fromId) !== pc) return;
           await pc.setLocalDescription(answer);
+          if (peerConnectionsRef.current.get(fromId) !== pc) return;
           sendVoiceSignal({
             signal_type: 'answer',
             to_client_id: fromId,
             payload: { sdp: answer },
           });
         } catch {
-          cleanupPeerVoice(fromId);
+          cleanupPeerVoice(fromId, pc);
         }
       } else if (signalType === 'answer') {
         const sdp = (payloadObj?.sdp ?? msg.sdp) as RTCSessionDescriptionInit | undefined;
@@ -356,9 +362,10 @@ export function useStudioCollab({
         if (!pc || pc.signalingState !== 'have-local-offer') return;
         try {
           await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+          if (peerConnectionsRef.current.get(fromId) !== pc) return;
           await flushPendingIce(fromId, pc);
         } catch {
-          cleanupPeerVoice(fromId);
+          cleanupPeerVoice(fromId, pc);
         }
       } else if (signalType === 'ice') {
         const candidateInit = (payloadObj?.candidate ?? msg.candidate ?? msg.ice) as
@@ -385,7 +392,13 @@ export function useStudioCollab({
   }, [panelOpen, cleanupAllVoice]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      if (remoteApplyTimerRef.current !== null) {
+        window.clearTimeout(remoteApplyTimerRef.current);
+        remoteApplyTimerRef.current = null;
+      }
       cleanupAllVoice(true);
     };
   }, [cleanupAllVoice]);
@@ -460,7 +473,12 @@ export function useStudioCollab({
     if (!shouldConnectWs || !project.project_id) {
       cleanupAllVoice(true);
       if (wsRef.current) {
-        wsRef.current.close();
+        if (
+          wsRef.current.readyState === WebSocket.OPEN ||
+          wsRef.current.readyState === WebSocket.CONNECTING
+        ) {
+          wsRef.current.close();
+        }
         wsRef.current = null;
       }
       setWsConnected(false);
@@ -530,8 +548,7 @@ export function useStudioCollab({
             );
           } else if (type === 'state_sync') {
             if (msg.client_id !== clientId && msg.state) {
-              applyingRemoteRef.current = true;
-              try {
+              runWithRemoteApply(() => {
                 const incoming = msg.state as ProjectState;
                 onRemoteStateRef.current(
                   incoming,
@@ -540,21 +557,29 @@ export function useStudioCollab({
                 setLastSyncNotice(
                   `Đã đồng bộ live từ ${typeof msg.display_name === 'string' ? msg.display_name : 'cộng tác viên'}`
                 );
-              } finally {
-                window.setTimeout(() => {
-                  applyingRemoteRef.current = false;
-                }, 80);
-              }
+              });
             }
           } else if (type === 'midi_delta') {
             if (msg.client_id !== clientId && typeof msg.track_id === 'string') {
               const trackId = msg.track_id;
-              const op = String(msg.op || 'upsert');
-              const incomingNotes = Array.isArray(msg.notes) ? (msg.notes as MidiNote[]) : [];
+              const rawOp = String(msg.op ?? msg.action ?? 'upsert').toLowerCase();
+              const op: MidiDeltaOp =
+                rawOp === 'delete' || rawOp === 'remove'
+                  ? 'delete'
+                  : rawOp === 'replace'
+                    ? 'replace'
+                    : 'upsert';
               const baseProject = projectRef.current;
               const targetTrack = baseProject.tracks[trackId];
               if (targetTrack && targetTrack.type === 'midi') {
-                const nextNotes = mergeMidiDeltaNotes(targetTrack.notes || [], incomingNotes, op);
+                const nextNotes = mergeMidiDeltaNotes(targetTrack.notes || [], {
+                  op,
+                  notes: Array.isArray(msg.notes) ? (msg.notes as Partial<MidiNote>[]) : undefined,
+                  note:
+                    msg.note && typeof msg.note === 'object'
+                      ? (msg.note as Partial<MidiNote>)
+                      : undefined,
+                });
                 const merged: ProjectState = {
                   ...baseProject,
                   tracks: {
@@ -567,18 +592,13 @@ export function useStudioCollab({
                 };
                 const fromName =
                   typeof msg.display_name === 'string' ? msg.display_name : undefined;
-                applyingRemoteRef.current = true;
-                try {
+                runWithRemoteApply(() => {
                   projectRef.current = merged;
                   onRemoteStateRef.current(merged, fromName);
                   setLastSyncNotice(
                     `Đồng bộ MIDI (${trackId.toUpperCase()}) từ ${fromName || 'cộng tác viên'}`
                   );
-                } finally {
-                  window.setTimeout(() => {
-                    applyingRemoteRef.current = false;
-                  }, 80);
-                }
+                });
               }
             }
           } else if (type === 'webrtc_signal') {
@@ -650,13 +670,16 @@ export function useStudioCollab({
         window.clearTimeout(syncTimerRef.current);
         syncTimerRef.current = null;
       }
+      pendingSyncStateRef.current = null;
+      cleanupAllVoice(true);
       const ws = wsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN) {
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
         ws.close();
       }
       if (wsRef.current === ws) {
         wsRef.current = null;
       }
+      setWsConnected(false);
     };
   }, [
     shouldConnectWs,
@@ -669,6 +692,7 @@ export function useStudioCollab({
     cleanupAllVoice,
     cleanupPeerVoice,
     handleWebRtcSignal,
+    runWithRemoteApply,
   ]);
 
   // Send cursor / active tab telemetry
@@ -692,11 +716,14 @@ export function useStudioCollab({
     if (syncTimerRef.current) {
       window.clearTimeout(syncTimerRef.current);
     }
+    pendingSyncStateRef.current = state;
     syncTimerRef.current = window.setTimeout(() => {
       syncTimerRef.current = null;
+      const toSend = pendingSyncStateRef.current;
+      pendingSyncStateRef.current = null;
       const currentWs = wsRef.current;
-      if (currentWs && currentWs.readyState === WebSocket.OPEN && !applyingRemoteRef.current) {
-        currentWs.send(JSON.stringify({ type: 'state_sync', state }));
+      if (toSend && currentWs && currentWs.readyState === WebSocket.OPEN && !applyingRemoteRef.current) {
+        currentWs.send(JSON.stringify({ type: 'state_sync', state: toSend }));
       }
     }, 260);
   }, []);
@@ -704,12 +731,17 @@ export function useStudioCollab({
   const sendMidiDelta = useCallback(
     (trackId: string, op: MidiDeltaOp, notes: MidiNote[]) => {
       if (applyingRemoteRef.current) return;
-      if (syncTimerRef.current) {
-        window.clearTimeout(syncTimerRef.current);
-        syncTimerRef.current = null;
-      }
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+        const pending = pendingSyncStateRef.current;
+        pendingSyncStateRef.current = null;
+        if (pending) {
+          ws.send(JSON.stringify({ type: 'state_sync', state: pending }));
+        }
+      }
       ws.send(
         JSON.stringify({
           type: 'midi_delta',
@@ -729,13 +761,28 @@ export function useStudioCollab({
       setVoiceError('Cần kết nối WebSocket LIVE để vào Voice Room.');
       return;
     }
-    if (voiceJoinedRef.current) return;
+    if (voiceJoinedRef.current || inFlightVoiceJoinRef.current) return;
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       setVoiceError('Trình duyệt không hỗ trợ micro WebRTC (hoặc thiếu HTTPS).');
       return;
     }
+    inFlightVoiceJoinRef.current = true;
+    voiceJoinCancelledRef.current = false;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const activeWs = wsRef.current;
+      if (
+        voiceJoinCancelledRef.current ||
+        !mountedRef.current ||
+        roomClosedRef.current ||
+        !activeWs ||
+        activeWs.readyState !== WebSocket.OPEN
+      ) {
+        for (const track of stream.getTracks()) {
+          track.stop();
+        }
+        return;
+      }
       localStreamRef.current = stream;
       voiceJoinedRef.current = true;
       setVoiceJoined(true);
@@ -749,11 +796,16 @@ export function useStudioCollab({
         void initiateOfferToPeer(peerId);
       }
     } catch (err) {
+      if (voiceJoinCancelledRef.current || !mountedRef.current || roomClosedRef.current) {
+        return;
+      }
       const message =
         err instanceof Error && err.message
           ? `Không thể truy cập micro: ${err.message}`
           : 'Không có quyền hoặc không tìm thấy thiết bị micro.';
       setVoiceError(message);
+    } finally {
+      inFlightVoiceJoinRef.current = false;
     }
   }, [clientId, initiateOfferToPeer, sendVoiceSignal]);
 
@@ -822,13 +874,16 @@ export function useStudioCollab({
     const targetPid = projectIdOverride || projectIdRef.current;
     try {
       await closeCollabSession(targetPid);
+      roomClosedRef.current = true;
+      cleanupAllVoice(false);
       setRoomCode(null);
+      setWsConnected(false);
       setPeers([]);
       setTrackLocks({});
     } catch (err) {
       setCollabError(err instanceof ApiError ? err.detail : 'Không thể đóng phòng cộng tác.');
     }
-  }, []);
+  }, [cleanupAllVoice]);
 
   const addBarComment = useCallback(
     async (
@@ -924,15 +979,10 @@ export function useStudioCollab({
           roomCode || collabCodeFromUrl
         );
         if (res.project_state) {
-          applyingRemoteRef.current = true;
-          try {
+          runWithRemoteApply(() => {
             onRemoteStateRef.current(res.project_state, 'Checkpoint');
             setLastSyncNotice(`Đã khôi phục Checkpoint "${res.label}"`);
-          } finally {
-            window.setTimeout(() => {
-              applyingRemoteRef.current = false;
-            }, 80);
-          }
+          });
         }
         return res.project_state;
       } catch (err) {
@@ -942,7 +992,7 @@ export function useStudioCollab({
         setVersionsBusy(false);
       }
     },
-    [project.project_id, roomCode, collabCodeFromUrl]
+    [project.project_id, roomCode, collabCodeFromUrl, runWithRemoteApply]
   );
 
   const removeCheckpoint = useCallback(

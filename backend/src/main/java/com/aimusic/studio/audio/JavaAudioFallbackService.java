@@ -2,6 +2,7 @@ package com.aimusic.studio.audio;
 
 import com.aimusic.studio.agents.MusicTheory;
 import com.aimusic.studio.config.AppProperties;
+import com.aimusic.studio.model.AudioAssets;
 import com.aimusic.studio.model.AudioClip;
 import com.aimusic.studio.model.AutotuneSettings;
 import com.aimusic.studio.model.MasteringSettings;
@@ -14,6 +15,8 @@ import com.aimusic.studio.model.dto.PitchIssue;
 import com.aimusic.studio.store.ProjectStateStore;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -44,6 +47,9 @@ import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
@@ -65,6 +71,8 @@ public class JavaAudioFallbackService {
                                    String summary) {}
     public record AutoMixResult(List<String> mixNotes, String summary) {}
 
+    private static final Logger log = LoggerFactory.getLogger(JavaAudioFallbackService.class);
+    private static final Pattern MIME_RATE_PATTERN = Pattern.compile("rate\\s*=\\s*(\\d{4,6})", Pattern.CASE_INSENSITIVE);
     private static final String[] NOTE_NAMES = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
     private static final double[] MAJOR_PROFILE = {6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88};
     private static final double[] MINOR_PROFILE = {6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17};
@@ -172,13 +180,76 @@ public class JavaAudioFallbackService {
         return new DecodedWav(mono, sampleRate, channels);
     }
 
+    /**
+     * Decodes RIFF/WAVE payloads directly, raw PCM/L16 payloads when indicated by MIME type,
+     * or compressed formats (MP3/OGG/FLAC/M4A) via ffmpeg transcode to mono WAV.
+     */
+    public DecodedWav decodeAudioOrWav(byte[] audioBytes, String mimeTypeOrExt, int targetSampleRate) {
+        if (audioBytes == null || audioBytes.length < 12) {
+            throw new AudioValidationException("Invalid or truncated audio payload.", HttpStatus.BAD_REQUEST);
+        }
+        boolean isRiffWave = audioBytes.length >= 44
+                && audioBytes[0] == 'R' && audioBytes[1] == 'I' && audioBytes[2] == 'F' && audioBytes[3] == 'F'
+                && audioBytes[8] == 'W' && audioBytes[9] == 'A' && audioBytes[10] == 'V' && audioBytes[11] == 'E';
+        if (isRiffWave) {
+            return decodeWavBytes(audioBytes);
+        }
+
+        String hint = mimeTypeOrExt != null ? mimeTypeOrExt.toLowerCase(Locale.ROOT) : "";
+        if (hint.contains("l16") || hint.contains("pcm")) {
+            int inSr = 24000;
+            Matcher m = MIME_RATE_PATTERN.matcher(hint);
+            if (m.find()) {
+                try {
+                    inSr = Math.max(8000, Math.min(192000, Integer.parseInt(m.group(1))));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            int numSamples = audioBytes.length / 2;
+            if (numSamples <= 0) {
+                throw new AudioValidationException("PCM audio payload contains no samples.", HttpStatus.BAD_REQUEST);
+            }
+            ByteOrder order = hint.contains("l16") ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN;
+            ByteBuffer bb = ByteBuffer.wrap(audioBytes, 0, numSamples * 2).order(order);
+            float[] mono = new float[numSamples];
+            for (int i = 0; i < numSamples; i++) {
+                mono[i] = bb.getShort() / 32768.0f;
+            }
+            return new DecodedWav(mono, inSr, 1);
+        }
+
+        int safeSr = targetSampleRate > 0 ? Math.max(8000, Math.min(192000, targetSampleRate)) : 44100;
+        List<String> cmd = new ArrayList<>();
+        cmd.add("ffmpeg");
+        cmd.add("-y");
+        if (hint.contains("mp3") || hint.contains("mpeg")) {
+            cmd.addAll(List.of("-f", "mp3"));
+        } else if (hint.contains("ogg")) {
+            cmd.addAll(List.of("-f", "ogg"));
+        } else if (hint.contains("flac")) {
+            cmd.addAll(List.of("-f", "flac"));
+        }
+        cmd.addAll(List.of("-i", "pipe:0", "-ac", "1", "-ar", String.valueOf(safeSr), "-f", "wav", "pipe:1"));
+        byte[] wavBytes = runFfmpegPipe(audioBytes, cmd,
+                "Decoding non-WAV audio requires ffmpeg to be available.");
+        return decodeWavBytes(wavBytes);
+    }
+
     public byte[] encodeWavMono(float[] samples, int sampleRate) {
-        int n = samples.length;
-        int dataSize = n * 2;
+        if (samples == null) {
+            throw new IllegalArgumentException("Audio samples must not be null.");
+        }
+        int safeSr = sampleRate > 0 ? sampleRate : 44100;
+        long dataSizeLong = (long) samples.length * 2L;
+        if (dataSizeLong + 44L > Integer.MAX_VALUE) {
+            throw new AudioValidationException("Audio buffer exceeds maximum WAV size.", HttpStatus.PAYLOAD_TOO_LARGE);
+        }
+        int dataSize = (int) dataSizeLong;
         ByteBuffer buf = ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN);
-        writeWavHeader(buf, 1, sampleRate, 16, dataSize);
+        writeWavHeader(buf, 1, safeSr, 16, dataSize);
         for (float s : samples) {
-            float clamped = Math.max(-1.0f, Math.min(1.0f, s));
+            float finite = Float.isFinite(s) ? s : 0.0f;
+            float clamped = Math.max(-1.0f, Math.min(1.0f, finite));
             short val = (short) Math.max(-32768, Math.min(32767, Math.round(clamped * 32767.0f)));
             buf.putShort(val);
         }
@@ -186,13 +257,22 @@ public class JavaAudioFallbackService {
     }
 
     public byte[] encodeWavStereo(float[][] stereo, int sampleRate) {
-        int n = stereo.length;
-        int dataSize = n * 4;
+        if (stereo == null) {
+            throw new IllegalArgumentException("Stereo audio buffer must not be null.");
+        }
+        int safeSr = sampleRate > 0 ? sampleRate : 44100;
+        long dataSizeLong = (long) stereo.length * 4L;
+        if (dataSizeLong + 44L > Integer.MAX_VALUE) {
+            throw new AudioValidationException("Stereo audio buffer exceeds maximum WAV size.", HttpStatus.PAYLOAD_TOO_LARGE);
+        }
+        int dataSize = (int) dataSizeLong;
         ByteBuffer buf = ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN);
-        writeWavHeader(buf, 2, sampleRate, 16, dataSize);
-        for (int i = 0; i < n; i++) {
-            float l = Math.max(-1.0f, Math.min(1.0f, stereo[i][0]));
-            float r = Math.max(-1.0f, Math.min(1.0f, stereo[i][1]));
+        writeWavHeader(buf, 2, safeSr, 16, dataSize);
+        for (float[] frame : stereo) {
+            float rawL = (frame != null && frame.length >= 1 && Float.isFinite(frame[0])) ? frame[0] : 0.0f;
+            float rawR = (frame != null && frame.length >= 2 && Float.isFinite(frame[1])) ? frame[1] : rawL;
+            float l = Math.max(-1.0f, Math.min(1.0f, rawL));
+            float r = Math.max(-1.0f, Math.min(1.0f, rawR));
             short sl = (short) Math.max(-32768, Math.min(32767, Math.round(l * 32767.0f)));
             short srVal = (short) Math.max(-32768, Math.min(32767, Math.round(r * 32767.0f)));
             buf.putShort(sl);
@@ -797,33 +877,47 @@ public class JavaAudioFallbackService {
         float[] conf = f0AndConf[1];
 
         double frameMs = ((double) hopLength / sr) * 1000.0;
-        double alpha = eff.getRetuneSpeedMs() <= 1.0
+        double retuneSpeedMs = Double.isFinite(eff.getRetuneSpeedMs()) ? eff.getRetuneSpeedMs() : 25.0;
+        double alpha = retuneSpeedMs <= 1.0
                 ? 1.0
-                : Math.max(0.05, Math.min(1.0, frameMs / (eff.getRetuneSpeedMs() + frameMs)));
+                : Math.max(0.05, Math.min(1.0, frameMs / (retuneSpeedMs + frameMs)));
 
         double[] ratios = new double[f0.length];
         double prevRatio = 1.0;
-        double humanize = Math.max(0.0, Math.min(1.0, eff.getHumanize()));
+        double humanize = Double.isFinite(eff.getHumanize())
+                ? Math.max(0.0, Math.min(1.0, eff.getHumanize())) : 0.0;
 
         for (int i = 0; i < f0.length; i++) {
             double desiredRatio = 1.0;
-            if (f0[i] > 0.0f && conf[i] >= 0.5f) {
+            if (Float.isFinite(f0[i]) && Float.isFinite(conf[i]) && f0[i] > 0.0f && conf[i] >= 0.5f) {
                 double midiIn = 69.0 + 12.0 * (Math.log(f0[i] / 440.0) / Math.log(2.0));
-                double midiTarget = MusicTheory.nearestScaleMidi(midiIn, eff.getKey(), eff.getScale());
-                double midiBlended = midiTarget * (1.0 - 0.5 * humanize) + midiIn * (0.5 * humanize);
-                double semitoneShift = Math.max(-5.0, Math.min(5.0, midiBlended - midiIn));
-                desiredRatio = Math.pow(2.0, semitoneShift / 12.0);
+                if (Double.isFinite(midiIn)) {
+                    double midiTarget = MusicTheory.nearestScaleMidi(midiIn, eff.getKey(), eff.getScale());
+                    double midiBlended = midiTarget * (1.0 - 0.5 * humanize) + midiIn * (0.5 * humanize);
+                    double semitoneShift = Math.max(-5.0, Math.min(5.0, midiBlended - midiIn));
+                    double candRatio = Math.pow(2.0, semitoneShift / 12.0);
+                    if (Double.isFinite(candRatio)) {
+                        desiredRatio = candRatio;
+                    }
+                }
             }
             double smoothed = prevRatio + alpha * (desiredRatio - prevRatio);
+            if (!Double.isFinite(smoothed)) {
+                smoothed = 1.0;
+            }
             ratios[i] = smoothed;
             prevRatio = smoothed;
         }
 
         float[] wet = pitchShiftOla(samples, ratios, hopLength, winLength);
-        double mix = Math.max(0.0, Math.min(1.0, eff.getMixPercent() / 100.0));
+        double mixPct = Double.isFinite(eff.getMixPercent()) ? eff.getMixPercent() : 100.0;
+        double mix = Math.max(0.0, Math.min(1.0, mixPct / 100.0));
         float[] blended = new float[samples.length];
         for (int i = 0; i < samples.length; i++) {
-            blended[i] = (float) ((1.0 - mix) * samples[i] + mix * wet[i]);
+            float drySample = Float.isFinite(samples[i]) ? samples[i] : 0.0f;
+            float wetSample = (i < wet.length && Float.isFinite(wet[i])) ? wet[i] : drySample;
+            float outSample = (float) ((1.0 - mix) * drySample + mix * wetSample);
+            blended[i] = Float.isFinite(outSample) ? outSample : drySample;
         }
         return encodeWavMono(blended, sr);
     }
@@ -932,19 +1026,56 @@ public class JavaAudioFallbackService {
             }
         }
 
-        double peak = 0.0;
-        for (float[] f : x) {
-            peak = Math.max(peak, Math.max(Math.abs(f[0]), Math.abs(f[1])));
+        double targetCeiling = ceilingLinear * 0.994;
+        int n = x.length;
+        int lookahead = Math.min(64, n);
+        float[] samplePeaks = new float[n];
+        for (int i = 0; i < n; i++) {
+            samplePeaks[i] = Math.max(Math.abs(x[i][0]), Math.abs(x[i][1]));
         }
-        if (peak > ceilingLinear) {
-            for (int i = 0; i < x.length; i++) {
-                x[i][0] = (float) (Math.tanh(x[i][0] / ceilingLinear) * ceilingLinear);
-                x[i][1] = (float) (Math.tanh(x[i][1] / ceilingLinear) * ceilingLinear);
+
+        // O(N) lookahead peak window + envelope-follower gain reduction so quiet passages remain clean
+        int[] deque = new int[n];
+        int head = 0;
+        int tail = 0;
+        for (int j = 0; j < lookahead; j++) {
+            while (tail > head && samplePeaks[deque[tail - 1]] <= samplePeaks[j]) {
+                tail--;
+            }
+            deque[tail++] = j;
+        }
+
+        double attackCoeff = Math.exp(-1.0 / 12.0);
+        double releaseCoeff = Math.exp(-1.0 / 2200.0);
+        double currentGain = 1.0;
+
+        for (int i = 0; i < n; i++) {
+            int windowEnd = i + lookahead;
+            if (windowEnd < n) {
+                while (tail > head && samplePeaks[deque[tail - 1]] <= samplePeaks[windowEnd]) {
+                    tail--;
+                }
+                deque[tail++] = windowEnd;
+            }
+            while (head < tail && deque[head] < i) {
+                head++;
+            }
+            double futurePeak = head < tail ? samplePeaks[deque[head]] : samplePeaks[i];
+            double desiredGain = futurePeak > targetCeiling ? (targetCeiling / futurePeak) : 1.0;
+            if (desiredGain < currentGain) {
+                currentGain = attackCoeff * currentGain + (1.0 - attackCoeff) * desiredGain;
+            } else {
+                currentGain = releaseCoeff * currentGain + (1.0 - releaseCoeff) * desiredGain;
+            }
+            if (currentGain < 0.999999) {
+                float g = (float) currentGain;
+                x[i][0] *= g;
+                x[i][1] *= g;
             }
         }
 
-        float hardCap = (float) (ceilingLinear * 0.994);
-        for (int i = 0; i < x.length; i++) {
+        float hardCap = (float) targetCeiling;
+        for (int i = 0; i < n; i++) {
             float l = Float.isFinite(x[i][0]) ? x[i][0] : 0.0f;
             float r = Float.isFinite(x[i][1]) ? x[i][1] : 0.0f;
             x[i][0] = Math.max(-hardCap, Math.min(hardCap, l));
@@ -1124,12 +1255,13 @@ public class JavaAudioFallbackService {
             throw new AudioValidationException(
                     "Project duration exceeds maximum supported 256 bars.", HttpStatus.BAD_REQUEST);
         }
+        int effectiveSr = sampleRate > 0 ? sampleRate : 44100;
         int totalBars = Math.max(1, Math.max(structBars, analysisBars));
         String timeSig = effectiveProject.getAnalysis() != null ? effectiveProject.getAnalysis().getTimeSignature() : "4/4";
         int beatsPerBar = MusicTheory.beatsPerBarFromTs(timeSig);
-        long rawSamples = Math.round(totalBars * beatsPerBar * (60.0 / bpm) * sampleRate);
-        int maxSamples = Math.max(sampleRate, sampleRate * 360);
-        int totalSamples = (int) Math.max(1L, Math.min(maxSamples, rawSamples));
+        long rawSamples = Math.round(totalBars * beatsPerBar * (60.0 / bpm) * effectiveSr);
+        long maxSamplesLong = Math.max((long) effectiveSr, (long) effectiveSr * 360L);
+        int totalSamples = (int) Math.max(1L, Math.min(Math.min(maxSamplesLong, Integer.MAX_VALUE - 44L), rawSamples));
 
         boolean anySolo = tracks != null && tracks.values().stream().anyMatch(t -> t != null && t.isSolo());
         Map<String, float[][]> stems = new LinkedHashMap<>();
@@ -1150,14 +1282,14 @@ public class JavaAudioFallbackService {
                 if (triggerEntry != null) {
                     triggerTrackKey = triggerEntry.getKey();
                     triggerMono = renderTrackMono(triggerTrackKey, triggerEntry.getValue(), effectiveProject, store,
-                            totalSamples, sampleRate, normMode, bpm, beatsPerBar);
-                    duckTriggerEnv = computeSidechainEnvelope(triggerMono, sampleRate);
+                            totalSamples, effectiveSr, normMode, bpm, beatsPerBar);
+                    duckTriggerEnv = computeSidechainEnvelope(triggerMono, effectiveSr);
                     if (duckTriggerEnv == null && "drums".equalsIgnoreCase(triggerTrackKey)) {
                         Map.Entry<String, TrackState> vocalFallback = findTriggerEntryByName(tracks, "vocal", anySolo);
                         if (vocalFallback != null) {
                             float[] vocalMono = renderTrackMono(vocalFallback.getKey(), vocalFallback.getValue(), effectiveProject, store,
-                                    totalSamples, sampleRate, normMode, bpm, beatsPerBar);
-                            float[] vocalEnv = computeSidechainEnvelope(vocalMono, sampleRate);
+                                    totalSamples, effectiveSr, normMode, bpm, beatsPerBar);
+                            float[] vocalEnv = computeSidechainEnvelope(vocalMono, effectiveSr);
                             if (vocalEnv != null) {
                                 triggerTrackKey = vocalFallback.getKey();
                                 triggerMono = vocalMono;
@@ -1174,11 +1306,11 @@ public class JavaAudioFallbackService {
                 if (track == null) continue;
                 float[] mono = (triggerTrackKey != null && triggerTrackKey.equals(name) && triggerMono != null)
                         ? triggerMono
-                        : renderTrackMono(name, track, effectiveProject, store, totalSamples, sampleRate, normMode, bpm, beatsPerBar);
+                        : renderTrackMono(name, track, effectiveProject, store, totalSamples, effectiveSr, normMode, bpm, beatsPerBar);
 
-                float[] eqMono = applyTrackEq(mono, track, sampleRate);
+                float[] eqMono = applyTrackEq(mono, track, effectiveSr);
                 float[] trackDuckEnv = (triggerTrackKey != null && triggerTrackKey.equals(name)) ? null : duckTriggerEnv;
-                float[] fxMono = applyTrackFxMono(eqMono, track, trackDuckEnv, sampleRate);
+                float[] fxMono = applyTrackFxMono(eqMono, track, trackDuckEnv, effectiveSr);
                 boolean active = !track.isMute() && (!anySolo || track.isSolo());
                 float[][] stereo = panStereo(fxMono, track.getPan(), active ? track.getVolume() : 0.0);
                 stereo = applyStereoWidth(stereo, track.getStereoWidth());
@@ -1222,21 +1354,21 @@ public class JavaAudioFallbackService {
         }
 
         if (hasReverbSend && reverbSendBus != null) {
-            addStereoInPlace(mix, renderStereoReverb(reverbSendBus, sampleRate));
+            addStereoInPlace(mix, renderStereoReverb(reverbSendBus, effectiveSr));
         }
         if (hasDelaySend && delaySendBus != null) {
-            addStereoInPlace(mix, renderStereoDelay(delaySendBus, bpm, sampleRate));
+            addStereoInPlace(mix, renderStereoDelay(delaySendBus, bpm, effectiveSr));
         }
 
         if (applyMastering) {
             MasteringSettings mastering = effectiveProject.getMastering();
-            mix = applyMasterFxBus(mix, mastering, sampleRate);
+            mix = applyMasterFxBus(mix, mastering, effectiveSr);
             double ceiling = mastering != null ? mastering.getLimiterCeilingDb() : -1.0;
             double lufs = mastering != null ? mastering.getTargetLufs() : -14.0;
             mix = applyMasterLimiterInPlace(mix, ceiling, lufs);
         }
 
-        return new RenderedMix(mix, stems, sampleRate);
+        return new RenderedMix(mix, stems, effectiveSr);
     }
 
     private float[] renderAudioTrack(String trackName, TrackState track, ProjectState project, ProjectStateStore store,
@@ -1701,7 +1833,9 @@ public class JavaAudioFallbackService {
     }
 
     private float[] applyRbjBiquad(float[] samples, String kind, double f0, int sr, double dbGain, double q) {
-        if (samples.length == 0 || f0 <= 0.0 || f0 >= 0.49 * sr || Math.abs(dbGain) < 0.05) {
+        if (samples == null || samples.length == 0 || sr <= 0
+                || !Double.isFinite(f0) || f0 <= 0.0 || f0 >= 0.49 * sr
+                || !Double.isFinite(dbGain) || Math.abs(dbGain) < 0.05) {
             return samples;
         }
         double aLin = Math.pow(10.0, dbGain / 40.0);
@@ -1749,11 +1883,21 @@ public class JavaAudioFallbackService {
         double z1 = 0.0;
         double z2 = 0.0;
         for (int i = 0; i < samples.length; i++) {
-            double x = samples[i];
+            double x = Float.isFinite(samples[i]) ? samples[i] : 0.0;
             double y = nb0 * x + z1;
-            z1 = nb1 * x - na1 * y + z2;
-            z2 = nb2 * x - na2 * y;
-            out[i] = (float) y;
+            if (!Double.isFinite(y)) {
+                y = 0.0;
+                z1 = 0.0;
+                z2 = 0.0;
+            } else {
+                z1 = nb1 * x - na1 * y + z2;
+                z2 = nb2 * x - na2 * y;
+                if (!Double.isFinite(z1) || !Double.isFinite(z2)) {
+                    z1 = 0.0;
+                    z2 = 0.0;
+                }
+            }
+            out[i] = Float.isFinite((float) y) ? (float) y : 0.0f;
         }
         return out;
     }
@@ -1844,38 +1988,55 @@ public class JavaAudioFallbackService {
             throw new IllegalArgumentException("No stems available for export.");
         }
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        int written = 0;
+        Set<String> usedEntryNames = new HashSet<>();
         try (ZipOutputStream zos = new ZipOutputStream(baos)) {
             for (Map.Entry<String, float[][]> entry : stems.entrySet()) {
+                if (entry.getValue() == null) continue;
                 String rawKey = entry.getKey() != null ? entry.getKey() : "stem";
                 String safeKey = rawKey.replaceAll("[^A-Za-z0-9_-]", "_");
                 if (safeKey.isEmpty()) safeKey = "stem";
-                ZipEntry ze = new ZipEntry("stems/" + safeKey + ".wav");
+                String candidate = safeKey;
+                int suffix = 2;
+                while (!usedEntryNames.add(candidate)) {
+                    candidate = safeKey + "_" + suffix++;
+                }
+                ZipEntry ze = new ZipEntry("stems/" + candidate + ".wav");
                 zos.putNextEntry(ze);
                 zos.write(encodeWavStereo(entry.getValue(), sampleRate));
                 zos.closeEntry();
+                written++;
             }
         } catch (IOException ex) {
             throw new IllegalStateException("Failed to build stems ZIP", ex);
+        }
+        if (written == 0) {
+            throw new IllegalArgumentException("No valid stems available for export.");
         }
         return baos.toByteArray();
     }
 
     public byte[] exportMp3ViaFfmpeg(float[][] stereo, int sampleRate) {
-        return exportMp3ViaFfmpeg(stereo, sampleRate, "320k", null, null, null);
+        return exportMp3ViaFfmpeg(stereo, sampleRate, "320k", null, null, null, null);
     }
 
     public byte[] exportMp3ViaFfmpeg(float[][] stereo, int sampleRate, String bitrate) {
-        return exportMp3ViaFfmpeg(stereo, sampleRate, bitrate, null, null, null);
+        return exportMp3ViaFfmpeg(stereo, sampleRate, bitrate, null, null, null, null);
     }
 
     public byte[] exportMp3ViaFfmpeg(float[][] stereo, int sampleRate, String bitrate,
                                       String title, String artist, String genre) {
+        return exportMp3ViaFfmpeg(stereo, sampleRate, bitrate, title, artist, null, genre);
+    }
+
+    public byte[] exportMp3ViaFfmpeg(float[][] stereo, int sampleRate, String bitrate,
+                                      String title, String artist, String album, String genre) {
         String normBitrate = (bitrate != null && bitrate.trim().startsWith("192")) ? "192k" : "320k";
         List<String> cmd = new ArrayList<>(List.of(
                 "ffmpeg", "-y", "-f", "wav", "-i", "pipe:0",
                 "-codec:a", "libmp3lame", "-b:a", normBitrate
         ));
-        appendFfmpegMetadataArgs(cmd, title, artist, genre);
+        appendFfmpegMetadataArgs(cmd, title, artist, album, genre);
         cmd.addAll(List.of("-f", "mp3", "pipe:1"));
         return runFfmpegPipe(encodeWavStereo(stereo, sampleRate), cmd,
                 "MP3 export requires audio-worker or ffmpeg to be available.");
@@ -1883,28 +2044,34 @@ public class JavaAudioFallbackService {
 
     public byte[] exportFlacViaFfmpeg(float[][] stereo, int sampleRate,
                                        String title, String artist, String genre) {
+        return exportFlacViaFfmpeg(stereo, sampleRate, title, artist, null, genre);
+    }
+
+    public byte[] exportFlacViaFfmpeg(float[][] stereo, int sampleRate,
+                                       String title, String artist, String album, String genre) {
         List<String> cmd = new ArrayList<>(List.of(
                 "ffmpeg", "-y", "-f", "wav", "-i", "pipe:0",
                 "-codec:a", "flac"
         ));
-        appendFfmpegMetadataArgs(cmd, title, artist, genre);
+        appendFfmpegMetadataArgs(cmd, title, artist, album, genre);
         cmd.addAll(List.of("-f", "flac", "pipe:1"));
         return runFfmpegPipe(encodeWavStereo(stereo, sampleRate), cmd,
                 "FLAC export requires audio-worker or ffmpeg to be available.");
     }
 
-    private static void appendFfmpegMetadataArgs(List<String> cmd, String title, String artist, String genre) {
-        if (title != null && !title.isBlank()) {
+    private static void appendFfmpegMetadataArgs(List<String> cmd, String title, String artist, String album, String genre) {
+        appendFfmpegTag(cmd, "title", title);
+        appendFfmpegTag(cmd, "artist", artist);
+        appendFfmpegTag(cmd, "album", album);
+        appendFfmpegTag(cmd, "genre", genre);
+    }
+
+    private static void appendFfmpegTag(List<String> cmd, String key, String value) {
+        if (value == null || value.isBlank()) return;
+        String cleaned = value.replaceAll("[\\r\\n]+", " ").trim();
+        if (!cleaned.isEmpty()) {
             cmd.add("-metadata");
-            cmd.add("title=" + title.trim());
-        }
-        if (artist != null && !artist.isBlank()) {
-            cmd.add("-metadata");
-            cmd.add("artist=" + artist.trim());
-        }
-        if (genre != null && !genre.isBlank()) {
-            cmd.add("-metadata");
-            cmd.add("genre=" + genre.trim());
+            cmd.add(key + "=" + cleaned);
         }
     }
 
@@ -1912,9 +2079,7 @@ public class JavaAudioFallbackService {
         Process p = null;
         Thread timeoutWatcher = null;
         try {
-            p = new ProcessBuilder(command)
-                    .redirectError(ProcessBuilder.Redirect.DISCARD)
-                    .start();
+            p = new ProcessBuilder(command).start();
             final Process proc = p;
             timeoutWatcher = Thread.ofVirtual().start(() -> {
                 try {
@@ -1924,25 +2089,40 @@ public class JavaAudioFallbackService {
                 } catch (InterruptedException ignored) {
                 }
             });
-            final byte[][] encodedHolder = new byte[1][];
+            AtomicReference<byte[]> encodedHolder = new AtomicReference<>(new byte[0]);
+            AtomicReference<String> stderrHolder = new AtomicReference<>("");
             Thread stdoutReader = Thread.ofVirtual().start(() -> {
                 try (var is = proc.getInputStream()) {
-                    encodedHolder[0] = is.readAllBytes();
+                    encodedHolder.set(is.readAllBytes());
+                } catch (Exception ex) {
+                    encodedHolder.set(new byte[0]);
+                }
+            });
+            Thread stderrReader = Thread.ofVirtual().start(() -> {
+                try (var es = proc.getErrorStream()) {
+                    byte[] errBytes = es.readNBytes(4096);
+                    stderrHolder.set(new String(errBytes, StandardCharsets.UTF_8).replaceAll("[\\r\\n]+", " ").trim());
                 } catch (Exception ignored) {
-                    encodedHolder[0] = new byte[0];
                 }
             });
             try (var os = p.getOutputStream()) {
                 os.write(wavInput);
             }
             stdoutReader.join(20_000);
-            byte[] encoded = encodedHolder[0] != null ? encodedHolder[0] : new byte[0];
+            stderrReader.join(2_000);
+            byte[] encoded = encodedHolder.get() != null ? encodedHolder.get() : new byte[0];
             boolean finished = p.waitFor(5, TimeUnit.SECONDS);
             int code = finished ? p.exitValue() : -1;
             if (finished && code == 0 && encoded.length > 0) {
                 return encoded;
             }
-        } catch (Exception ignored) {
+            log.warn("ffmpeg command failed (finished={}, exitCode={}, outputBytes={}, stderr={})",
+                    finished, code, encoded.length, stderrHolder.get());
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            log.warn("ffmpeg pipe interrupted: {}", ex.getMessage());
+        } catch (Exception ex) {
+            log.warn("ffmpeg pipe failed: {}", ex.getMessage());
         } finally {
             if (timeoutWatcher != null) timeoutWatcher.interrupt();
             if (p != null && p.isAlive()) p.destroyForcibly();
@@ -1951,15 +2131,21 @@ public class JavaAudioFallbackService {
     }
 
     public byte[] exportMidi(ProjectState project) {
+        if (project == null) {
+            throw new AudioValidationException("Project must not be null for MIDI export.", HttpStatus.BAD_REQUEST);
+        }
         try {
             int ppq = 480;
             Sequence seq = new Sequence(Sequence.PPQ, ppq);
-            double bpm = project.getAnalysis() != null && project.getAnalysis().getBpm() > 0
-                    ? project.getAnalysis().getBpm() : 120.0;
+            double rawBpm = project.getAnalysis() != null ? project.getAnalysis().getBpm() : 120.0;
+            double bpm = (Double.isFinite(rawBpm) && rawBpm > 0.0)
+                    ? Math.max(20.0, Math.min(300.0, rawBpm)) : 120.0;
             int[] ts = MusicTheory.parseTimeSignature(
                     project.getAnalysis() != null ? project.getAnalysis().getTimeSignature() : "4/4");
-            double beatScale = 4.0 / Math.max(1, ts[1]);
-            int tempoUs = Math.max(1, (int) Math.round((60_000_000.0 / bpm) * beatScale));
+            int tsNum = Math.max(1, ts[0]);
+            int tsDen = Math.max(1, ts[1]);
+            double beatScale = 4.0 / tsDen;
+            int tempoUs = Math.max(1, (int) Math.min(16_777_215L, Math.round((60_000_000.0 / bpm) * beatScale)));
 
             // Track 0: Meta Events (Track Name, Set Tempo, Time Signature, Key Signature)
             Track metaTrack = seq.createTrack();
@@ -1974,9 +2160,9 @@ public class JavaAudioFallbackService {
             tempoMsg.setMessage(0x51, tempoData, 3);
             metaTrack.add(new MidiEvent(tempoMsg, 0));
 
-            int denLog2 = Math.max(0, (int) Math.round(Math.log(ts[1]) / Math.log(2)));
+            int denLog2 = Math.max(0, (int) Math.round(Math.log(tsDen) / Math.log(2)));
             MetaMessage tsMsg = new MetaMessage();
-            tsMsg.setMessage(0x58, new byte[]{(byte) ts[0], (byte) denLog2, 24, 8}, 4);
+            tsMsg.setMessage(0x58, new byte[]{(byte) tsNum, (byte) denLog2, 24, 8}, 4);
             metaTrack.add(new MidiEvent(tsMsg, 0));
 
             String detKey = project.getAnalysis() != null ? project.getAnalysis().getDetectedKey() : "C";
@@ -1989,8 +2175,9 @@ public class JavaAudioFallbackService {
             Map<String, Integer> channelMap = Map.of("drums", 9, "bass", 1, "harmony", 2, "lead", 3);
             if (project.getTracks() != null) {
                 for (Map.Entry<String, TrackState> entry : project.getTracks().entrySet()) {
-                    String trackName = entry.getKey();
+                    String trackName = entry.getKey() != null ? entry.getKey() : "track";
                     TrackState t = entry.getValue();
+                    if (t == null) continue;
                     boolean isVocal = "vocal".equalsIgnoreCase(trackName);
                     if (!"midi".equalsIgnoreCase(t.getType()) && !isVocal) continue;
 
@@ -2006,15 +2193,16 @@ public class JavaAudioFallbackService {
                     midiTrack.add(new MidiEvent(new ShortMessage(ShortMessage.PROGRAM_CHANGE, ch, program, 0), 0));
 
                     for (MidiNote n : notes) {
-                        if (n == null) continue;
-                        long startTick = Math.max(0L, Math.round(n.getStartBeat() * ppq * beatScale));
-                        long durTick = Math.max(1L, Math.round(n.getDuration() * ppq * beatScale));
+                        if (n == null || !Double.isFinite(n.getStartBeat()) || !Double.isFinite(n.getDuration())) continue;
+                        long startTick = Math.max(0L, Math.min(Integer.MAX_VALUE, Math.round(n.getStartBeat() * ppq * beatScale)));
+                        long durTick = Math.max(1L, Math.min(ppq * 64L, Math.round(n.getDuration() * ppq * beatScale)));
+                        long endTick = Math.min(Integer.MAX_VALUE, startTick + durTick);
                         int pitch = Math.max(0, Math.min(127, n.getPitch()));
                         int vel = Math.max(1, Math.min(127, n.getVelocity()));
                         ShortMessage on = new ShortMessage(ShortMessage.NOTE_ON, ch, pitch, vel);
                         ShortMessage off = new ShortMessage(ShortMessage.NOTE_OFF, ch, pitch, 0);
                         midiTrack.add(new MidiEvent(on, startTick));
-                        midiTrack.add(new MidiEvent(off, startTick + durTick));
+                        midiTrack.add(new MidiEvent(off, endTick));
                     }
                 }
             }
@@ -2244,6 +2432,12 @@ public class JavaAudioFallbackService {
 
         try {
             ProjectState project = objectMapper.readValue(projectJson, ProjectState.class);
+            if (project == null) {
+                throw new AudioValidationException("Invalid .aimusic archive: empty project.json", HttpStatus.BAD_REQUEST);
+            }
+            if (project.getAudioAssets() == null) {
+                project.setAudioAssets(new AudioAssets());
+            }
             String origPid = sanitizeProjectId(project.getProjectId());
             String pid = origPid;
             boolean exists = existsChecker != null
@@ -2278,12 +2472,14 @@ public class JavaAudioFallbackService {
 
             byte[] rawAudio = entries.get("audio/raw_input.wav");
             if (rawAudio != null) {
+                decodeWavBytes(rawAudio);
                 String ref = "mem://raw/" + pid + ".wav";
                 store.saveAudioBytes(ref, rawAudio);
                 project.getAudioAssets().setRawInputRef(ref);
             }
             byte[] dryAudio = entries.get("audio/dry_denoised.wav");
             if (dryAudio != null) {
+                decodeWavBytes(dryAudio);
                 String ref = "mem://processed/" + pid + "_dry.wav";
                 store.saveAudioBytes(ref, dryAudio);
                 project.getAudioAssets().setDryDenoisedRef(ref);
@@ -2295,9 +2491,13 @@ public class JavaAudioFallbackService {
 
             byte[] baseForAutotune = dryAudio != null ? dryAudio : (drySameAsRaw ? rawAudio : null);
             if (entries.containsKey("audio/vocal_autotuned.wav")) {
-                String ref = "mem://processed/" + pid + "_tuned.wav";
-                store.saveAudioBytes(ref, entries.get("audio/vocal_autotuned.wav"));
-                project.getAudioAssets().setTunedVocalRef(ref);
+                byte[] tunedAudio = entries.get("audio/vocal_autotuned.wav");
+                if (tunedAudio != null) {
+                    decodeWavBytes(tunedAudio);
+                    String ref = "mem://processed/" + pid + "_tuned.wav";
+                    store.saveAudioBytes(ref, tunedAudio);
+                    project.getAudioAssets().setTunedVocalRef(ref);
+                }
             } else if (baseForAutotune != null && project.getAutotuneSettings() != null
                     && project.getAutotuneSettings().isEnabled()
                     && project.getAutotuneSettings().getMixPercent() > 0.0) {
@@ -2316,20 +2516,23 @@ public class JavaAudioFallbackService {
                         new TypeReference<Map<String, String>>() {}
                 );
                 Map<String, String> remappedRefs = new HashMap<>();
-                for (Map.Entry<String, String> e : customClipPaths.entrySet()) {
-                    String clipRef = e.getKey();
-                    String arcPath = e.getValue();
-                    if (!isSafeClipRef(clipRef) || arcPath == null || !arcPath.startsWith("audio/clips/")) {
-                        continue;
-                    }
-                    byte[] clipData = entries.get(arcPath);
-                    if (clipData != null) {
-                        String targetRef = clipRef.contains("/" + origPid + "/")
-                                ? clipRef.replace("/" + origPid + "/", "/" + pid + "/")
-                                : "mem://clips/" + pid + "/" + Integer.toUnsignedString(clipRef.hashCode()) + ".wav";
-                        store.saveAudioBytes(targetRef, clipData);
-                        if (!targetRef.equals(clipRef)) {
-                            remappedRefs.put(clipRef, targetRef);
+                if (customClipPaths != null) {
+                    for (Map.Entry<String, String> e : customClipPaths.entrySet()) {
+                        String clipRef = e.getKey();
+                        String arcPath = e.getValue();
+                        if (!isSafeClipRef(clipRef) || arcPath == null || !arcPath.startsWith("audio/clips/")) {
+                            continue;
+                        }
+                        byte[] clipData = entries.get(arcPath);
+                        if (clipData != null) {
+                            decodeWavBytes(clipData);
+                            String targetRef = clipRef.contains("/" + origPid + "/")
+                                    ? clipRef.replace("/" + origPid + "/", "/" + pid + "/")
+                                    : "mem://clips/" + pid + "/" + Integer.toUnsignedString(clipRef.hashCode()) + ".wav";
+                            store.saveAudioBytes(targetRef, clipData);
+                            if (!targetRef.equals(clipRef)) {
+                                remappedRefs.put(clipRef, targetRef);
+                            }
                         }
                     }
                 }
@@ -2544,7 +2747,10 @@ public class JavaAudioFallbackService {
     }
 
     public AutoMixResult autoMixProject(ProjectState project, ProjectStateStore store) {
-        Map<String, TrackState> tracks = project.getTracks();
+        if (project == null) {
+            throw new IllegalArgumentException("Project must not be null for auto-mix.");
+        }
+        Map<String, TrackState> tracks = project.getTracks() != null ? project.getTracks() : Map.of();
         int totalBars = project.getSongStructure() != null && project.getSongStructure().getTotalBars() > 0
                 ? project.getSongStructure().getTotalBars() : 4;
 
@@ -2556,7 +2762,8 @@ public class JavaAudioFallbackService {
                 || (project.getAudioAssets().getRawInputRef() != null && !project.getAudioAssets().getRawInputRef().isBlank()));
         boolean vocalPresent = vocalTrack != null && !vocalTrack.isMute() && (vocalHasClips || vocalHasAssets);
 
-        double vocalRms = measureAudioTrackRms(vocalTrack, true, project, store, "ai_mix");
+        double rawVocalRms = measureAudioTrackRms(vocalTrack, true, project, store, "ai_mix");
+        double vocalRms = Double.isFinite(rawVocalRms) ? rawVocalRms : 0.0;
         List<String> mixNotes = new ArrayList<>();
         if (vocalPresent) {
             mixNotes.add(String.format(Locale.ROOT,
@@ -2567,15 +2774,17 @@ public class JavaAudioFallbackService {
         }
 
         for (Map.Entry<String, TrackState> entry : tracks.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null) continue;
             String name = entry.getKey().toLowerCase(Locale.ROOT);
             TrackState track = entry.getValue();
-            if (track == null) continue;
 
             double density = 0.0;
             double avgVel = 0.7;
             if ("midi".equalsIgnoreCase(track.getType()) && track.getNotes() != null && !track.getNotes().isEmpty()) {
                 density = (double) track.getNotes().size() / Math.max(1, totalBars);
-                avgVel = track.getNotes().stream().mapToInt(MidiNote::getVelocity).average().orElse(85.0) / 127.0;
+                avgVel = track.getNotes().stream()
+                        .filter(java.util.Objects::nonNull)
+                        .mapToInt(MidiNote::getVelocity).average().orElse(85.0) / 127.0;
             }
 
             double newVol;
@@ -2607,7 +2816,8 @@ public class JavaAudioFallbackService {
                     newPan = 0.22;
                 }
                 case "texture" -> {
-                    double texRms = measureAudioTrackRms(track, false, project, store, "ai_mix");
+                    double rawTexRms = measureAudioTrackRms(track, false, project, store, "ai_mix");
+                    double texRms = Double.isFinite(rawTexRms) ? rawTexRms : 0.0;
                     double rmsAdj = texRms > 0.25 ? -0.08 : 0.0;
                     newVol = (vocalPresent ? 0.56 : 0.68) + rmsAdj;
                     newPan = 0.30;
@@ -2617,6 +2827,9 @@ public class JavaAudioFallbackService {
                     newPan = 0.0;
                 }
             }
+
+            if (!Double.isFinite(newVol)) newVol = 0.75;
+            if (!Double.isFinite(newPan)) newPan = 0.0;
 
             newVol = Math.round(Math.max(0.0, Math.min(1.15, newVol)) * 100.0) / 100.0;
             newPan = Math.round(Math.max(-0.5, Math.min(0.5, newPan)) * 100.0) / 100.0;

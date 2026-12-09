@@ -41,7 +41,7 @@ public class QuotaRateLimitService {
         this.guestExportLimit = Math.max(1, Math.min(this.userExportLimit, 30));
     }
 
-    public Map<String, Object> getSummary(UserPrincipal principal, String actorKey) {
+    public synchronized Map<String, Object> getSummary(UserPrincipal principal, String actorKey) {
         String key = (actorKey != null && !actorKey.isBlank()) ? actorKey : "guest:local";
         boolean isGuest = principal == null || principal.isGuest();
         String day = UTC_DAY_FMT.format(Instant.now());
@@ -100,7 +100,12 @@ public class QuotaRateLimitService {
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
                     "Daily export/publish quota exceeded (" + rec.exportCount() + "/" + limit + ").");
         }
+        long storageLimit = isGuest ? GUEST_STORAGE_LIMIT_BYTES : USER_STORAGE_LIMIT_BYTES;
         long nextStorage = Math.max(0L, rec.storageBytes() + Math.max(0L, bytesAdded));
+        if (bytesAdded > 0 && nextStorage > storageLimit) {
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
+                    "Storage quota exceeded (" + nextStorage + " / " + storageLimit + " bytes).");
+        }
         db.updateQuota(new CloudDatabaseService.QuotaRecord(
                 rec.quotaKey(), rec.userId(), rec.dayUtc(),
                 rec.genCount(), rec.exportCount() + 1, nextStorage
@@ -110,11 +115,18 @@ public class QuotaRateLimitService {
 
     public synchronized void addStorageBytes(String actorKey, long bytesDelta) {
         if (bytesDelta <= 0 || actorKey == null || actorKey.isBlank()) return;
+        boolean isGuest = !actorKey.startsWith("user:");
+        long storageLimit = isGuest ? GUEST_STORAGE_LIMIT_BYTES : USER_STORAGE_LIMIT_BYTES;
         String day = UTC_DAY_FMT.format(Instant.now());
         CloudDatabaseService.QuotaRecord rec = db.getOrCreateQuota(actorKey + ":" + day, actorKey, day);
+        long nextStorage = rec.storageBytes() + bytesDelta;
+        if (nextStorage > storageLimit) {
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
+                    "Storage quota exceeded (" + nextStorage + " / " + storageLimit + " bytes).");
+        }
         db.updateQuota(new CloudDatabaseService.QuotaRecord(
                 rec.quotaKey(), rec.userId(), rec.dayUtc(),
-                rec.genCount(), rec.exportCount(), rec.storageBytes() + bytesDelta
+                rec.genCount(), rec.exportCount(), nextStorage
         ));
     }
 
@@ -129,6 +141,17 @@ public class QuotaRateLimitService {
         String key = (actorKey != null && !actorKey.isBlank()) ? actorKey : "guest:local";
         long nowMs = System.currentTimeMillis();
         long cutoff = nowMs - 60_000L;
+        if (burstWindow.size() > 5000) {
+            burstWindow.entrySet().removeIf(entry -> {
+                Deque<Long> q = entry.getValue();
+                synchronized (q) {
+                    while (!q.isEmpty() && q.peekFirst() < cutoff) {
+                        q.pollFirst();
+                    }
+                    return q.isEmpty();
+                }
+            });
+        }
         Deque<Long> timestamps = burstWindow.computeIfAbsent(key, k -> new ArrayDeque<>());
         synchronized (timestamps) {
             while (!timestamps.isEmpty() && timestamps.peekFirst() < cutoff) {

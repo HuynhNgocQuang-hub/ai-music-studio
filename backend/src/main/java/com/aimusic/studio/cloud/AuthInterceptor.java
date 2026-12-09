@@ -49,13 +49,54 @@ public class AuthInterceptor implements HandlerInterceptor {
     }
 
     private static String extractIp(HttpServletRequest request) {
-        String ip = request.getHeader("X-Forwarded-For");
-        if (ip == null || ip.isBlank()) {
-            ip = request.getRemoteAddr();
-        } else {
-            ip = ip.split(",")[0].trim();
+        String remoteAddr = request.getRemoteAddr();
+        if (isTrustedProxy(remoteAddr)) {
+            String forwarded = request.getHeader("X-Forwarded-For");
+            if (forwarded != null && !forwarded.isBlank()) {
+                String firstHop = forwarded.split(",")[0].trim();
+                if (!firstHop.isBlank()) {
+                    return firstHop;
+                }
+            }
         }
-        return ip;
+        return (remoteAddr != null && !remoteAddr.isBlank()) ? remoteAddr : "127.0.0.1";
+    }
+
+    public static boolean isLoopbackAddress(String ip) {
+        if (ip == null || ip.isBlank()) {
+            return false;
+        }
+        String addr = ip.trim();
+        return "127.0.0.1".equals(addr) || "::1".equals(addr) || "0:0:0:0:0:0:0:1".equals(addr);
+    }
+
+    public static boolean isTrustedProxy(String ip) {
+        if (ip == null || ip.isBlank()) {
+            return false;
+        }
+        String addr = ip.trim();
+        if (isLoopbackAddress(addr)) {
+            return true;
+        }
+        String[] parts = addr.split("\\.");
+        if (parts.length == 4) {
+            try {
+                int p0 = Integer.parseInt(parts[0]);
+                int p1 = Integer.parseInt(parts[1]);
+                int p2 = Integer.parseInt(parts[2]);
+                int p3 = Integer.parseInt(parts[3]);
+                if (p0 < 0 || p0 > 255 || p1 < 0 || p1 > 255 || p2 < 0 || p2 > 255 || p3 < 0 || p3 > 255) {
+                    return false;
+                }
+                return p0 == 10
+                        || p0 == 127
+                        || (p0 == 172 && p1 >= 16 && p1 <= 31)
+                        || (p0 == 192 && p1 == 168);
+            } catch (NumberFormatException ignored) {
+                return false;
+            }
+        }
+        return false;
     }
 
     @Override

@@ -15,7 +15,13 @@ import numpy as np
 from scipy.signal import fftconvolve, lfilter
 
 from app.schemas import MidiNote, ProjectState, TrackState
-from app.services.denoise import _resample_mono, decode_wav_bytes
+from app.services.denoise import (
+    MAX_SAMPLE_RATE,
+    MIN_SAMPLE_RATE,
+    AudioValidationError,
+    _resample_mono,
+    decode_wav_bytes,
+)
 from app.services.exporter import (
     apply_master_bus_fx,
     apply_master_limiter,
@@ -54,9 +60,16 @@ def save_custom_soundfont(sf2_bytes: bytes) -> str:
         os.makedirs(parent, exist_ok=True)
     with _SOUNDFONT_LOCK:
         tmp_path = f"{CUSTOM_SOUNDFONT_PATH}.tmp"
-        with open(tmp_path, "wb") as fh:
-            fh.write(sf2_bytes)
-        os.replace(tmp_path, CUSTOM_SOUNDFONT_PATH)
+        try:
+            with open(tmp_path, "wb") as fh:
+                fh.write(sf2_bytes)
+            os.replace(tmp_path, CUSTOM_SOUNDFONT_PATH)
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
     return CUSTOM_SOUNDFONT_PATH
 
 INSTRUMENT_PROGRAMS: dict[str, int] = {
@@ -369,8 +382,19 @@ def _render_audio_track(
             decoded_cache[src] = None
             return None
         samples, clip_sr = decode_wav_bytes(wav_bytes)
+        if clip_sr < MIN_SAMPLE_RATE or clip_sr > MAX_SAMPLE_RATE:
+            raise AudioValidationError(
+                f"Clip sample rate {clip_sr} Hz is outside allowed range ({MIN_SAMPLE_RATE}..{MAX_SAMPLE_RATE} Hz).",
+                status_code=400,
+            )
+        max_clip_samples = max(sr * 360, total_samples)
         if clip_sr != sr:
-            samples = _resample_mono(samples, clip_sr, sr)
+            samples = _resample_mono(samples, clip_sr, sr, max_samples=max_clip_samples)
+        elif len(samples) > max_clip_samples:
+            raise AudioValidationError(
+                f"Clip length ({len(samples)} samples) exceeds safety limit ({max_clip_samples}).",
+                status_code=400,
+            )
         decoded_cache[src] = samples
         return samples
 

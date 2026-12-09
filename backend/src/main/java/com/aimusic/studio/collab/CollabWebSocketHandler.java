@@ -74,6 +74,9 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
         this.projectAccess = projectAccess;
         this.store = store;
         this.objectMapper = objectMapper;
+        if (this.roomService != null) {
+            this.roomService.onRoomClosed(projectSyncLocks::remove);
+        }
         this.frameHandlers = Map.of(
                 "ping", (session, ctx, msg) -> roomService.sendDirect(session, Map.of("type", "pong")),
                 "cursor", this::handleCursorFrame,
@@ -124,7 +127,6 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
                 .or(() -> existingRoom.map(r -> r.ownerId))
                 .orElse(principal.isGuest() ? "guest" : principal.userId());
         boolean isOwner = !principal.isGuest() && ownerId != null && ownerId.equals(principal.userId());
-        boolean isGuestOwned = ownerId == null || ownerId.isBlank() || "guest".equals(ownerId);
         boolean hasInvite = roomService.isValidInvite(projectId, roomCode);
 
         if (ownerId != null && ownerId.startsWith("u_") && !isOwner && !hasInvite) {
@@ -138,26 +140,27 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
             return;
         }
 
-        String clientId = reqClientId != null ? reqClientId : "cli_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        String requestedClientId = reqClientId != null ? reqClientId : "cli_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
         String effectiveName = !principal.isGuest()
                 ? principal.displayName()
                 : (reqDisplayName != null ? reqDisplayName : "Guest Studio");
 
         CollabRoomService.PeerPresence peer = roomService.joinPeer(
                 projectId,
-                isGuestOwned && !principal.isGuest() ? principal.userId() : ownerId,
-                clientId,
+                ownerId,
+                requestedClientId,
                 principal.userId(),
                 effectiveName,
                 principal.role(),
                 session
         );
-        sessionContexts.put(session.getId(), new SessionContext(projectId, clientId, principal.userId(), effectiveName, principal.role()));
+        String assignedClientId = peer.clientId;
+        sessionContexts.put(session.getId(), new SessionContext(projectId, assignedClientId, principal.userId(), effectiveName, principal.role()));
 
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("type", "room_snapshot");
         snapshot.put("project_id", projectId);
-        snapshot.put("client_id", clientId);
+        snapshot.put("client_id", assignedClientId);
         snapshot.put("self", peer.toMap());
         snapshot.put("members", roomService.listMembers(projectId));
         snapshot.put("track_locks", roomService.listTrackLocks(projectId));
@@ -207,6 +210,10 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
 
     private void handleTrackLockFrame(WebSocketSession session, SessionContext ctx, Map<String, Object> msg) {
         String trackId = msg.get("track_id") instanceof String s ? s.trim() : "";
+        if (!VALID_TRACK_ID.matcher(trackId).matches()) {
+            roomService.sendDirect(session, Map.of("type", "error", "detail", "Invalid track_id for track_lock."));
+            return;
+        }
         boolean locked = Boolean.TRUE.equals(msg.get("locked"));
         roomService.findRoom(ctx.projectId()).ifPresent(room -> {
             CollabRoomService.PeerPresence peer = room.peers.get(session.getId());
@@ -265,6 +272,14 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
             long rev;
             ProjectState saved;
             synchronized (lock) {
+                Optional<CollabRoomService.RoomState> roomOpt = roomService.findRoom(ctx.projectId());
+                if (roomOpt.isEmpty() || !roomOpt.get().peers.containsKey(session.getId())) {
+                    roomService.sendDirect(session, Map.of(
+                            "type", "error",
+                            "detail", "Collaboration session is no longer active in this room."
+                    ));
+                    return;
+                }
                 Optional<ProjectState> existing = projectAccess.findOrRehydrate(ctx.projectId());
                 Map<String, Object> locks = roomService.listTrackLocks(ctx.projectId());
                 incoming.setProjectId(ctx.projectId());
@@ -339,15 +354,20 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
         Object lock = projectSyncLocks.computeIfAbsent(ctx.projectId(), k -> new Object());
         synchronized (lock) {
             Optional<CollabRoomService.RoomState> roomOpt = roomService.findRoom(ctx.projectId());
-            if (roomOpt.isPresent()) {
-                CollabRoomService.TrackLockInfo trackLock = roomOpt.get().trackLocks.get(trackId);
-                if (trackLock != null && !trackLock.clientId().equals(ctx.clientId())) {
-                    roomService.sendDirect(session, Map.of(
-                            "type", "error",
-                            "detail", "Track '" + trackId + "' đang được khóa bởi " + trackLock.displayName() + "."
-                    ));
-                    return;
-                }
+            if (roomOpt.isEmpty() || !roomOpt.get().peers.containsKey(session.getId())) {
+                roomService.sendDirect(session, Map.of(
+                        "type", "error",
+                        "detail", "Collaboration session is no longer active in this room."
+                ));
+                return;
+            }
+            CollabRoomService.TrackLockInfo trackLock = roomOpt.get().trackLocks.get(trackId);
+            if (trackLock != null && !trackLock.clientId().equals(ctx.clientId())) {
+                roomService.sendDirect(session, Map.of(
+                        "type", "error",
+                        "detail", "Track '" + trackId + "' đang được khóa bởi " + trackLock.displayName() + "."
+                ));
+                return;
             }
 
             ProjectState state = projectAccess.findOrRehydrate(ctx.projectId()).orElseGet(() -> {
@@ -488,12 +508,23 @@ public class CollabWebSocketHandler extends TextWebSocketHandler {
             Map<String, Object> locks,
             String actorClientId
     ) {
-        if (locks == null || locks.isEmpty()) return;
+        boolean hasPrevTracks = prevTracks != null && !prevTracks.isEmpty();
+        boolean hasSoftLocks = locks != null && !locks.isEmpty();
+        if (!hasPrevTracks && !hasSoftLocks) return;
         Map<String, TrackState> targetTracks = target.getTracks();
         if (targetTracks == null) {
             targetTracks = new LinkedHashMap<>();
             target.setTracks(targetTracks);
         }
+        if (hasPrevTracks) {
+            for (Map.Entry<String, TrackState> entry : prevTracks.entrySet()) {
+                TrackState prevTrack = entry.getValue();
+                if (prevTrack != null && prevTrack.isLocked()) {
+                    targetTracks.put(entry.getKey(), prevTrack);
+                }
+            }
+        }
+        if (!hasSoftLocks) return;
         for (Map.Entry<String, Object> entry : locks.entrySet()) {
             String trackId = entry.getKey();
             if (!(entry.getValue() instanceof Map<?, ?> lockInfo)) continue;

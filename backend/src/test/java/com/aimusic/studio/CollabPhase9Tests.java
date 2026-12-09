@@ -200,6 +200,7 @@ class CollabPhase9Tests {
                 new WebSocketHttpHeaders(),
                 URI.create("ws://127.0.0.1:" + port + "/ws/collab?projectId=" + pid + "&room=" + roomCode + "&token=" + aliceToken + "&clientId=c_alice")
         ).get(5, TimeUnit.SECONDS);
+        assertNotNull(waitForMessageType(aliceInbox, "room_snapshot", 5));
 
         WebSocketSession bobWs = wsClient.execute(
                 new CollectingHandler(bobInbox),

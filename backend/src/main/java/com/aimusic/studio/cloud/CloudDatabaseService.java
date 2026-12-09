@@ -6,6 +6,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -200,6 +201,10 @@ public class CloudDatabaseService {
         return jdbc;
     }
 
+    public boolean isPostgresConnected() {
+        return postgresConnected;
+    }
+
     private boolean probePostgres(String url, String user, String pass) {
         int prevTimeout = DriverManager.getLoginTimeout();
         try {
@@ -330,7 +335,11 @@ public class CloudDatabaseService {
         if (jti == null || jti.isBlank()) return;
         int updated = jdbc.update("UPDATE revoked_tokens SET expires_at = ? WHERE jti = ?", expiresAtEpochSec, jti);
         if (updated == 0) {
-            jdbc.update("INSERT INTO revoked_tokens (jti, expires_at) VALUES (?, ?)", jti, expiresAtEpochSec);
+            try {
+                jdbc.update("INSERT INTO revoked_tokens (jti, expires_at) VALUES (?, ?)", jti, expiresAtEpochSec);
+            } catch (DuplicateKeyException ex) {
+                jdbc.update("UPDATE revoked_tokens SET expires_at = ? WHERE jti = ?", expiresAtEpochSec, jti);
+            }
         }
     }
 
@@ -411,11 +420,19 @@ public class CloudDatabaseService {
                 rec.publishedAt(), rec.storageKey(), rec.updatedAt(), rec.stateJson(), rec.projectId()
         );
         if (updated == 0) {
-            jdbc.update(
-                    "INSERT INTO cloud_projects (project_id, owner_id, title, genre, visibility, share_slug, published_at, storage_key, updated_at, state_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    rec.projectId(), rec.ownerId(), rec.title(), rec.genre(), rec.visibility(),
-                    rec.shareSlug(), rec.publishedAt(), rec.storageKey(), rec.updatedAt(), rec.stateJson()
-            );
+            try {
+                jdbc.update(
+                        "INSERT INTO cloud_projects (project_id, owner_id, title, genre, visibility, share_slug, published_at, storage_key, updated_at, state_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        rec.projectId(), rec.ownerId(), rec.title(), rec.genre(), rec.visibility(),
+                        rec.shareSlug(), rec.publishedAt(), rec.storageKey(), rec.updatedAt(), rec.stateJson()
+                );
+            } catch (DuplicateKeyException ex) {
+                jdbc.update(
+                        "UPDATE cloud_projects SET owner_id=?, title=?, genre=?, visibility=?, share_slug=?, published_at=?, storage_key=?, updated_at=?, state_json=? WHERE project_id=?",
+                        rec.ownerId(), rec.title(), rec.genre(), rec.visibility(), rec.shareSlug(),
+                        rec.publishedAt(), rec.storageKey(), rec.updatedAt(), rec.stateJson(), rec.projectId()
+                );
+            }
         }
     }
 
@@ -479,6 +496,8 @@ public class CloudDatabaseService {
                 );
             }
         }
+        // Clean up any stale slug row belonging to the same project_id before upserting the new slug
+        jdbc.update("DELETE FROM published_releases WHERE project_id = ? AND share_slug <> ?", rec.projectId(), rec.shareSlug());
         int updated = jdbc.update(
                 "UPDATE published_releases SET project_id=?, owner_id=?, title=?, artist=?, genre=?, bpm=?, detected_key=?, scale=?, total_bars=?, master_format=?, lufs_target=?, master_storage_key=?, lyrics_summary=?, created_at=? WHERE share_slug=? AND project_id=?",
                 rec.projectId(), rec.ownerId(), rec.title(), rec.artist(), rec.genre(),
@@ -487,13 +506,37 @@ public class CloudDatabaseService {
                 rec.lyricsSummary(), rec.createdAt(), rec.shareSlug(), rec.projectId()
         );
         if (updated == 0) {
-            jdbc.update(
-                    "INSERT INTO published_releases (share_slug, project_id, owner_id, title, artist, genre, bpm, detected_key, scale, total_bars, master_format, lufs_target, master_storage_key, lyrics_summary, plays_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    rec.shareSlug(), rec.projectId(), rec.ownerId(), rec.title(), rec.artist(), rec.genre(),
-                    rec.bpm(), rec.detectedKey(), rec.scale(), rec.totalBars(),
-                    rec.masterFormat(), rec.lufsTarget(), rec.masterStorageKey(),
-                    rec.lyricsSummary(), rec.playsCount(), rec.createdAt()
-            );
+            try {
+                jdbc.update(
+                        "INSERT INTO published_releases (share_slug, project_id, owner_id, title, artist, genre, bpm, detected_key, scale, total_bars, master_format, lufs_target, master_storage_key, lyrics_summary, plays_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        rec.shareSlug(), rec.projectId(), rec.ownerId(), rec.title(), rec.artist(), rec.genre(),
+                        rec.bpm(), rec.detectedKey(), rec.scale(), rec.totalBars(),
+                        rec.masterFormat(), rec.lufsTarget(), rec.masterStorageKey(),
+                        rec.lyricsSummary(), rec.playsCount(), rec.createdAt()
+                );
+            } catch (DuplicateKeyException ex) {
+                Optional<PublishedReleaseRecord> raceExisting = findReleaseBySlug(rec.shareSlug());
+                if (raceExisting.isPresent()) {
+                    PublishedReleaseRecord prev = raceExisting.get();
+                    boolean sameProject = prev.projectId().equals(rec.projectId());
+                    boolean ownerAllowed = prev.ownerId() == null || "guest".equals(prev.ownerId()) || prev.ownerId().equals(rec.ownerId());
+                    if (!sameProject || !ownerAllowed) {
+                        throw new org.springframework.web.server.ResponseStatusException(
+                                org.springframework.http.HttpStatus.CONFLICT,
+                                "Share slug '" + rec.shareSlug() + "' is already in use by another project."
+                        );
+                    }
+                    jdbc.update(
+                            "UPDATE published_releases SET project_id=?, owner_id=?, title=?, artist=?, genre=?, bpm=?, detected_key=?, scale=?, total_bars=?, master_format=?, lufs_target=?, master_storage_key=?, lyrics_summary=?, created_at=? WHERE share_slug=? AND project_id=?",
+                            rec.projectId(), rec.ownerId(), rec.title(), rec.artist(), rec.genre(),
+                            rec.bpm(), rec.detectedKey(), rec.scale(), rec.totalBars(),
+                            rec.masterFormat(), rec.lufsTarget(), rec.masterStorageKey(),
+                            rec.lyricsSummary(), rec.createdAt(), rec.shareSlug(), rec.projectId()
+                    );
+                } else {
+                    throw ex;
+                }
+            }
         }
     }
 
@@ -592,20 +635,20 @@ public class CloudDatabaseService {
 
     public Map<String, Object> toggleReleaseLike(String shareSlug, String actorId) {
         String key = (actorId != null && !actorId.isBlank()) ? actorId : "guest:local";
-        Integer existing = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM release_likes WHERE share_slug = ? AND actor_id = ?",
-                Integer.class, shareSlug, key
-        );
+        int deleted = jdbc.update("DELETE FROM release_likes WHERE share_slug = ? AND actor_id = ?", shareSlug, key);
         boolean liked;
-        if (existing != null && existing > 0) {
-            jdbc.update("DELETE FROM release_likes WHERE share_slug = ? AND actor_id = ?", shareSlug, key);
+        if (deleted > 0) {
             liked = false;
         } else {
-            jdbc.update(
-                    "INSERT INTO release_likes (share_slug, actor_id, created_at) VALUES (?, ?, ?)",
-                    shareSlug, key, Instant.now().toString()
-            );
-            liked = true;
+            try {
+                jdbc.update(
+                        "INSERT INTO release_likes (share_slug, actor_id, created_at) VALUES (?, ?, ?)",
+                        shareSlug, key, Instant.now().toString()
+                );
+                liked = true;
+            } catch (DuplicateKeyException ex) {
+                liked = true;
+            }
         }
         int total = countReleaseLikes(shareSlug);
         return Map.of("share_slug", shareSlug, "liked", liked, "likes_count", total);
@@ -817,7 +860,28 @@ public class CloudDatabaseService {
     // --- Quotas ---
 
     public QuotaRecord getOrCreateQuota(String quotaKey, String actorId, String dayUtc) {
-        List<QuotaRecord> rows = jdbc.query(
+        List<QuotaRecord> rows = findQuotaRows(quotaKey);
+        if (!rows.isEmpty()) {
+            return rows.get(0);
+        }
+        QuotaRecord created = new QuotaRecord(quotaKey, actorId, dayUtc, 0, 0, 0L);
+        try {
+            jdbc.update(
+                    "INSERT INTO usage_quotas (quota_key, user_id, day_utc, gen_count, export_count, storage_bytes) VALUES (?, ?, ?, 0, 0, 0)",
+                    quotaKey, actorId, dayUtc
+            );
+            return created;
+        } catch (DuplicateKeyException ex) {
+            List<QuotaRecord> retryRows = findQuotaRows(quotaKey);
+            if (!retryRows.isEmpty()) {
+                return retryRows.get(0);
+            }
+            throw ex;
+        }
+    }
+
+    private List<QuotaRecord> findQuotaRows(String quotaKey) {
+        return jdbc.query(
                 "SELECT quota_key, user_id, day_utc, gen_count, export_count, storage_bytes FROM usage_quotas WHERE quota_key = ?",
                 (rs, i) -> new QuotaRecord(
                         rs.getString("quota_key"), rs.getString("user_id"), rs.getString("day_utc"),
@@ -825,15 +889,6 @@ public class CloudDatabaseService {
                 ),
                 quotaKey
         );
-        if (!rows.isEmpty()) {
-            return rows.get(0);
-        }
-        QuotaRecord created = new QuotaRecord(quotaKey, actorId, dayUtc, 0, 0, 0L);
-        jdbc.update(
-                "INSERT INTO usage_quotas (quota_key, user_id, day_utc, gen_count, export_count, storage_bytes) VALUES (?, ?, ?, 0, 0, 0)",
-                quotaKey, actorId, dayUtc
-        );
-        return created;
     }
 
     public void updateQuota(QuotaRecord rec) {

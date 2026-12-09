@@ -110,6 +110,15 @@ public class PublishShareController {
                 ? a.trim() : defaultArtist;
         String genre = body != null && body.get("genre") instanceof String g && !g.isBlank()
                 ? g.trim() : (project.getConfig() != null ? project.getConfig().getGenre() : "Pop");
+        if (title.length() > 255) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Release title must not exceed 255 characters.");
+        }
+        if (artist.length() > 160) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Artist name must not exceed 160 characters.");
+        }
+        if (genre.length() > 64) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Genre must not exceed 64 characters.");
+        }
         boolean applyMastering = !(body != null && Boolean.FALSE.equals(body.get("apply_mastering")));
         if (body != null && body.get("target_lufs") instanceof Number tl) {
             double targetLufsVal = tl.doubleValue();
@@ -317,6 +326,9 @@ public class PublishShareController {
         String authorName = caller.isGuest()
                 ? (customName != null ? customName : "Guest Listener")
                 : caller.displayName();
+        if (authorName.length() > 120) {
+            authorName = authorName.substring(0, 120);
+        }
         CloudDatabaseService.ReleaseCommentRecord rec = cloudDb.addReleaseComment(
                 slug, authorId, authorName, ts, bar, text
         );

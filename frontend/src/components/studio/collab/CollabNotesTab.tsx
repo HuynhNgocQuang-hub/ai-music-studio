@@ -22,9 +22,9 @@ interface CollabNotesTabProps {
   canMutateExisting?: boolean;
   peers: CollabPeerPresence[];
   barComments: StudioBarComment[];
-  onEnableInvite: () => Promise<void>;
+  onEnableInvite: () => Promise<boolean | void>;
   onCloseInvite: () => Promise<void>;
-  onAddBarComment: (payload: { bar_number: number; track_id?: string; text: string }) => Promise<void>;
+  onAddBarComment: (payload: { bar_number: number; track_id?: string; text: string }) => Promise<boolean>;
   onToggleResolved: (commentId: string, nextResolved: boolean) => Promise<void>;
   onDeleteComment: (commentId: string) => Promise<void>;
   onSeekToBar: (barNumber: number) => void;
@@ -55,6 +55,7 @@ export default function CollabNotesTab({
   const [trackInput, setTrackInput] = useState<string>('');
   const [noteText, setNoteText] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
+  const [busyCommentIds, setBusyCommentIds] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState(false);
   const [hideResolved, setHideResolved] = useState(false);
 
@@ -77,14 +78,46 @@ export default function CollabNotesTab({
     if (!trimmed) return;
     setSubmitting(true);
     try {
-      await onAddBarComment({
+      const ok = await onAddBarComment({
         bar_number: Math.max(1, Math.min(totalBars, barInput)),
         track_id: trackInput || undefined,
         text: trimmed,
       });
-      setNoteText('');
+      if (ok) {
+        setNoteText('');
+      }
+    } catch {
+      // Keep noteText when request fails
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleToggleCommentResolved = async (commentId: string, nextResolved: boolean) => {
+    if (busyCommentIds[commentId]) return;
+    setBusyCommentIds((prev) => ({ ...prev, [commentId]: true }));
+    try {
+      await onToggleResolved(commentId, nextResolved);
+    } finally {
+      setBusyCommentIds((prev) => {
+        const next = { ...prev };
+        delete next[commentId];
+        return next;
+      });
+    }
+  };
+
+  const handleDeleteCommentItem = async (commentId: string) => {
+    if (busyCommentIds[commentId]) return;
+    setBusyCommentIds((prev) => ({ ...prev, [commentId]: true }));
+    try {
+      await onDeleteComment(commentId);
+    } finally {
+      setBusyCommentIds((prev) => {
+        const next = { ...prev };
+        delete next[commentId];
+        return next;
+      });
     }
   };
 
@@ -278,8 +311,8 @@ export default function CollabNotesTab({
                     : 'border-white/10 bg-[#10131a]'
                 }`}
               >
-                <div className="flex items-center justify-between gap-1.5">
-                  <div className="flex flex-wrap items-center gap-1">
+                <div className="flex items-start justify-between gap-1.5">
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                     <button
                       type="button"
                       onClick={() => onSeekToBar(c.bar_number)}
@@ -292,16 +325,17 @@ export default function CollabNotesTab({
                         {c.track_id}
                       </span>
                     )}
-                    <span className="text-[10px] font-semibold text-slate-300">{c.author_name}</span>
+                    <span className="min-w-0 break-words text-[10px] font-semibold text-slate-300">{c.author_name}</span>
                   </div>
                   {canMutateExisting && (
-                    <div className="flex items-center gap-1">
+                    <div className="flex shrink-0 items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => void onToggleResolved(c.id, !c.resolved)}
+                        disabled={Boolean(busyCommentIds[c.id])}
+                        onClick={() => void handleToggleCommentResolved(c.id, !c.resolved)}
                         title={c.resolved ? 'Mở lại ghi chú' : 'Đánh dấu đã xử lý'}
                         aria-label={c.resolved ? `Mở lại ghi chú Bar ${c.bar_number}` : `Xong ghi chú Bar ${c.bar_number}`}
-                        className={`inline-flex h-6 w-6 items-center justify-center rounded ${
+                        className={`inline-flex h-6 w-6 items-center justify-center rounded disabled:opacity-40 ${
                           c.resolved ? 'text-emerald-400' : 'text-slate-400 hover:bg-white/5 hover:text-emerald-300'
                         }`}
                       >
@@ -309,17 +343,18 @@ export default function CollabNotesTab({
                       </button>
                       <button
                         type="button"
-                        onClick={() => void onDeleteComment(c.id)}
+                        disabled={Boolean(busyCommentIds[c.id])}
+                        onClick={() => void handleDeleteCommentItem(c.id)}
                         title="Xóa ghi chú"
                         aria-label={`Xóa ghi chú Bar ${c.bar_number}`}
-                        className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-400 hover:bg-white/5 hover:text-rose-400"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-400 hover:bg-white/5 hover:text-rose-400 disabled:opacity-40"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   )}
                 </div>
-                <p className={`mt-1 text-[11px] ${c.resolved ? 'line-through text-slate-400' : 'text-slate-200'}`}>
+                <p className={`mt-1 min-w-0 break-words text-[11px] ${c.resolved ? 'line-through text-slate-400' : 'text-slate-200'}`}>
                   {c.text}
                 </p>
               </div>

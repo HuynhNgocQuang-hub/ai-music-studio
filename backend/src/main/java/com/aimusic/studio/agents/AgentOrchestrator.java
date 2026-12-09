@@ -63,6 +63,7 @@ public class AgentOrchestrator {
         private volatile String error;
         private volatile ProjectState resultState;
         private volatile Thread workerThread;
+        private boolean committing = false;
         private final AtomicBoolean cancelled = new AtomicBoolean(false);
         private final AtomicBoolean timedOut = new AtomicBoolean(false);
         private final List<SseEventRecord> history = new ArrayList<>();
@@ -94,6 +95,8 @@ public class AgentOrchestrator {
         }
         public AtomicBoolean getCancelled() { return cancelled; }
         public AtomicBoolean getTimedOut() { return timedOut; }
+        public boolean isCommitting() { return committing; }
+        public void setCommitting(boolean committing) { this.committing = committing; }
 
         public void publish(String eventName, Map<String, Object> payload, ObjectMapper mapper) {
             boolean terminal = TERMINAL_EVENTS.contains(eventName);
@@ -303,21 +306,22 @@ public class AgentOrchestrator {
         ProjectState prevCopy = deepCopy(initialState);
         AtomicBoolean persisted = new AtomicBoolean(false);
         BiConsumer<String, Map<String, Object>> jobCallback = (ev, payload) -> {
-            if ("completed".equals(ev) && !job.getCancelled().get() && !job.getTimedOut().get()) {
+            if ("completed".equals(ev)) {
                 Object psObj = payload.get("project_state");
-                if (psObj instanceof ProjectState updated && persisted.compareAndSet(false, true)) {
-                    if (store != null) {
-                        store.pushUndo(projectId, prevCopy);
-                        store.saveProject(updated);
+                if (!(psObj instanceof ProjectState updated)) {
+                    return;
+                }
+                if (!commitCompletion(job, projectId, prevCopy, updated, persisted)) {
+                    return;
+                }
+                job.publish(ev, payload, objectMapper);
+                return;
+            }
+            if (!"error".equals(ev)) {
+                synchronized (job) {
+                    if (TERMINAL_JOB_STATUSES.contains(job.getStatus()) || job.getCancelled().get() || job.getTimedOut().get()) {
+                        return;
                     }
-                    synchronized (job) {
-                        if (!"running".equals(job.getStatus()) || job.getCancelled().get() || job.getTimedOut().get()) {
-                            return;
-                        }
-                        job.setResultState(updated);
-                        job.setStatus("completed");
-                    }
-                    syncJobToStore(job);
                 }
             }
             job.publish(ev, payload, objectMapper);
@@ -328,23 +332,31 @@ public class AgentOrchestrator {
             LlmContextHolder.set(llmOverrides);
             try {
                 ProjectState updated = work.apply(job, jobCallback);
-                if (!job.getCancelled().get() && !job.getTimedOut().get()) {
-                    job.setResultState(updated);
-                    job.setStatus("completed");
-                    if (store != null && persisted.compareAndSet(false, true)) {
-                        store.pushUndo(projectId, prevCopy);
-                        store.saveProject(updated);
+                commitCompletion(job, projectId, prevCopy, updated, persisted);
+            } catch (JobCancelledException ex) {
+                synchronized (job) {
+                    if (!TERMINAL_JOB_STATUSES.contains(job.getStatus())) {
+                        job.setStatus("cancelled");
+                        if (job.getError() == null) {
+                            job.setError("Job cancelled by user.");
+                        }
                     }
                 }
-            } catch (JobCancelledException ex) {
-                job.setStatus("cancelled");
             } catch (JobTimeoutException ex) {
-                job.setStatus("timeout");
-                job.setError(ex.getMessage());
+                synchronized (job) {
+                    if (!TERMINAL_JOB_STATUSES.contains(job.getStatus())) {
+                        job.setStatus("timeout");
+                        job.setError(ex.getMessage());
+                    }
+                }
             } catch (Exception ex) {
                 log.error("Job {} failed: {}", jobId, ex.getMessage(), ex);
-                job.setStatus("failed");
-                job.setError(ex.getMessage());
+                synchronized (job) {
+                    if (!TERMINAL_JOB_STATUSES.contains(job.getStatus())) {
+                        job.setStatus("failed");
+                        job.setError(ex.getMessage());
+                    }
+                }
             } finally {
                 job.setWorkerThread(null);
                 LlmContextHolder.clear();
@@ -355,6 +367,43 @@ public class AgentOrchestrator {
         });
 
         return job;
+    }
+
+    private boolean commitCompletion(
+            JobRuntime job,
+            String projectId,
+            ProjectState prevCopy,
+            ProjectState updated,
+            AtomicBoolean persisted
+    ) {
+        boolean shouldPersist;
+        synchronized (job) {
+            if (!"running".equals(job.getStatus()) || job.getCancelled().get()
+                    || job.getTimedOut().get() || job.isCommitting()) {
+                return false;
+            }
+            job.setCommitting(true);
+            shouldPersist = persisted.compareAndSet(false, true);
+        }
+        try {
+            if (shouldPersist && store != null) {
+                store.pushUndo(projectId, prevCopy);
+                store.saveProject(updated);
+            }
+            synchronized (job) {
+                if (!"running".equals(job.getStatus()) || job.getCancelled().get() || job.getTimedOut().get()) {
+                    return false;
+                }
+                job.setResultState(updated);
+                job.setStatus("completed");
+            }
+            syncJobToStore(job);
+            return true;
+        } finally {
+            synchronized (job) {
+                job.setCommitting(false);
+            }
+        }
     }
 
     private void scheduleJobEviction(String jobId, JobRuntime job) {
@@ -394,18 +443,18 @@ public class AgentOrchestrator {
             return false;
         }
         synchronized (job) {
-            if (TERMINAL_JOB_STATUSES.contains(job.getStatus())) {
+            if (TERMINAL_JOB_STATUSES.contains(job.getStatus()) || job.isCommitting()) {
                 return false;
             }
             job.getCancelled().set(true);
             job.setStatus("cancelled");
             job.setError("Job cancelled by user.");
-            job.publish("error", mapOf(
-                    "job_id", jobId,
-                    "code", "cancelled",
-                    "message", "Job cancelled by user."
-            ), objectMapper);
         }
+        job.publish("error", mapOf(
+                "job_id", jobId,
+                "code", "cancelled",
+                "message", "Job cancelled by user."
+        ), objectMapper);
         job.interruptWorker();
         if (store != null) {
             store.setCancelFlag(jobId, 3600);
@@ -416,15 +465,21 @@ public class AgentOrchestrator {
 
     private void syncJobToStore(JobRuntime job) {
         if (store == null) return;
+        String statusSnap;
+        String errorSnap;
+        synchronized (job) {
+            statusSnap = job.getStatus();
+            errorSnap = job.getError();
+        }
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("job_id", job.getJobId());
         data.put("project_id", job.getProjectId());
         data.put("job_type", job.getJobType());
-        data.put("status", job.getStatus());
+        data.put("status", statusSnap);
         if (job.getOwnerId() != null && !job.getOwnerId().isBlank()) {
             data.put("owner_id", job.getOwnerId());
         }
-        if (job.getError() != null) data.put("error", job.getError());
+        if (errorSnap != null) data.put("error", errorSnap);
         store.setJob(job.getJobId(), data, 3600);
     }
 
@@ -589,6 +644,7 @@ public class AgentOrchestrator {
                 }
 
                 if (report.approved()) {
+                    checkGuards(jid, cancelToken, timeoutFlag);
                     applyQaAndMastering(state, report, iteration, false);
                     double elapsed = Math.round(((System.nanoTime() - startedNanos) / 1_000_000_000.0) * 1000.0) / 1000.0;
                     emit(callback, "progress", mapOf(
@@ -619,6 +675,7 @@ public class AgentOrchestrator {
             }
 
             // Best-effort Fallback after max QA iterations
+            checkGuards(jid, cancelToken, timeoutFlag);
             applyQaAndMastering(bestState, bestReport, maxQaIterations, true);
             emit(callback, "fallback_warning", mapOf(
                     "job_id", jid,
@@ -695,6 +752,7 @@ public class AgentOrchestrator {
                 }
 
                 if (report.approved()) {
+                    checkGuards(jid, cancelToken, timeoutFlag);
                     applyQaAndMastering(state, report, iteration, false);
                     double elapsed = Math.round(((System.nanoTime() - startedNanos) / 1_000_000_000.0) * 1000.0) / 1000.0;
                     emit(callback, "progress", mapOf(
@@ -723,6 +781,7 @@ public class AgentOrchestrator {
                 }
             }
 
+            checkGuards(jid, cancelToken, timeoutFlag);
             applyQaAndMastering(bestState, bestReport, maxQaIterations, true);
             emit(callback, "fallback_warning", mapOf(
                     "job_id", jid,
@@ -839,6 +898,7 @@ public class AgentOrchestrator {
                 }
 
                 if (report.approved()) {
+                    checkGuards(jid, cancelToken, timeoutFlag);
                     applyQaAndMastering(state, report, iteration, false);
                     double elapsed = Math.round(((System.nanoTime() - startedNanos) / 1_000_000_000.0) * 1000.0) / 1000.0;
                     emit(callback, "progress", mapOf(
@@ -867,6 +927,7 @@ public class AgentOrchestrator {
                 }
             }
 
+            checkGuards(jid, cancelToken, timeoutFlag);
             applyQaAndMastering(bestState, bestReport, maxQaIterations, true);
             emit(callback, "fallback_warning", mapOf(
                     "job_id", jid,

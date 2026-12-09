@@ -5,7 +5,11 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
+import re
+import shutil
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -629,14 +633,23 @@ def test_formant_preserving_autotune_and_6_8_vocal_carve(client: TestClient) -> 
     assert len(arr_68) == int(round(6.0 * (60.0 / 120.0) * sr_68))
     assert peak_dbfs(arr_68) <= -1.0
 
+    has_ffmpeg = shutil.which("ffmpeg") is not None
     for br in ("320k", "192k"):
         mp3_resp = client.post(
             "/internal/audio/export",
             json={"project": proj_68, "audio_assets_base64": assets_68, "format": "mp3", "bitrate": br, "apply_mastering": True},
         )
-        assert mp3_resp.status_code in (200, 503)
-        if mp3_resp.status_code == 200:
+        if has_ffmpeg:
+            assert mp3_resp.status_code == 200, mp3_resp.text
+            assert mp3_resp.headers.get("content-type", "").startswith("audio/mpeg")
             assert len(mp3_resp.content) > 512
+            assert mp3_resp.content[:3] == b"ID3" or (
+                mp3_resp.content[0] == 0xFF and (mp3_resp.content[1] & 0xE0) == 0xE0
+            )
+        else:
+            assert mp3_resp.status_code in (200, 503)
+            if mp3_resp.status_code == 200:
+                assert len(mp3_resp.content) > 512
 
 
 def test_worker_dos_clamps_and_render_bounds(client: TestClient) -> None:
@@ -772,3 +785,179 @@ def test_flac_master_export_and_metadata_tags(client: TestClient) -> None:
     assert res.headers.get("content-type", "").startswith("audio/flac")
     assert res.content[:4] == b"fLaC"
     assert float(res.headers["x-peak-dbfs"]) <= -1.0 + 1e-4
+
+
+def test_export_stems_zip_sanitizes_and_deduplicates_keys() -> None:
+    """export_stems_zip prevents Zip Slip traversal and deduplicates colliding sanitized track names."""
+    from app.services.exporter import export_stems_zip
+
+    stem = np.zeros((1024, 2), dtype=np.float32)
+    stems = {
+        "../../evil": stem,
+        "..\\evil": stem,
+        "///": stem,
+        "...": stem,
+        "vocal!": stem,
+        "vocal": stem,
+        "vocal_2": stem,
+    }
+    zip_bytes = export_stems_zip(stems, sample_rate=44100)
+    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+        names = zf.namelist()
+        assert len(names) == len(stems)
+        assert len(set(names)) == len(stems)
+        for entry in names:
+            assert ".." not in entry
+            assert "\\" not in entry
+            assert re.fullmatch(r"stems/[A-Za-z0-9_-]+\.wav", entry), f"Unsafe zip entry: {entry}"
+
+
+def test_resample_mono_and_render_oom_guard(client: TestClient) -> None:
+    """_resample_mono and render reject out-of-range sample rates and huge upsampling allocations."""
+    from app.services.denoise import AudioValidationError, _resample_mono
+
+    sig = np.zeros(1000, dtype=np.float32)
+    with pytest.raises(AudioValidationError):
+        _resample_mono(sig, orig_sr=4000, target_sr=44100)
+    with pytest.raises(AudioValidationError):
+        _resample_mono(sig, orig_sr=384000, target_sr=44100)
+    with pytest.raises(AudioValidationError):
+        _resample_mono(sig, orig_sr=44100, target_sr=4000)
+    with pytest.raises(AudioValidationError):
+        _resample_mono(sig, orig_sr=44100, target_sr=384000)
+    with pytest.raises(AudioValidationError):
+        _resample_mono(np.zeros(10_000, dtype=np.float32), orig_sr=8000, target_sr=192000, max_samples=50_000)
+
+    bad_sr_wav = encode_wav_bytes(np.zeros(4000, dtype=np.float32), sample_rate=4000)
+    bad_b64 = base64.b64encode(bad_sr_wav).decode("ascii")
+    project_payload = {
+        "project_id": "proj_bad_clip_sr",
+        "audio_assets": {"dry_denoised_ref": "mem://dry/bad_sr.wav"},
+        "analysis": {"bpm": 120.0, "time_signature": "4/4", "bars": 1},
+        "song_structure": {"total_bars": 1},
+        "tracks": {
+            "vocal": {"type": "audio", "clips": [{"source": "dry_denoised_ref", "start_bar": 1.0}]},
+        },
+    }
+    resp = client.post(
+        "/internal/audio/render",
+        json={"project": project_payload, "audio_assets_base64": {"mem://dry/bad_sr.wav": bad_b64}},
+    )
+    assert resp.status_code == 400
+
+
+def test_analyzer_sustained_note_duration_clamped() -> None:
+    """Long sustained notes (> 256 beats) clamp duration cleanly instead of failing MidiNote validation."""
+    from app.services.analyzer import _segment_notes_detailed
+
+    sr = 44100
+    hop_length = 512
+    bpm = 120.0
+    # 200 seconds at 120 bpm = 400 beats (> 256.0 max)
+    n_frames = int(200.0 * sr / hop_length)
+    f0 = np.full(n_frames, 440.0, dtype=np.float32)
+    conf = np.full(n_frames, 0.9, dtype=np.float32)
+
+    notes = _segment_notes_detailed(f0, conf, sr=sr, hop_length=hop_length, bpm=bpm)
+    assert len(notes) == 1
+    midi_note, _ = notes[0]
+    assert midi_note.pitch == 69
+    assert midi_note.duration == 256.0
+
+
+def test_read_upload_bounded_enforces_413(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """_read_upload_bounded aborts early with HTTP 413 when upload exceeds max_bytes."""
+    from fastapi import HTTPException, UploadFile
+    import app.main as main_mod
+
+    spooled = tempfile.SpooledTemporaryFile(max_size=4096)
+    spooled.write(b"x" * 2048)
+    spooled.seek(0)
+    upload = UploadFile(file=spooled, filename="big.wav")
+    with pytest.raises(HTTPException) as exc_info:
+        main_mod._read_upload_bounded(upload, max_bytes=1024)
+    assert exc_info.value.status_code == 413
+
+    monkeypatch.setattr(main_mod, "MAX_WORKER_UPLOAD_BYTES", 256)
+    wav_bytes = _make_melody_wav(duration_sec=0.5, add_noise=False)
+    resp = client.post(
+        "/internal/audio/denoise",
+        files={"file": ("too_big.wav", wav_bytes, "audio/wav")},
+    )
+    assert resp.status_code == 413
+
+
+def test_p2_nan_autotune_health_and_soundfont_cleanup(
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify NaN/Inf 400 guards, autotune Pro mode & preset validation, /health fluidsynth check, and .tmp cleanup."""
+    from app.services import autotune as at_mod
+    from app.services import renderer as renderer_mod
+    import app.main as main_mod
+
+    wav_bytes = _make_melody_wav(duration_sec=1.0, add_noise=False)
+
+    for bad_val in ("nan", "inf", "-inf"):
+        dn = client.post(
+            "/internal/audio/denoise",
+            files={"file": ("hum.wav", wav_bytes, "audio/wav")},
+            data={"min_keep_sec": bad_val},
+        )
+        assert dn.status_code == 400
+
+        fc = client.post(
+            "/internal/audio/overdub-fit-check",
+            files={"file": ("ov.wav", wav_bytes, "audio/wav")},
+            data={"bpm": bad_val},
+        )
+        assert fc.status_code == 400
+
+    # Preset-only branch rejects invalid preset/scale with HTTP 400 and normalizes uppercase
+    bad_at = client.post(
+        "/internal/audio/autotune",
+        files={"file": ("v.wav", wav_bytes, "audio/wav")},
+        data={"preset": "invalid_preset"},
+    )
+    assert bad_at.status_code == 400
+
+    ok_at = client.post(
+        "/internal/audio/autotune",
+        files={"file": ("v.wav", wav_bytes, "audio/wav")},
+        data={"preset": "NATURAL", "scale": "PENTATONIC_MINOR"},
+    )
+    assert ok_at.status_code == 200
+    assert ok_at.json()["autotune_settings"]["preset"] == "natural"
+    assert ok_at.json()["autotune_settings"]["scale"] == "pentatonic_minor"
+
+    # Pro mode: enabled=True & mix_percent > 0 stays active even when preset=="off"
+    sr = 44100
+    t = np.arange(sr, dtype=np.float32) / sr
+    slightly_sharp = encode_wav_bytes(0.4 * np.sin(2.0 * np.pi * 270.0 * t), sr)
+    pro_settings = AutotuneSettings(enabled=True, preset="off", key="C", scale="major", retune_speed_ms=0.0, humanize=0.0, mix_percent=100.0)
+    resolved = at_mod.resolve_autotune_settings(pro_settings)
+    assert resolved.enabled is True
+    assert resolved.mix_percent == 100.0
+    tuned_bytes, eff, _ = at_mod.apply_autotune(slightly_sharp, pro_settings)
+    assert eff.enabled is True
+    orig_s, _ = decode_wav_bytes(slightly_sharp)
+    tuned_s, _ = decode_wav_bytes(tuned_bytes)
+    assert float(np.max(np.abs(tuned_s - orig_s))) > 1e-2
+
+    # /health uses get_effective_soundfont_path()
+    custom_sf = tmp_path / "eff.sf2"
+    custom_sf.write_bytes(b"RIFF" + b"\x00" * 4 + b"sfbk" + b"\x00" * 2048)
+    monkeypatch.setattr(main_mod, "get_effective_soundfont_path", lambda: str(custom_sf))
+    monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/bin/fluidsynth" if cmd == "fluidsynth" else None)
+    h = client.get("/health")
+    assert h.status_code == 200
+    assert h.json()["engines"]["fluidsynth"] is True
+
+    # save_custom_soundfont cleans up .tmp when os.replace fails
+    sf_target = tmp_path / "custom.sf2"
+    monkeypatch.setattr(renderer_mod, "CUSTOM_SOUNDFONT_PATH", str(sf_target))
+    monkeypatch.setattr(os, "replace", lambda src, dst: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError):
+        renderer_mod.save_custom_soundfont(b"RIFF" + b"\x00" * 4 + b"sfbk" + b"\x00" * 128)
+    assert not (tmp_path / "custom.sf2.tmp").exists()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
@@ -33,7 +34,12 @@ from app.services.denoise import (
     validate_and_decode_audio,
 )
 from app.services.exporter import export_mp3, export_stems_zip, export_wav, peak_dbfs
-from app.services.renderer import SOUNDFONT_PATH, has_custom_soundfont, render_project_mix, save_custom_soundfont
+from app.services.renderer import (
+    get_effective_soundfont_path,
+    has_custom_soundfont,
+    render_project_mix,
+    save_custom_soundfont,
+)
 from app.services.stems import separate_vocal_and_beat
 
 app = FastAPI(
@@ -52,8 +58,9 @@ MAX_B64_ASSET_COUNT = 64
 MAX_TOTAL_DECODED_ASSETS_BYTES = 256 * 1024 * 1024
 
 
-def _read_upload_bounded(upload: UploadFile, max_bytes: int = MAX_WORKER_UPLOAD_BYTES) -> bytes:
+def _read_upload_bounded(upload: UploadFile, max_bytes: Optional[int] = None) -> bytes:
     """Read multipart upload incrementally and abort early before OOM if payload exceeds max_bytes."""
+    limit = MAX_WORKER_UPLOAD_BYTES if max_bytes is None else max_bytes
     upload.file.seek(0)
     chunks: list[bytes] = []
     total = 0
@@ -62,7 +69,7 @@ def _read_upload_bounded(upload: UploadFile, max_bytes: int = MAX_WORKER_UPLOAD_
         if not chunk:
             break
         total += len(chunk)
-        if total > max_bytes:
+        if total > limit:
             raise HTTPException(
                 status_code=413,
                 detail=f"Uploaded file exceeds worker safety limit ({MAX_UPLOAD_MB} MB).",
@@ -122,7 +129,7 @@ def health() -> dict[str, Any]:
             "scipy": _has_module("scipy"),
             "soundfile": _has_module("soundfile"),
             "ffmpeg": shutil.which("ffmpeg") is not None,
-            "fluidsynth": shutil.which("fluidsynth") is not None and os.path.exists(SOUNDFONT_PATH),
+            "fluidsynth": shutil.which("fluidsynth") is not None and os.path.exists(get_effective_soundfont_path()),
             "custom_soundfont_active": has_custom_soundfont(),
         },
     }
@@ -137,6 +144,8 @@ def internal_denoise(
     validate_upload: bool = Form(default=False),
 ) -> DenoiseWorkerResponse:
     """Decode uploaded audio, optionally validate upload constraints, denoise, and auto-trim."""
+    if not math.isfinite(min_keep_sec):
+        raise HTTPException(status_code=400, detail="min_keep_sec must be a finite number.")
     raw_bytes = _read_upload_bounded(file)
     filename = file.filename or "audio.wav"
     warnings: list[str] = []
@@ -231,8 +240,20 @@ def internal_autotune(
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Invalid settings_json: {exc}") from exc
     elif preset is not None and retune_speed_ms is None and humanize is None and mix_percent is None and enabled is None:
-        at_settings = apply_preset(preset, key=key, scale=scale)
-        at_settings = at_settings.model_copy(update={"auto_follow_project_key": auto_follow_project_key})
+        try:
+            validated = AutotuneSettings.model_validate(
+                {
+                    "preset": preset,
+                    "key": key,
+                    "scale": scale,
+                    "auto_follow_project_key": auto_follow_project_key,
+                }
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid autotune settings: {exc}") from exc
+        at_settings = apply_preset(validated.preset, key=validated.key, scale=validated.scale).model_copy(
+            update={"auto_follow_project_key": auto_follow_project_key}
+        )
     else:
         payload: dict[str, Any] = {
             "key": key,
@@ -280,6 +301,8 @@ def internal_render(req: RenderRequest) -> Response:
             apply_mastering=req.apply_mastering,
             sample_rate=req.sample_rate,
         )
+    except AudioValidationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except (ValueError, sf.SoundFileError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -308,6 +331,8 @@ def internal_export(req: ExportRequest) -> Response:
             apply_mastering=req.apply_mastering,
             sample_rate=req.sample_rate,
         )
+    except AudioValidationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except (ValueError, sf.SoundFileError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -396,6 +421,8 @@ def internal_overdub_fit_check(
     scale: str = Form(default="major"),
 ) -> OverdubFitCheckResponse:
     """Inspect vocal overdub timing, scale pitch issues, gain levels, and one-click fixes."""
+    if not math.isfinite(bpm):
+        raise HTTPException(status_code=400, detail="bpm must be a finite number.")
     raw_bytes = _read_upload_bounded(file)
     safe_bpm = max(20.0, min(300.0, float(bpm)))
     try:

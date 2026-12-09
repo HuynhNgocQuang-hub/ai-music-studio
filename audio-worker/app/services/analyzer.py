@@ -244,8 +244,8 @@ def _segment_notes_detailed(
             return
         midi_float = float(np.median(cur_pitches))
         pitch_midi = int(np.clip(round(midi_float), 21, 108))
-        start_beat = round(start_idx * frame_dur * beats_per_sec, 3)
-        dur_beats = max(0.05, round(dur_sec * beats_per_sec, 3))
+        start_beat = min(2048.0, max(0.0, round(start_idx * frame_dur * beats_per_sec, 3)))
+        dur_beats = min(256.0, max(0.05, round(dur_sec * beats_per_sec, 3)))
         notes.append(
             (
                 MidiNote(

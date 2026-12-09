@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -43,8 +43,19 @@ export default function CreatorProfilePage() {
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileNotice, setProfileNotice] = useState<string | null>(null);
   const [profileError, setProfileError] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
+  const unmountedRef = useRef(false);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      reqSeqRef.current += 1;
+    };
+  }, []);
 
   const loadData = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setError(null);
     setProfileNotice(null);
@@ -52,24 +63,32 @@ export default function CreatorProfilePage() {
     try {
       if (creatorId) {
         const res = await getCreatorProfile(creatorId);
+        if (unmountedRef.current || seq !== reqSeqRef.current) return;
         setProfile(res);
         setEditName(res.display_name || '');
         setEditBio(res.bio || '');
       } else {
         const res = await listCreators(24);
+        if (unmountedRef.current || seq !== reqSeqRef.current) return;
         setCreators(res.items || []);
         setProfile(null);
       }
     } catch (err) {
+      if (unmountedRef.current || seq !== reqSeqRef.current) return;
       setError(err instanceof ApiError ? err.detail : 'Không thể tải hồ sơ Producer.');
       setProfile(null);
     } finally {
-      setLoading(false);
+      if (!unmountedRef.current && seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [creatorId]);
 
   useEffect(() => {
     void loadData();
+    return () => {
+      reqSeqRef.current += 1;
+    };
   }, [loadData, authenticated, user.user_id]);
 
   const handleToggleFollow = async (targetId: string) => {
@@ -79,9 +98,10 @@ export default function CreatorProfilePage() {
     setProfileError(null);
     try {
       const res = await toggleFollowCreator(targetId);
+      if (unmountedRef.current) return;
       if (profile && profile.user_id === targetId) {
         setProfile((prev) =>
-          prev
+          prev && prev.user_id === targetId
             ? {
                 ...prev,
                 followed_by_me: res.following,
@@ -98,15 +118,20 @@ export default function CreatorProfilePage() {
         )
       );
     } catch (err) {
-      setProfileError(err instanceof ApiError ? err.detail : 'Không thể cập nhật trạng thái theo dõi.');
+      if (!unmountedRef.current) {
+        setProfileError(err instanceof ApiError ? err.detail : 'Không thể cập nhật trạng thái theo dõi.');
+      }
     } finally {
-      setFollowBusy(false);
+      if (!unmountedRef.current) {
+        setFollowBusy(false);
+      }
     }
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile || savingProfile) return;
+    const targetId = profile.user_id;
     setSavingProfile(true);
     setProfileNotice(null);
     setProfileError(null);
@@ -115,8 +140,9 @@ export default function CreatorProfilePage() {
         display_name: editName.trim(),
         bio: editBio.trim(),
       });
+      if (unmountedRef.current) return;
       setProfile((prev) =>
-        prev
+        prev && prev.user_id === targetId
           ? {
               ...prev,
               display_name: updated.display_name,
@@ -127,9 +153,13 @@ export default function CreatorProfilePage() {
       setProfileNotice('Đã lưu hồ sơ Producer.');
       void refreshAuth();
     } catch (err) {
-      setProfileError(err instanceof ApiError ? err.detail : 'Không thể lưu hồ sơ Producer.');
+      if (!unmountedRef.current) {
+        setProfileError(err instanceof ApiError ? err.detail : 'Không thể lưu hồ sơ Producer.');
+      }
     } finally {
-      setSavingProfile(false);
+      if (!unmountedRef.current) {
+        setSavingProfile(false);
+      }
     }
   };
 
@@ -191,7 +221,7 @@ export default function CreatorProfilePage() {
               return (
                 <article
                   key={c.user_id}
-                  className="flex flex-col justify-between rounded-2xl border border-white/10 bg-[#16191f] p-4 transition hover:border-amber-400/40"
+                  className="flex min-w-0 flex-col justify-between rounded-2xl border border-white/10 bg-[#16191f] p-4 transition hover:border-amber-400/40"
                 >
                   <div className="space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
@@ -262,14 +292,14 @@ export default function CreatorProfilePage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
-      <div className="flex items-center gap-2 text-xs text-slate-300">
-        <Link to="/share" className="inline-flex items-center gap-1 hover:text-amber-300">
+      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
+        <Link to="/share" className="inline-flex shrink-0 items-center gap-1 hover:text-amber-300">
           <ArrowLeft className="h-3.5 w-3.5" /> Demo Showcase
         </Link>
         <span className="text-slate-600">/</span>
-        <Link to="/creators" className="hover:text-amber-300">Producers</Link>
+        <Link to="/creators" className="shrink-0 hover:text-amber-300">Producers</Link>
         <span className="text-slate-600">/</span>
-        <span className="font-semibold text-white">{profile.display_name}</span>
+        <span className="min-w-0 truncate font-semibold text-white">{profile.display_name}</span>
       </div>
 
       {profileError && (
@@ -416,7 +446,7 @@ export default function CreatorProfilePage() {
               return (
               <article
                 key={item.share_slug}
-                className={`group flex flex-col justify-between rounded-2xl border bg-[#16191f] p-4 transition ${
+                className={`group flex min-w-0 flex-col justify-between rounded-2xl border bg-[#16191f] p-4 transition ${
                   isCardPlaying ? 'border-amber-400/75' : 'border-white/10 hover:border-amber-400/50'
                 }`}
               >

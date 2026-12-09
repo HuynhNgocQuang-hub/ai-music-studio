@@ -14,7 +14,7 @@ WORKER_DIR = Path(__file__).resolve().parents[1]
 if str(WORKER_DIR) not in sys.path:
     sys.path.insert(0, str(WORKER_DIR))
 
-from app.schemas import MasteringSettings, MidiNote, ProjectState, TrackState
+from app.schemas import AudioClip, AutotuneSettings, MasteringSettings, MidiNote, ProjectState, TrackState
 from app.services.exporter import peak_dbfs
 from app.services.renderer import apply_master_bus_fx, render_project_mix
 
@@ -82,10 +82,26 @@ def test_mastering_settings_fx_bounds_reject_nan_and_out_of_range() -> None:
         {"master_warmth": 1.5},
         {"master_warmth": math.nan},
         {"limiter_ceiling_db": math.nan},
+        {"limiter_ceiling_db": -25.0},
     ]
     for kwargs in invalid_cases:
         with pytest.raises(ValidationError):
             MasteringSettings(**kwargs)
+
+
+def test_schema_contract_parity_defaults_and_normalization() -> None:
+    """AudioClip.id defaults to None, trim_end_sec >= 0, AutotuneSettings normalizes case, ceiling clamps <= -1."""
+    clip = AudioClip(source="mem://raw/test.wav")
+    assert clip.id is None
+    with pytest.raises(ValidationError):
+        AudioClip(source="mem://raw/test.wav", trim_end_sec=-0.1)
+
+    at = AutotuneSettings(enabled=True, preset="BALANCED", scale="Pentatonic_Major")
+    assert at.preset == "balanced"
+    assert at.scale == "pentatonic_major"
+
+    clamped_master = MasteringSettings(limiter_ceiling_db=0.0)
+    assert clamped_master.limiter_ceiling_db == -1.0
 
 
 def test_apply_master_bus_fx_processes_stereo_signal_finitely() -> None:

@@ -33,7 +33,7 @@ import {
 } from '@/lib/storage/indexeddb';
 import { useAuth } from '@/components/providers/AuthProvider';
 import { useProjectSession } from '@/components/providers/ProjectProvider';
-import type { ProjectSummary } from '@/types/project';
+import type { ProjectState, ProjectSummary } from '@/types/project';
 
 const GENRES = ['', 'Pop', 'Ballad', 'Lo-fi', 'R&B', 'Hip-hop', 'EDM', 'Acoustic', 'Rock'];
 
@@ -46,8 +46,14 @@ function formatBytes(bytes: number): string {
 export default function LibraryPage() {
   const navigate = useNavigate();
   const { authenticated, user } = useAuth();
-  const { acceptRestoreDraft, loadProjectIntoSession, discardDraftById, clearLocalDrafts } =
-    useProjectSession();
+  const {
+    project,
+    acceptRestoreDraft,
+    loadProjectIntoSession,
+    discardDraftById,
+    clearLocalDrafts,
+    resetProject,
+  } = useProjectSession();
 
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -69,12 +75,23 @@ export default function LibraryPage() {
     totalBytes: 0,
   });
   const [importing, setImporting] = useState(false);
+  const [busyProjectId, setBusyProjectId] = useState<string | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const reqSeqRef = useRef(0);
+  const unmountedRef = useRef(false);
+  const actionBusyRef = useRef(false);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
 
   const refreshLocalDrafts = useCallback(async () => {
     try {
       const [all, usage] = await Promise.all([listDrafts(), getStorageUsageBytes()]);
+      if (unmountedRef.current) return;
       setDrafts(all);
       setStorageInfo(usage);
     } catch {
@@ -88,12 +105,12 @@ export default function LibraryPage() {
     setRemoteError(null);
     try {
       const res = await listProjects({ page, limit, search: debouncedSearch, genre, scope });
-      if (seq !== reqSeqRef.current) return;
+      if (unmountedRef.current || seq !== reqSeqRef.current) return;
       setRemoteItems(res.items || []);
       setTotalRemote(res.total || 0);
       setTotalPages(Math.max(1, res.total_pages || 1));
     } catch (err) {
-      if (seq !== reqSeqRef.current) return;
+      if (unmountedRef.current || seq !== reqSeqRef.current) return;
       setRemoteItems([]);
       setRemoteError(
         err instanceof ApiError
@@ -101,7 +118,7 @@ export default function LibraryPage() {
           : 'Backend ngoại tuyến — đang hiển thị các session lưu cục bộ.'
       );
     } finally {
-      if (seq === reqSeqRef.current) {
+      if (!unmountedRef.current && seq === reqSeqRef.current) {
         setLoadingRemote(false);
       }
     }
@@ -125,34 +142,54 @@ export default function LibraryPage() {
   }, [fetchRemoteProjects]);
 
   const handleOpenRemoteProject = async (projectId: string) => {
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
+    setBusyProjectId(projectId);
     setRemoteError(null);
     try {
       const state = await getProject(projectId);
+      if (unmountedRef.current) return;
       loadProjectIntoSession(state, { dirty: false });
       navigate(`/studio/${encodeURIComponent(projectId)}`);
     } catch (err) {
-      setRemoteError(
-        err instanceof Error ? err.message : `Không thể tải dự án ${projectId} từ máy chủ.`
-      );
+      if (!unmountedRef.current) {
+        setRemoteError(
+          err instanceof Error ? err.message : `Không thể tải dự án ${projectId} từ máy chủ.`
+        );
+      }
+    } finally {
+      actionBusyRef.current = false;
+      if (!unmountedRef.current) {
+        setBusyProjectId(null);
+      }
     }
   };
 
   const handleImportAimusic = async (file: File) => {
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setImporting(true);
     setRemoteError(null);
     try {
       const state = await importAimusic(file);
+      if (unmountedRef.current) return;
       loadProjectIntoSession(state, { dirty: false });
       navigate(`/studio/${encodeURIComponent(state.project_id)}`);
     } catch (err) {
-      setRemoteError(err instanceof ApiError ? err.detail : 'Không thể nạp file .aimusic');
+      if (!unmountedRef.current) {
+        setRemoteError(err instanceof ApiError ? err.detail : 'Không thể nạp file .aimusic');
+      }
     } finally {
-      setImporting(false);
+      actionBusyRef.current = false;
+      if (!unmountedRef.current) {
+        setImporting(false);
+      }
     }
   };
 
   const handleClearDrafts = async () => {
     await clearLocalDrafts();
+    if (unmountedRef.current) return;
     await refreshLocalDrafts();
   };
 
@@ -164,47 +201,92 @@ export default function LibraryPage() {
   };
 
   const handleDeleteRemoteProject = async (projectId: string) => {
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
+    setBusyProjectId(projectId);
     setConfirmDeleteKey(null);
     try {
       await deleteProject(projectId);
       await discardDraftById(projectId).catch(() => {});
+      if (project.project_id === projectId) {
+        resetProject();
+      }
+      if (unmountedRef.current) return;
       await Promise.all([fetchRemoteProjects(), refreshLocalDrafts()]);
     } catch (err) {
-      setRemoteError(err instanceof ApiError ? err.detail : 'Không thể xóa session trên máy chủ.');
+      if (!unmountedRef.current) {
+        setRemoteError(err instanceof ApiError ? err.detail : 'Không thể xóa session trên máy chủ.');
+      }
+    } finally {
+      actionBusyRef.current = false;
+      if (!unmountedRef.current) {
+        setBusyProjectId(null);
+      }
     }
   };
 
   const handleUnpublishRemoteProject = async (projectId: string) => {
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
+    setBusyProjectId(projectId);
     try {
       await unpublishProject(projectId);
+      if (unmountedRef.current) return;
       await fetchRemoteProjects();
     } catch (err) {
-      setRemoteError(err instanceof ApiError ? err.detail : 'Không thể thu hồi trạng thái Public.');
+      if (!unmountedRef.current) {
+        setRemoteError(err instanceof ApiError ? err.detail : 'Không thể thu hồi trạng thái Public.');
+      }
+    } finally {
+      actionBusyRef.current = false;
+      if (!unmountedRef.current) {
+        setBusyProjectId(null);
+      }
     }
   };
 
   const handleDuplicateRemoteProject = async (projectId: string) => {
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
+    setBusyProjectId(projectId);
+    setRemoteError(null);
     try {
       const src = await getProject(projectId);
+      if (unmountedRef.current) return;
       const copyId = `proj_${Date.now()}`;
       const copyTitle = `${src.title || src.project_id} (Copy)`;
-      const dup = {
+      const dup: ProjectState = {
         ...src,
         project_id: copyId,
         title: copyTitle,
         version: 1,
         owner_id: authenticated ? user.user_id : 'guest',
-        visibility: 'private' as const,
+        visibility: 'private',
         share_slug: null,
         published_at: null,
-        source: 'draft' as const,
+        source: 'draft',
         config: { ...src.config, title: copyTitle },
       };
-      const saved = await syncProject(copyId, dup).catch(() => dup);
-      loadProjectIntoSession(saved, { dirty: true });
+      let syncedOk = false;
+      let saved: ProjectState = dup;
+      try {
+        saved = await syncProject(copyId, dup);
+        syncedOk = true;
+      } catch {
+        syncedOk = false;
+      }
+      if (unmountedRef.current) return;
+      loadProjectIntoSession(saved, { dirty: !syncedOk });
       navigate(`/studio/${encodeURIComponent(saved.project_id)}`);
     } catch (err) {
-      setRemoteError(err instanceof ApiError ? err.detail : 'Không thể nhân bản session.');
+      if (!unmountedRef.current) {
+        setRemoteError(err instanceof ApiError ? err.detail : 'Không thể nhân bản session.');
+      }
+    } finally {
+      actionBusyRef.current = false;
+      if (!unmountedRef.current) {
+        setBusyProjectId(null);
+      }
     }
   };
 
@@ -398,9 +480,9 @@ export default function LibraryPage() {
               {filteredDrafts.map((d) => (
                 <div
                   key={d.project_id}
-                  className="flex flex-col justify-between rounded-lg border border-white/10 bg-[#181b22] p-3.5"
+                  className="flex min-w-0 flex-col justify-between rounded-lg border border-white/10 bg-[#181b22] p-3.5"
                 >
-                  <div>
+                  <div className="min-w-0">
                     <div className="flex items-center justify-between gap-2">
                       <span className="rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
                         Local Draft
@@ -411,16 +493,19 @@ export default function LibraryPage() {
                             type="button"
                             onClick={() => {
                               setConfirmDeleteKey(null);
+                              if (project.project_id === d.project_id) {
+                                resetProject();
+                              }
                               void discardDraftById(d.project_id).then(refreshLocalDrafts);
                             }}
-                            className="rounded bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-rose-400"
+                            className="inline-flex min-h-[28px] items-center rounded bg-rose-500 px-2 py-1 text-[10px] font-bold text-white hover:bg-rose-400"
                           >
                             Xóa
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteKey(null)}
-                            className="rounded border border-white/15 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-white/10"
+                            className="inline-flex min-h-[28px] items-center rounded border border-white/15 px-2 py-1 text-[10px] text-slate-300 hover:bg-white/10"
                           >
                             Hủy
                           </button>
@@ -430,7 +515,7 @@ export default function LibraryPage() {
                           type="button"
                           onClick={() => setConfirmDeleteKey(`draft:${d.project_id}`)}
                           aria-label={`Xóa ${d.state.title || d.project_id}`}
-                          className="text-slate-500 hover:text-rose-400"
+                          className="inline-flex min-h-[28px] min-w-[28px] items-center justify-center rounded text-slate-400 hover:bg-rose-500/20 hover:text-rose-400"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -439,7 +524,7 @@ export default function LibraryPage() {
                     <h3 className="mt-2 truncate text-sm font-bold text-white">
                       {d.state.title || d.project_id}
                     </h3>
-                    <p className="mt-0.5 text-xs text-slate-400 tabular-nums">
+                    <p className="mt-0.5 truncate text-xs text-slate-400 tabular-nums">
                       {d.state.config.genre} • {d.state.analysis.bpm} BPM • {d.state.analysis.detected_key}{' '}
                       {d.state.analysis.detected_scale}
                     </p>
@@ -452,7 +537,7 @@ export default function LibraryPage() {
                         acceptRestoreDraft(d);
                         navigate(`/studio/${encodeURIComponent(d.project_id)}`);
                       }}
-                      className="inline-flex items-center gap-1 rounded bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-500 hover:text-slate-950"
+                      className="inline-flex min-h-[28px] items-center gap-1 rounded bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-500 hover:text-slate-950"
                     >
                       <SlidersHorizontal className="h-3 w-3" /> Mở DAW
                     </button>
@@ -489,11 +574,11 @@ export default function LibraryPage() {
               return (
               <div
                 key={item.project_id}
-                className="flex flex-col justify-between rounded-lg border border-white/10 bg-[#181b22] p-3.5"
+                className="flex min-w-0 flex-col justify-between rounded-lg border border-white/10 bg-[#181b22] p-3.5"
               >
-                <div>
+                <div className="min-w-0">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                       <span className="rounded bg-sky-500/15 px-2 py-0.5 text-[10px] font-bold text-sky-300">
                         {item.owner_id && item.owner_id.startsWith('u_')
                           ? isMine
@@ -508,7 +593,7 @@ export default function LibraryPage() {
                             e.preventDefault();
                             navigate(`/share/${encodeURIComponent(item.share_slug!)}`);
                           }}
-                          className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300 hover:bg-emerald-500/25"
+                          className="inline-flex min-h-[24px] items-center gap-1 rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300 hover:bg-emerald-500/25"
                           title="Mở trang Demo công khai"
                         >
                           <Radio className="h-2.5 w-2.5" /> Public
@@ -516,23 +601,25 @@ export default function LibraryPage() {
                         </a>
                       )}
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex shrink-0 items-center gap-1">
                       <button
                         type="button"
+                        disabled={busyProjectId !== null}
                         onClick={() => void handleDuplicateRemoteProject(item.project_id)}
                         aria-label={`Nhân bản ${item.title || item.project_id}`}
                         title={isMine ? 'Nhân bản thành session mới' : 'Remix thành session của bạn'}
-                        className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-sky-300"
+                        className="inline-flex min-h-[28px] min-w-[28px] items-center justify-center rounded text-slate-400 hover:bg-white/10 hover:text-sky-300 disabled:opacity-40"
                       >
                         <Copy className="h-3.5 w-3.5" />
                       </button>
                       {isMine && item.visibility === 'public' && item.share_slug && (
                         <button
                           type="button"
+                          disabled={busyProjectId !== null}
                           onClick={() => void handleUnpublishRemoteProject(item.project_id)}
                           aria-label={`Ẩn Share ${item.title || item.project_id}`}
                           title="Thu hồi link Public (chuyển về Private)"
-                          className="rounded border border-amber-400/30 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/15"
+                          className="inline-flex min-h-[28px] items-center rounded border border-amber-400/30 px-2 py-0.5 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/15 disabled:opacity-40"
                         >
                           Ẩn Share
                         </button>
@@ -541,15 +628,16 @@ export default function LibraryPage() {
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
+                            disabled={busyProjectId !== null}
                             onClick={() => void handleDeleteRemoteProject(item.project_id)}
-                            className="rounded bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-rose-400"
+                            className="inline-flex min-h-[28px] items-center rounded bg-rose-500 px-2 py-1 text-[10px] font-bold text-white hover:bg-rose-400 disabled:opacity-40"
                           >
                             Xóa
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteKey(null)}
-                            className="rounded border border-white/15 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-white/10"
+                            className="inline-flex min-h-[28px] items-center rounded border border-white/15 px-2 py-1 text-[10px] text-slate-300 hover:bg-white/10"
                           >
                             Hủy
                           </button>
@@ -557,10 +645,11 @@ export default function LibraryPage() {
                       ) : (
                         <button
                           type="button"
+                          disabled={busyProjectId !== null}
                           onClick={() => setConfirmDeleteKey(`remote:${item.project_id}`)}
                           aria-label={`Xóa session ${item.title || item.project_id}`}
                           title="Xóa session khỏi máy chủ"
-                          className="rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
+                          className="inline-flex min-h-[28px] min-w-[28px] items-center justify-center rounded text-slate-400 hover:bg-rose-500/20 hover:text-rose-300 disabled:opacity-40"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -570,7 +659,7 @@ export default function LibraryPage() {
                   <h3 className="mt-2 truncate text-sm font-bold text-white">
                     {item.title || item.project_id}
                   </h3>
-                  <p className="mt-0.5 text-xs text-slate-400 tabular-nums">
+                  <p className="mt-0.5 truncate text-xs text-slate-400 tabular-nums">
                     {item.genre || 'Pop'} • {item.bpm || 100} BPM • {item.key || 'C'}{' '}
                     {item.scale || 'major'}
                   </p>
@@ -581,10 +670,12 @@ export default function LibraryPage() {
                   </span>
                   <button
                     type="button"
+                    disabled={busyProjectId !== null}
                     onClick={() => void handleOpenRemoteProject(item.project_id)}
-                    className="inline-flex items-center gap-1 rounded bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-500 hover:text-slate-950"
+                    className="inline-flex min-h-[28px] items-center gap-1 rounded bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-500 hover:text-slate-950 disabled:opacity-40"
                   >
-                    <SlidersHorizontal className="h-3 w-3" /> Mở DAW
+                    <SlidersHorizontal className="h-3 w-3" />{' '}
+                    {busyProjectId === item.project_id ? 'Đang mở...' : 'Mở DAW'}
                   </button>
                 </div>
               </div>

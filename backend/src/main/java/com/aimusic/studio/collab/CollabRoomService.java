@@ -16,7 +16,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * In-memory WebSocket room coordinator for realtime Studio collaboration:
@@ -26,6 +29,7 @@ import java.util.concurrent.atomic.AtomicLong;
 @Service
 public class CollabRoomService {
 
+    private static final Pattern VALID_CLIENT_ID = Pattern.compile("^[A-Za-z0-9_-]{3,64}$");
     private static final String[] PEER_COLORS = {
             "#f59e0b", "#10b981", "#38bdf8", "#a855f7", "#fb7185", "#2dd4bf"
     };
@@ -113,10 +117,17 @@ public class CollabRoomService {
     }
 
     private final ConcurrentHashMap<String, RoomState> roomsByProject = new ConcurrentHashMap<>();
+    private final List<Consumer<String>> roomCloseListeners = new CopyOnWriteArrayList<>();
     private final ObjectMapper objectMapper;
 
     public CollabRoomService(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
+    }
+
+    public void onRoomClosed(Consumer<String> listener) {
+        if (listener != null) {
+            roomCloseListeners.add(listener);
+        }
     }
 
     public RoomState openOrGetRoom(String projectId, String ownerId) {
@@ -165,6 +176,12 @@ public class CollabRoomService {
                 }
             }
         }
+        for (Consumer<String> listener : roomCloseListeners) {
+            try {
+                listener.accept(projectId);
+            } catch (Exception ignored) {
+            }
+        }
         return true;
     }
 
@@ -178,11 +195,13 @@ public class CollabRoomService {
             WebSocketSession wsSession
     ) {
         RoomState room = openOrGetRoom(projectId, ownerId);
-        String color = PEER_COLORS[Math.floorMod((userId + clientId).hashCode(), PEER_COLORS.length)];
+        String effectiveClientId = resolveUniqueClientId(room, clientId, userId, wsSession.getId());
+        String effectiveUserId = userId != null ? userId : "guest";
+        String color = PEER_COLORS[Math.floorMod((effectiveUserId + effectiveClientId).hashCode(), PEER_COLORS.length)];
         PeerPresence peer = new PeerPresence(
                 wsSession.getId(),
-                clientId,
-                userId,
+                effectiveClientId,
+                effectiveUserId,
                 (displayName != null && !displayName.isBlank()) ? displayName : "Producer",
                 role != null ? role : "guest",
                 color,
@@ -190,6 +209,26 @@ public class CollabRoomService {
         );
         room.peers.put(wsSession.getId(), peer);
         return peer;
+    }
+
+    private static String resolveUniqueClientId(RoomState room, String requestedClientId, String userId, String sessionId) {
+        String candidate = requestedClientId != null ? requestedClientId.trim() : "";
+        boolean valid = VALID_CLIENT_ID.matcher(candidate).matches();
+        boolean collidesPeer = valid && room.peers.values().stream()
+                .anyMatch(p -> candidate.equals(p.clientId) && !sessionId.equals(p.sessionId));
+        String safeUserId = userId != null ? userId : "guest";
+        boolean collidesLock = valid && room.trackLocks.values().stream()
+                .anyMatch(l -> candidate.equals(l.clientId()) && !safeUserId.equals(l.userId()));
+        if (valid && !collidesPeer && !collidesLock) {
+            return candidate;
+        }
+        String generated;
+        do {
+            generated = "cli_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+            final String check = generated;
+            collidesPeer = room.peers.values().stream().anyMatch(p -> check.equals(p.clientId));
+        } while (collidesPeer);
+        return generated;
     }
 
     public synchronized Optional<RoomState> leavePeer(String projectId, String sessionId) {

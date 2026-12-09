@@ -258,7 +258,9 @@ export function subscribeJobEvents(
   onEvent: (event: JobSSEEvent) => void,
   onTransportError?: (err: unknown) => void
 ): () => void {
-  const url = `${getApiBaseUrl()}/api/jobs/${encodeURIComponent(jobId)}/events`;
+  const token = getAuthToken();
+  const baseUrl = `${getApiBaseUrl()}/api/jobs/${encodeURIComponent(jobId)}/events`;
+  const url = token ? `${baseUrl}?token=${encodeURIComponent(token)}` : baseUrl;
   const source = new EventSource(url);
   let closed = false;
 
@@ -586,16 +588,20 @@ export async function streamCoachChat(
   );
 }
 
-export async function chatWithCoachAudio(params: {
-  project_id: string;
-  message: string;
-  mode?: CoachAssistantMode;
-  route?: string;
-  history?: Array<{ role: string; content: string; timestamp?: string }>;
-  project_state?: ProjectState;
-  file?: Blob;
-  filename?: string;
-}): Promise<CoachChatResponse> {
+export async function chatWithCoachAudio(
+  params: {
+    project_id: string;
+    message: string;
+    mode?: CoachAssistantMode;
+    route?: string;
+    history?: Array<{ role: string; content: string; timestamp?: string }>;
+    project_state?: ProjectState;
+    file?: Blob;
+    filename?: string;
+    signal?: AbortSignal;
+  },
+  signal?: AbortSignal
+): Promise<CoachChatResponse> {
   const form = new FormData();
   form.append('project_id', params.project_id);
   form.append('message', params.message);
@@ -613,6 +619,7 @@ export async function chatWithCoachAudio(params: {
   return requestJson<CoachChatResponse>('/api/coach/chat/audio', {
     method: 'POST',
     body: form,
+    signal: signal ?? params.signal,
   });
 }
 

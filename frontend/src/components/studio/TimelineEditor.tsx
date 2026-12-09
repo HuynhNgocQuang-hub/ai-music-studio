@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Copy,
@@ -267,6 +267,7 @@ export default function TimelineEditor({
   getClipDurationSec,
   onNotice,
 }: TimelineEditorProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const textureInputRef = useRef<HTMLInputElement | null>(null);
   const suppressClickUntilRef = useRef<number>(0);
   const engine = useMemo(() => getAudioEngine(), []);
@@ -580,30 +581,34 @@ export default function TimelineEditor({
     onNotice(`Đã nhân bản clip tại Bar ${nextStartBar}.`);
   };
 
-  const handleDeleteClip = (trackId: 'vocal' | 'texture', clipId: string) => {
-    if (project.tracks[trackId]?.locked) {
-      onNotice(`Track ${trackId} đang bị khóa (Locked). Hãy mở khóa trước khi xóa clip.`);
-      return;
-    }
-    onMutateWithUndo((prev) => {
-      const tr = prev.tracks[trackId] as AudioTrackState | undefined;
-      if (!tr || tr.type !== 'audio' || tr.locked) return prev;
-      return {
-        ...prev,
-        tracks: {
-          ...prev.tracks,
-          [trackId]: { ...tr, clips: tr.clips.filter((c) => c.id !== clipId) },
-        },
-      };
-    });
-    if (selectedClipRef?.clipId === clipId) {
-      setSelectedClipRef(null);
-    }
-  };
+  const handleDeleteClip = useCallback(
+    (trackId: 'vocal' | 'texture', clipId: string) => {
+      if (project.tracks[trackId]?.locked) {
+        onNotice(`Track ${trackId} đang bị khóa (Locked). Hãy mở khóa trước khi xóa clip.`);
+        return;
+      }
+      onMutateWithUndo((prev) => {
+        const tr = prev.tracks[trackId] as AudioTrackState | undefined;
+        if (!tr || tr.type !== 'audio' || tr.locked) return prev;
+        return {
+          ...prev,
+          tracks: {
+            ...prev.tracks,
+            [trackId]: { ...tr, clips: tr.clips.filter((c) => c.id !== clipId) },
+          },
+        };
+      });
+      if (selectedClipRef?.clipId === clipId) {
+        setSelectedClipRef(null);
+      }
+    },
+    [project.tracks, onMutateWithUndo, onNotice, selectedClipRef]
+  );
 
   useEffect(() => {
     if (!selectedClipRef) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.key !== 'Delete' && e.key !== 'Backspace') return;
       const target = e.target as HTMLElement | null;
       if (
@@ -615,12 +620,21 @@ export default function TimelineEditor({
       ) {
         return;
       }
+      const activeEl = document.activeElement;
+      if (
+        activeEl &&
+        activeEl !== document.body &&
+        containerRef.current &&
+        !containerRef.current.contains(activeEl)
+      ) {
+        return;
+      }
       e.preventDefault();
       handleDeleteClip(selectedClipRef.trackId, selectedClipRef.clipId);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectedClipRef]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selectedClipRef, handleDeleteClip]);
 
   const handleSplitClipAtClientX = (
     e: React.MouseEvent<HTMLDivElement>,
@@ -705,18 +719,25 @@ export default function TimelineEditor({
   const handleAddSection = () => {
     const last = project.song_structure.sections[project.song_structure.sections.length - 1];
     const startBar = last ? last.start_bar + last.bars : 1;
+    if (startBar > 256) {
+      onNotice('Đã đạt giới hạn tối đa 256 bars cho Arrangement.');
+      return;
+    }
     const newSec: SongSection = {
       name: 'Bridge',
       start_bar: startBar,
-      bars: 4,
+      bars: Math.min(4, 256 - startBar + 1),
       energy: 0.75,
     };
     onMutateWithUndo((prev) => {
       const nextSections = [...prev.song_structure.sections, newSec];
-      const maxEnd = Math.max(
-        4,
-        prev.song_structure.total_bars,
-        ...nextSections.map((s) => s.start_bar + s.bars - 1)
+      const maxEnd = Math.min(
+        256,
+        Math.max(
+          4,
+          prev.song_structure.total_bars,
+          ...nextSections.map((s) => s.start_bar + s.bars - 1)
+        )
       );
       return {
         ...prev,
@@ -734,14 +755,16 @@ export default function TimelineEditor({
     if (editingSectionIdx === null || !sectionDraft) return;
     onMutateWithUndo((prev) => {
       const nextSections = [...prev.song_structure.sections];
+      const clampedStart = Math.max(1, Math.min(256, Math.round(sectionDraft.start_bar)));
+      const clampedBars = Math.max(1, Math.min(256 - clampedStart + 1, Math.round(sectionDraft.bars)));
       nextSections[editingSectionIdx] = {
         ...sectionDraft,
-        start_bar: Math.max(1, Math.round(sectionDraft.start_bar)),
-        bars: Math.max(1, Math.round(sectionDraft.bars)),
+        start_bar: clampedStart,
+        bars: clampedBars,
       };
       const maxEnd = nextSections.length
-        ? Math.max(4, ...nextSections.map((s) => s.start_bar + s.bars - 1))
-        : prev.song_structure.total_bars;
+        ? Math.min(256, Math.max(4, ...nextSections.map((s) => s.start_bar + s.bars - 1)))
+        : Math.min(256, prev.song_structure.total_bars);
       return {
         ...prev,
         song_structure: {
@@ -760,8 +783,8 @@ export default function TimelineEditor({
     onMutateWithUndo((prev) => {
       const nextSections = prev.song_structure.sections.filter((_, i) => i !== idx);
       const maxEnd = nextSections.length
-        ? Math.max(4, ...nextSections.map((s) => s.start_bar + s.bars - 1))
-        : prev.song_structure.total_bars;
+        ? Math.min(256, Math.max(4, ...nextSections.map((s) => s.start_bar + s.bars - 1)))
+        : Math.min(256, prev.song_structure.total_bars);
       return {
         ...prev,
         song_structure: {
@@ -834,7 +857,27 @@ export default function TimelineEditor({
     project.audio_assets.raw_input_ref;
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-white/10 bg-[#16191f]">
+    <div
+      ref={containerRef}
+      tabIndex={-1}
+      onPointerDownCapture={(e) => {
+        const el = e.target as HTMLElement | null;
+        if (
+          el &&
+          (el.tagName === 'INPUT' ||
+            el.tagName === 'TEXTAREA' ||
+            el.tagName === 'SELECT' ||
+            el.tagName === 'BUTTON' ||
+            el.isContentEditable)
+        ) {
+          return;
+        }
+        if (containerRef.current && !containerRef.current.contains(document.activeElement)) {
+          containerRef.current.focus({ preventScroll: true });
+        }
+      }}
+      className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-white/10 bg-[#16191f] focus:outline-none"
+    >
       <label htmlFor="timeline-texture-upload" className="sr-only">
         Tải lên mẫu âm thanh Texture
       </label>
@@ -1079,10 +1122,13 @@ export default function TimelineEditor({
               name="sectionStartBar"
               type="number"
               min={1}
-              max={totalBars}
+              max={256}
               value={sectionDraft.start_bar}
               onChange={(e) =>
-                setSectionDraft({ ...sectionDraft, start_bar: Number(e.target.value) || 1 })
+                setSectionDraft({
+                  ...sectionDraft,
+                  start_bar: Math.max(1, Math.min(256, Number(e.target.value) || 1)),
+                })
               }
               className="w-12 rounded border border-white/15 bg-[#0b0d11] px-1 py-0.5 text-center font-mono text-white"
             />
@@ -1094,10 +1140,13 @@ export default function TimelineEditor({
               name="sectionLengthBars"
               type="number"
               min={1}
-              max={totalBars}
+              max={256}
               value={sectionDraft.bars}
               onChange={(e) =>
-                setSectionDraft({ ...sectionDraft, bars: Number(e.target.value) || 1 })
+                setSectionDraft({
+                  ...sectionDraft,
+                  bars: Math.max(1, Math.min(256, Number(e.target.value) || 1)),
+                })
               }
               className="w-12 rounded border border-white/15 bg-[#0b0d11] px-1 py-0.5 text-center font-mono text-white"
             />

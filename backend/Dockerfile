@@ -8,9 +8,13 @@ RUN mvn package -DskipTests -B
 FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
 
-RUN apk add --no-cache curl
+RUN apk add --no-cache curl \
+    && addgroup -S aimusic && adduser -S -G aimusic aimusic \
+    && mkdir -p /app/data && chown -R aimusic:aimusic /app
 
-COPY --from=builder /build/target/*.jar app.jar
+COPY --from=builder --chown=aimusic:aimusic /build/target/*.jar app.jar
+
+USER aimusic
 
 EXPOSE 8000
 

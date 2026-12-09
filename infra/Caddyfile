@@ -5,6 +5,14 @@
 localhost:443, 127.0.0.1:443 {
 	tls internal
 
+	header {
+		defer
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		?X-Content-Type-Options "nosniff"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		?X-Frame-Options "SAMEORIGIN"
+	}
+
 	@api path /api/*
 	handle @api {
 		reverse_proxy backend:8000 {
@@ -18,6 +26,7 @@ localhost:443, 127.0.0.1:443 {
 	}
 
 	handle {
+		header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; media-src 'self' blob: data:; connect-src 'self' ws: wss: http://localhost:8000 http://127.0.0.1:8000 https://localhost:8443 https://127.0.0.1:8443; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
 		reverse_proxy {$FRONTEND_UPSTREAM:host.docker.internal:3000}
 	}
 }

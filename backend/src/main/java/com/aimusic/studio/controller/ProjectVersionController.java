@@ -91,6 +91,7 @@ public class ProjectVersionController {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Malformed project state payload for checkpoint.");
             }
         }
+        projectAccess.requireProjectAudioRefsAccess(target, projectId);
 
         int existingCount = versionRepo.listProjectVersions(projectId).size();
         String rawLabel = body != null && body.get("label") instanceof String s ? s.trim() : "";

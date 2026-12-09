@@ -88,17 +88,17 @@ public class AutotuneSettings {
 
     public double getRetuneSpeedMs() { return retuneSpeedMs; }
     public void setRetuneSpeedMs(double retuneSpeedMs) {
-        this.retuneSpeedMs = Math.max(0.0, Math.min(200.0, retuneSpeedMs));
+        this.retuneSpeedMs = Double.isFinite(retuneSpeedMs) ? Math.max(0.0, Math.min(200.0, retuneSpeedMs)) : 35.0;
     }
 
     public double getHumanize() { return humanize; }
     public void setHumanize(double humanize) {
-        this.humanize = Math.max(0.0, Math.min(1.0, humanize));
+        this.humanize = Double.isFinite(humanize) ? Math.max(0.0, Math.min(1.0, humanize)) : 0.6;
     }
 
     public double getMixPercent() { return mixPercent; }
     public void setMixPercent(double mixPercent) {
-        this.mixPercent = Math.max(0.0, Math.min(100.0, mixPercent));
+        this.mixPercent = Double.isFinite(mixPercent) ? Math.max(0.0, Math.min(100.0, mixPercent)) : 100.0;
     }
 
     public boolean isAutoFollowProjectKey() { return autoFollowProjectKey; }

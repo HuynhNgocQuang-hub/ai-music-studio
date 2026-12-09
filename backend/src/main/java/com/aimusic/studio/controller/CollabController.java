@@ -129,11 +129,17 @@ public class CollabController {
         }
         int barNumber = body.get("bar_number") instanceof Number n ? Math.max(1, Math.min(256, n.intValue())) : 1;
         String trackId = body.get("track_id") instanceof String t && !t.isBlank() ? t.trim() : null;
+        if (trackId != null && trackId.length() > 64) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "track_id must not exceed 64 characters.");
+        }
 
         UserPrincipal caller = AuthContextHolder.get();
         String authorId = caller.isGuest() ? "guest" : caller.userId();
         String customName = body.get("author_name") instanceof String an && !an.isBlank() ? an.trim() : null;
         String authorName = caller.isGuest() ? (customName != null ? customName : "Guest Studio") : caller.displayName();
+        if (authorName.length() > 120) {
+            authorName = authorName.substring(0, 120);
+        }
 
         CloudDatabaseService.StudioBarCommentRecord rec = cloudDb.addStudioBarComment(
                 projectId, barNumber, trackId, authorId, authorName, text

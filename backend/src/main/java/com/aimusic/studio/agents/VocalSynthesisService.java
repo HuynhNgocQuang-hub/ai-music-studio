@@ -97,11 +97,9 @@ public class VocalSynthesisService {
                 int timeout = LlmContextHolder.getEffectiveTimeoutSeconds(75);
                 GeminiProviderClient.AudioResult lyriaRes = geminiClient.generateMusicWithLyria(lyriaPrompt, apiKey, timeout);
                 if (lyriaRes != null && lyriaRes.audioBytes() != null && lyriaRes.audioBytes().length > 64) {
-                    String ext = lyriaRes.mimeType() != null && lyriaRes.mimeType().contains("wav") ? "wav" : "mp3";
-                    byte[] audioBytes = "wav".equals(ext)
-                            ? normalizeToProjectRate(lyriaRes.audioBytes(), state.getAnalysis())
-                            : lyriaRes.audioBytes();
-                    String ref = "mem://ai_song/" + state.getProjectId() + "_lyria." + ext;
+                    byte[] audioBytes = normalizeToProjectRate(
+                            lyriaRes.audioBytes(), state.getAnalysis(), lyriaRes.mimeType());
+                    String ref = "mem://ai_song/" + state.getProjectId() + "_lyria.wav";
                     persistAudioBytes(ref, audioBytes);
 
                     TrackState texture = state.getTracks().computeIfAbsent("texture", k -> TrackState.audioTrack(0.92, 0.0));
@@ -168,7 +166,7 @@ public class VocalSynthesisService {
                 if (tts == null || tts.audioBytes() == null || tts.audioBytes().length <= 44) {
                     continue;
                 }
-                byte[] resampledWav = normalizeToProjectRate(tts.audioBytes(), state.getAnalysis());
+                byte[] resampledWav = normalizeToProjectRate(tts.audioBytes(), state.getAnalysis(), tts.mimeType());
                 JavaAudioFallbackService.DecodedWav decoded = audioFallback.decodeWavBytes(resampledWav);
                 double durSec = decoded.sampleRate() > 0
                         ? (double) decoded.mono().length / decoded.sampleRate() : 4.0;
@@ -178,7 +176,13 @@ public class VocalSynthesisService {
                 persistAudioBytes(audioRef, resampledWav);
 
                 AudioClip clip = new AudioClip(clipId, audioRef, plan.startBar(), 0.0);
-                double clippedEnd = Math.min(durSec, plan.maxDurationSec());
+                int totalBars = state.getSongStructure() != null && state.getSongStructure().getTotalBars() > 0
+                        ? state.getSongStructure().getTotalBars() : Math.max(1, (int) Math.ceil(plan.startBar()));
+                double bpm = state.getAnalysis() != null && state.getAnalysis().getBpm() > 0 ? state.getAnalysis().getBpm() : 120.0;
+                int beatsPerBar = state.getAnalysis() != null ? MusicTheory.beatsPerBarFromTs(state.getAnalysis().getTimeSignature()) : 4;
+                double secPerBar = (beatsPerBar * 60.0) / bpm;
+                double remainingSongSec = Math.max(1.0, (totalBars - Math.max(1.0, plan.startBar()) + 1.0) * secPerBar);
+                double clippedEnd = Math.min(durSec, Math.min(plan.maxDurationSec(), remainingSongSec));
                 clip.setTrimEndSec(Math.round(clippedEnd * 1000.0) / 1000.0);
                 clip.setFadeInMs(25.0);
                 clip.setFadeOutMs(45.0);
@@ -260,7 +264,7 @@ public class VocalSynthesisService {
 
         GeminiProviderClient.AudioResult tts = geminiClient.synthesizeVocalTts(
                 cleaned, chosenStyle, chosenVoice, apiKey, 45);
-        byte[] resampledWav = normalizeToProjectRate(tts.audioBytes(), state.getAnalysis());
+        byte[] resampledWav = normalizeToProjectRate(tts.audioBytes(), state.getAnalysis(), tts.mimeType());
         JavaAudioFallbackService.DecodedWav decoded = audioFallback.decodeWavBytes(resampledWav);
         double durSec = decoded.sampleRate() > 0 ? (double) decoded.mono().length / decoded.sampleRate() : 4.0;
 
@@ -286,12 +290,13 @@ public class VocalSynthesisService {
         return clip;
     }
 
-    private byte[] normalizeToProjectRate(byte[] wavBytes, ProjectAnalysis analysis) {
-        JavaAudioFallbackService.DecodedWav decoded = audioFallback.decodeWavBytes(wavBytes);
+    private byte[] normalizeToProjectRate(byte[] audioBytes, ProjectAnalysis analysis, String mimeType) {
         int targetSr = 44100;
+        JavaAudioFallbackService.DecodedWav decoded = audioFallback.decodeAudioOrWav(audioBytes, mimeType, targetSr);
+        int origSr = decoded.sampleRate() > 0 ? decoded.sampleRate() : targetSr;
         float[] mono = decoded.mono();
-        float[] trimmed = trimEdgeSilence(mono, decoded.sampleRate());
-        float[] resampled = audioFallback.resampleLinear(trimmed, decoded.sampleRate(), targetSr);
+        float[] trimmed = trimEdgeSilence(mono, origSr);
+        float[] resampled = audioFallback.resampleLinear(trimmed, origSr, targetSr);
         normalizePeak(resampled, 0.85f);
         return audioFallback.encodeWavMono(resampled, targetSr);
     }
@@ -357,7 +362,7 @@ public class VocalSynthesisService {
                     }
                 }
                 if (sb.length() > 0) {
-                    double maxSec = Math.max(4.0, sec.getBars() * secPerBar);
+                    double maxSec = Math.max(1.0, Math.max(1, sec.getBars()) * secPerBar);
                     plans.add(new SectionSpeechPlan(sec.getName(), sec.getStartBar(), maxSec, sb.toString()));
                 }
                 if (plans.size() >= 8) break;

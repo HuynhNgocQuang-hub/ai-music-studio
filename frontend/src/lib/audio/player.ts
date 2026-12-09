@@ -111,6 +111,7 @@ export class MultiTrackAudioEngine {
   private channelLastApplied: Map<
     string,
     {
+      audible: boolean;
       targetGain: number;
       pan: number;
       lowDb: number;
@@ -154,6 +155,7 @@ export class MultiTrackAudioEngine {
 
   private isPlayingState = false;
   private startContextTime = 0;
+  private playStartOffsetSec = 0;
   private pauseOffsetSec = 0;
   private durationSec = 8;
   private bpm = 100;
@@ -544,14 +546,15 @@ export class MultiTrackAudioEngine {
     if (!this.isPlayingState || !this.ctx) {
       return this.pauseOffsetSec;
     }
-    const elapsed = this.ctx.currentTime - this.startContextTime;
+    const rawElapsed = this.ctx.currentTime - this.startContextTime;
+    const elapsed = Math.max(0, this.playStartOffsetSec, rawElapsed);
     if (this.loopEnabled && this.durationSec > 0) {
       const { startSec, endSec } = this.getActiveLoopBoundsSec();
       const span = Math.max(0.05, endSec - startSec);
       if (elapsed >= startSec) {
         return startSec + ((elapsed - startSec) % span);
       }
-      return Math.max(0, elapsed);
+      return startSec;
     }
     return Math.max(0, Math.min(elapsed, this.durationSec));
   }
@@ -590,10 +593,15 @@ export class MultiTrackAudioEngine {
   }
 
   public async loadAudioFromBlob(slotKey: string, blob: Blob): Promise<AudioBuffer | null> {
+    const epoch = (this.slotEpochs.get(slotKey) ?? 0) + 1;
+    this.slotEpochs.set(slotKey, epoch);
     try {
       const ctx = this.ensureContext();
       const arrayBuf = await blob.arrayBuffer();
       const audioBuf = await ctx.decodeAudioData(arrayBuf);
+      if (this.slotEpochs.get(slotKey) !== epoch) {
+        return null;
+      }
       this.buffers.set(slotKey, audioBuf);
       this.bufferSources.set(slotKey, `blob:${Date.now()}:${blob.size}`);
       this.recomputeDuration();
@@ -675,18 +683,31 @@ export class MultiTrackAudioEngine {
       project.song_structure.total_bars,
       Object.entries(project.tracks)
         .filter(([, t]) => Boolean(t))
-        .map(([id, t]) =>
-          t!.type === 'audio'
-            ? `${id}:a:${t!.clips
-              .map(
-                (c) =>
-                  `${c.id}:${c.source}:${c.start_bar}:${c.trim_start_sec}:${c.trim_end_sec ?? ''}:${c.offset_ms ?? 0}`
-              )
-              .join(',')}`
-            : `${id}:m:${t!.instrument || ''}:${t!.notes
-              .map((n) => `${n.pitch}:${n.start_beat}:${n.duration}`)
-              .join(';')}`
-        )
+        .map(([id, t]) => {
+          const autoSig = t!.automation
+            ? (['volume', 'pan', 'filter', 'reverb'] as const)
+                .map((p) => {
+                  const pts = t!.automation?.[p];
+                  return pts && pts.length > 0
+                    ? `${p}:${pts.map((pt) => `${pt.bar}@${pt.value}`).join(',')}`
+                    : '';
+                })
+                .filter(Boolean)
+                .join(';')
+            : '';
+          const baseSig =
+            t!.type === 'audio'
+              ? `${id}:a:${t!.clips
+                  .map(
+                    (c) =>
+                      `${c.id}:${c.source}:${c.start_bar}:${c.trim_start_sec}:${c.trim_end_sec ?? ''}:${c.offset_ms ?? 0}`
+                  )
+                  .join(',')}`
+              : `${id}:m:${t!.instrument || ''}:${t!.notes
+                  .map((n) => `${n.pitch}:${n.start_beat}:${n.duration}`)
+                  .join(';')}`;
+          return autoSig ? `${baseSig}|auto=${autoSig}` : baseSig;
+        })
         .join('|'),
     ].join('::');
     const arrangementChanged =
@@ -1230,11 +1251,12 @@ export class MultiTrackAudioEngine {
     }
   }
 
-  private applyChannelRouting(scheduleDucking = true): void {
+  private applyChannelRouting(scheduleDynamic = true): void {
     if (!this.ctx) return;
     const anySolo = Array.from(this.channelConfigs.values()).some((c) => c.solo);
     const now = this.ctx.currentTime;
     const duckChangedTracks = new Set<string>();
+    const autoRescheduleTracks = new Set<string>();
 
     for (const [id, cfg] of this.channelConfigs.entries()) {
       const {
@@ -1255,7 +1277,24 @@ export class MultiTrackAudioEngine {
       const audible = !cfg.mute && (!anySolo || cfg.solo);
       const targetGain = audible ? Math.max(0, Math.min(1.2, cfg.volume)) : 0;
 
-      const gainAutoActive = this.isPlayingState && this.automatedParamsActive.has(`${id}:volume`) && audible;
+      if (!audible) {
+        for (const p of ['volume', 'pan', 'filter', 'reverb'] as const) {
+          this.automatedParamsActive.delete(`${id}:${p}`);
+        }
+      } else if (scheduleDynamic && this.isPlayingState) {
+        const trackAuto = this.currentProject?.tracks[id]?.automation;
+        if (trackAuto) {
+          const hasMissingActiveAuto = (['volume', 'pan', 'filter', 'reverb'] as const).some(
+            (p) => (trackAuto[p]?.length ?? 0) > 0 && !this.automatedParamsActive.has(`${id}:${p}`)
+          );
+          if (!prev?.audible || hasMissingActiveAuto) {
+            autoRescheduleTracks.add(id);
+          }
+        }
+      }
+
+      const gainAutoActive =
+        this.isPlayingState && this.automatedParamsActive.has(`${id}:volume`) && audible;
       if (!gainAutoActive && (!prev || Math.abs(prev.targetGain - targetGain) > 0.0005)) {
         gain.gain.cancelScheduledValues(now);
         gain.gain.setTargetAtTime(targetGain, now, 0.015);
@@ -1268,7 +1307,8 @@ export class MultiTrackAudioEngine {
       if (!prev || prev.midDb !== midDb) midEq.gain.setTargetAtTime(midDb, now, 0.02);
       if (!prev || prev.highDb !== highDb) highEq.gain.setTargetAtTime(highDb, now, 0.02);
 
-      const filterAutoActive = this.isPlayingState && this.automatedParamsActive.has(`${id}:filter`);
+      const filterAutoActive =
+        this.isPlayingState && this.automatedParamsActive.has(`${id}:filter`) && audible;
       const filterShouldReset = !filterAutoActive;
       if (filterShouldReset && (!prev || !prev.filterReset)) {
         filter.frequency.cancelScheduledValues(now);
@@ -1296,7 +1336,8 @@ export class MultiTrackAudioEngine {
       }
 
       const targetPan = Math.max(-1, Math.min(1, cfg.pan));
-      const panAutoActive = this.isPlayingState && this.automatedParamsActive.has(`${id}:pan`);
+      const panAutoActive =
+        this.isPlayingState && this.automatedParamsActive.has(`${id}:pan`) && audible;
       if (!panAutoActive && (!prev || Math.abs(prev.pan - targetPan) > 0.0005)) {
         panner.pan.cancelScheduledValues(now);
         panner.pan.setTargetAtTime(targetPan, now, 0.015);
@@ -1331,6 +1372,7 @@ export class MultiTrackAudioEngine {
       }
 
       this.channelLastApplied.set(id, {
+        audible,
         targetGain: gainAutoActive && prev ? prev.targetGain : targetGain,
         pan: panAutoActive && prev ? prev.pan : targetPan,
         lowDb,
@@ -1347,7 +1389,7 @@ export class MultiTrackAudioEngine {
       });
     }
 
-    if (scheduleDucking && this.isPlayingState && duckChangedTracks.size > 0) {
+    if (scheduleDynamic && this.isPlayingState && duckChangedTracks.size > 0) {
       const playbackEndSec = this.loopEnabled
         ? this.getActiveLoopBoundsSec().endSec
         : this.durationSec;
@@ -1358,6 +1400,10 @@ export class MultiTrackAudioEngine {
         playbackEndSec,
         duckChangedTracks
       );
+    }
+
+    if (scheduleDynamic && this.isPlayingState && autoRescheduleTracks.size > 0) {
+      this.scheduleTrackAutomation(this.ctx, now, this.getCurrentTimeSec(), autoRescheduleTracks);
     }
   }
 
@@ -1438,9 +1484,9 @@ export class MultiTrackAudioEngine {
 
   public play(fromSec?: number): void {
     let offset = fromSec !== undefined ? fromSec : this.pauseOffsetSec;
-    if (fromSec === undefined && this.loopEnabled && this.loopRegionBars) {
+    if (fromSec === undefined && this.loopEnabled) {
       const { startSec, endSec } = this.getActiveLoopBoundsSec();
-      if (offset < startSec || offset >= endSec) {
+      if (endSec > startSec && (offset < startSec || offset >= endSec)) {
         offset = startSec;
       }
     }
@@ -1485,7 +1531,7 @@ export class MultiTrackAudioEngine {
     this.stopSourcesOnly();
 
     const { startSec: loopStartSec, endSec: loopEndSec } = this.getActiveLoopBoundsSec();
-    if (this.loopEnabled && this.loopRegionBars && loopEndSec > loopStartSec) {
+    if (this.loopEnabled && loopEndSec > loopStartSec) {
       if (offsetSec < loopStartSec || offsetSec >= loopEndSec) {
         offsetSec = loopStartSec;
       }
@@ -1494,6 +1540,7 @@ export class MultiTrackAudioEngine {
 
     // Common sample-accurate anchor t=0 (+25ms lookahead for <10ms sync)
     const scheduleAnchor = ctx.currentTime + 0.025;
+    this.playStartOffsetSec = offsetSec;
     this.startContextTime = scheduleAnchor - offsetSec;
     this.isPlayingState = true;
 
@@ -1603,13 +1650,19 @@ export class MultiTrackAudioEngine {
     this.emit();
   }
 
-  private scheduleTrackAutomation(ctx: AudioContext, anchorTime: number, offsetSec: number): void {
+  private scheduleTrackAutomation(
+    _ctx: AudioContext,
+    anchorTime: number,
+    offsetSec: number,
+    onlyTrackIds?: Set<string>
+  ): void {
     const project = this.currentProject;
     if (!project) return;
     const secPerBar = this.getSecPerBar();
     const anySolo = Array.from(this.channelConfigs.values()).some((c) => c.solo);
 
     for (const [trackId, track] of Object.entries(project.tracks)) {
+      if (onlyTrackIds && !onlyTrackIds.has(trackId)) continue;
       const auto = track?.automation;
       if (!track || !auto) continue;
       const cfg = this.channelConfigs.get(trackId);
@@ -1625,19 +1678,52 @@ export class MultiTrackAudioEngine {
       ) => {
         if (!points || points.length === 0) return;
         this.automatedParamsActive.add(`${trackId}:${paramName}`);
-        const sorted = [...points].sort((a, b) => a.bar - b.bar);
+        const mappedPts = [...points]
+          .sort((a, b) => a.bar - b.bar)
+          .map((pt) => ({
+            sec: Math.max(0, (pt.bar - 1) * secPerBar),
+            val: mapVal(Math.max(0, Math.min(1, pt.value))),
+          }));
+
         param.cancelScheduledValues(anchorTime);
-        let initSet = false;
-        for (const pt of sorted) {
-          const ptSec = Math.max(0, (pt.bar - 1) * secPerBar);
-          const relTime = anchorTime + Math.max(0, ptSec - offsetSec);
-          const mapped = mapVal(Math.max(0, Math.min(1, pt.value)));
-          if (!initSet) {
-            param.setValueAtTime(mapped, anchorTime);
-            initSet = true;
-          } else if (ptSec >= offsetSec) {
-            param.linearRampToValueAtTime(mapped, relTime);
+
+        let prevIdx = -1;
+        for (let i = 0; i < mappedPts.length; i++) {
+          if (mappedPts[i].sec <= offsetSec) {
+            prevIdx = i;
+          } else {
+            break;
           }
+        }
+
+        if (prevIdx === -1) {
+          param.setValueAtTime(mappedPts[0].val, anchorTime);
+          for (let i = 0; i < mappedPts.length; i++) {
+            const relTime = anchorTime + (mappedPts[i].sec - offsetSec);
+            if (i === 0) {
+              param.setValueAtTime(mappedPts[0].val, relTime);
+            } else {
+              param.linearRampToValueAtTime(mappedPts[i].val, relTime);
+            }
+          }
+          return;
+        }
+
+        if (prevIdx >= mappedPts.length - 1) {
+          param.setValueAtTime(mappedPts[mappedPts.length - 1].val, anchorTime);
+          return;
+        }
+
+        const a = mappedPts[prevIdx];
+        const b = mappedPts[prevIdx + 1];
+        const span = b.sec - a.sec;
+        const frac = span > 0 ? Math.max(0, Math.min(1, (offsetSec - a.sec) / span)) : 0;
+        const startVal = a.val + (b.val - a.val) * frac;
+        param.setValueAtTime(startVal, anchorTime);
+
+        for (let i = prevIdx + 1; i < mappedPts.length; i++) {
+          const relTime = anchorTime + (mappedPts[i].sec - offsetSec);
+          param.linearRampToValueAtTime(mappedPts[i].val, relTime);
         }
       };
 
@@ -2149,14 +2235,44 @@ export class MultiTrackAudioEngine {
         duckGain.gain.setTargetAtTime(1.0, now, 0.015);
       }
       if (this.automatedParamsActive.size > 0) {
+        const anySolo = Array.from(this.channelConfigs.values()).some((c) => c.solo);
         for (const key of this.automatedParamsActive) {
           const [trackId, paramName] = key.split(':');
           if (!trackId) continue;
           this.channelLastApplied.delete(trackId);
-          if (paramName === 'volume') this.channelGains.get(trackId)?.gain.cancelScheduledValues(now);
-          if (paramName === 'pan') this.channelPanners.get(trackId)?.pan.cancelScheduledValues(now);
-          if (paramName === 'filter') this.channelFilter.get(trackId)?.frequency.cancelScheduledValues(now);
-          if (paramName === 'reverb') this.channelReverbSends.get(trackId)?.gain.cancelScheduledValues(now);
+          const cfg = this.channelConfigs.get(trackId);
+          const audible = cfg ? !cfg.mute && (!anySolo || cfg.solo) : true;
+          if (paramName === 'volume') {
+            const gainNode = this.channelGains.get(trackId);
+            if (gainNode) {
+              const targetGain = audible ? Math.max(0, Math.min(1.2, cfg?.volume ?? 0.85)) : 0;
+              gainNode.gain.cancelScheduledValues(now);
+              gainNode.gain.setTargetAtTime(targetGain, now, 0.015);
+            }
+          }
+          if (paramName === 'pan') {
+            const panNode = this.channelPanners.get(trackId);
+            if (panNode) {
+              const targetPan = Math.max(-1, Math.min(1, cfg?.pan ?? 0));
+              panNode.pan.cancelScheduledValues(now);
+              panNode.pan.setTargetAtTime(targetPan, now, 0.015);
+            }
+          }
+          if (paramName === 'filter') {
+            const filterNode = this.channelFilter.get(trackId);
+            if (filterNode) {
+              filterNode.frequency.cancelScheduledValues(now);
+              filterNode.frequency.setTargetAtTime(20000, now, 0.02);
+            }
+          }
+          if (paramName === 'reverb') {
+            const reverbNode = this.channelReverbSends.get(trackId);
+            if (reverbNode) {
+              const targetReverb = audible ? this.clampSend(cfg?.reverbSend) * 0.55 : 0;
+              reverbNode.gain.cancelScheduledValues(now);
+              reverbNode.gain.setTargetAtTime(targetReverb, now, 0.02);
+            }
+          }
         }
         this.automatedParamsActive.clear();
       }
@@ -2275,6 +2391,11 @@ export class MultiTrackAudioEngine {
     this.channelConfigs.clear();
     this.buffers.clear();
     this.bufferSources.clear();
+    this.slotEpochs.clear();
+    this.currentProject = null;
+    this.lastProjectId = null;
+    this.lastArrangementSig = '';
+    this.playStartOffsetSec = 0;
     this.masterGain = null;
     this.masterGlueComp = null;
     this.masterWarmthShaper = null;

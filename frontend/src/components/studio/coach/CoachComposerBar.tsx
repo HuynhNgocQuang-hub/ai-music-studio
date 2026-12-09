@@ -162,7 +162,7 @@ export default function CoachComposerBar({
       <div className="flex items-end gap-1.5">
         <button
           type="button"
-          title="Đính kèm đoạn Audio (<= 10MB) để AI nghe & phân tích"
+          title="Đính kèm đoạn Audio (<= 20MB) để AI nghe & phân tích"
           aria-label="Đính kèm Audio cho AI"
           onClick={onAttachClick}
           className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-[#1b1e25] text-slate-200 hover:border-cyan-400/50 hover:text-cyan-200"

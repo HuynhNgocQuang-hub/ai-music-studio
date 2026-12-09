@@ -10,7 +10,7 @@ interface CollabLockChatTabProps {
   trackLocks: Record<string, CollabTrackLock>;
   chatMessages: CollabChatMessage[];
   onToggleTrackLock: (trackId: string, locked: boolean) => void;
-  onSendRoomChat: (text: string) => void;
+  onSendRoomChat: (text: string) => boolean | void;
   voiceJoined?: boolean;
   voiceMuted?: boolean;
   voicePeers?: string[];
@@ -38,13 +38,34 @@ export default function CollabLockChatTab({
   onToggleVoiceMute,
 }: CollabLockChatTabProps) {
   const [chatInput, setChatInput] = useState<string>('');
+  const [voiceJoining, setVoiceJoining] = useState(false);
+  const [localVoiceError, setLocalVoiceError] = useState<string | null>(null);
 
   const handleSendChat = (e: React.FormEvent) => {
     e.preventDefault();
     if (!wsConnected || !chatInput.trim()) return;
-    onSendRoomChat(chatInput);
-    setChatInput('');
+    const ok = onSendRoomChat(chatInput);
+    if (ok !== false) {
+      setChatInput('');
+    }
   };
+
+  const handleJoinVoiceClick = async () => {
+    if (!onJoinVoice || voiceJoining) return;
+    setLocalVoiceError(null);
+    setVoiceJoining(true);
+    try {
+      await onJoinVoice();
+    } catch (err) {
+      setLocalVoiceError(
+        err instanceof Error && err.message ? err.message : 'Không thể vào Voice Room.'
+      );
+    } finally {
+      setVoiceJoining(false);
+    }
+  };
+
+  const effectiveVoiceError = localVoiceError || voiceError;
 
   return (
     <>
@@ -71,9 +92,9 @@ export default function CollabLockChatTab({
             </span>
           </div>
 
-          {voiceError && (
-            <p className="rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[10px] text-rose-200">
-              {voiceError}
+          {effectiveVoiceError && (
+            <p className="min-w-0 break-words rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[10px] text-rose-200">
+              {effectiveVoiceError}
             </p>
           )}
 
@@ -81,13 +102,13 @@ export default function CollabLockChatTab({
             {!voiceJoined ? (
               <button
                 type="button"
-                disabled={!wsConnected || !onJoinVoice}
-                onClick={() => void onJoinVoice?.()}
+                disabled={!wsConnected || !onJoinVoice || voiceJoining}
+                onClick={() => void handleJoinVoiceClick()}
                 data-testid="collab-voice-join"
                 className="inline-flex flex-1 items-center justify-center gap-1.5 rounded bg-emerald-500 px-2.5 py-1.5 text-[11px] font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-40"
               >
                 <Phone className="h-3.5 w-3.5" />
-                <span>Vào Voice Room</span>
+                <span>{voiceJoining ? 'Đang kết nối...' : 'Vào Voice Room'}</span>
               </button>
             ) : (
               <>
@@ -176,18 +197,18 @@ export default function CollabLockChatTab({
             </p>
           ) : (
             chatMessages.map((m) => (
-              <div key={m.id} className="space-y-0.5 text-[11px]">
-                <div className="flex items-center gap-1.5">
+              <div key={m.id} className="min-w-0 space-y-0.5 text-[11px]">
+                <div className="flex min-w-0 items-center gap-1.5">
                   <span
-                    className="h-2 w-2 rounded-full"
+                    className="h-2 w-2 shrink-0 rounded-full"
                     style={{ backgroundColor: m.color || '#38bdf8' }}
                   />
-                  <span className="font-bold text-white">{m.display_name}</span>
-                  <span className="text-[9px] text-slate-400">
+                  <span className="min-w-0 break-words font-bold text-white">{m.display_name}</span>
+                  <span className="shrink-0 text-[9px] text-slate-400">
                     {new Date(m.created_at).toLocaleTimeString()}
                   </span>
                 </div>
-                <p className="pl-3.5 text-slate-200">{m.text}</p>
+                <p className="min-w-0 break-words pl-3.5 text-slate-200">{m.text}</p>
               </div>
             ))
           )}

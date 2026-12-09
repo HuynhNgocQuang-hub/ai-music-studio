@@ -1,6 +1,7 @@
 package com.aimusic.studio.controller;
 
 import com.aimusic.studio.cloud.AuthContextHolder;
+import com.aimusic.studio.cloud.AuthInterceptor;
 import com.aimusic.studio.cloud.CloudDatabaseService;
 import com.aimusic.studio.cloud.JwtService;
 import com.aimusic.studio.cloud.ObjectStorageService;
@@ -9,6 +10,7 @@ import com.aimusic.studio.cloud.UserPrincipal;
 import com.aimusic.studio.config.AppProperties;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -57,8 +59,14 @@ public class AuthController {
         String password = body != null && body.get("password") != null ? body.get("password") : "";
         String displayName = body != null && body.get("display_name") != null ? body.get("display_name").trim() : "";
 
+        if (email.length() > 255) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Email must not exceed 255 characters.");
+        }
         if (!EMAIL_PATTERN.matcher(email).matches()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid email address.");
+        }
+        if (displayName.length() > 120) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Display name must not exceed 120 characters.");
         }
         if (password.length() < 6) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Password must be at least 6 characters.");
@@ -69,6 +77,9 @@ public class AuthController {
         }
         if (displayName.isBlank()) {
             displayName = email.substring(0, email.indexOf('@'));
+            if (displayName.length() > 120) {
+                displayName = displayName.substring(0, 120);
+            }
         }
 
         String userId = "u_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
@@ -100,16 +111,34 @@ public class AuthController {
     }
 
     @PostMapping("/oauth/dev")
-    public Map<String, Object> oauthDevLogin(@RequestBody(required = false) Map<String, String> body) {
+    public Map<String, Object> oauthDevLogin(
+            @RequestBody(required = false) Map<String, String> body,
+            HttpServletRequest request
+    ) {
+        if (db.isPostgresConnected() || !isLoopbackRequest(request)) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Local sandbox OAuth login is only allowed from loopback when PostgreSQL is not active."
+            );
+        }
         String rawProvider = body != null && body.get("provider") != null
                 ? body.get("provider").trim().toLowerCase(Locale.ROOT) : "google";
         final String provider = ("google".equals(rawProvider) || "github".equals(rawProvider)) ? rawProvider : "google";
-        final String email = (body != null && body.get("email") != null && EMAIL_PATTERN.matcher(body.get("email").trim()).matches())
-                ? body.get("email").trim().toLowerCase(Locale.ROOT)
-                : provider + ".creator@aimusic.local";
-        final String displayName = (body != null && body.get("display_name") != null && !body.get("display_name").isBlank())
+        final String sandboxEmail = provider + ".creator@aimusic.local";
+        if (body != null && body.get("email") != null && !body.get("email").isBlank()) {
+            String requestedEmail = body.get("email").trim().toLowerCase(Locale.ROOT);
+            if (!sandboxEmail.equals(requestedEmail)) {
+                throw new ResponseStatusException(
+                        HttpStatus.FORBIDDEN,
+                        "Dev sandbox OAuth is restricted to " + sandboxEmail + "."
+                );
+            }
+        }
+        final String email = sandboxEmail;
+        String rawDisplayName = (body != null && body.get("display_name") != null && !body.get("display_name").isBlank())
                 ? body.get("display_name").trim()
                 : (provider.equals("github") ? "GitHub Producer" : "Google Creator");
+        final String displayName = rawDisplayName.length() > 120 ? rawDisplayName.substring(0, 120) : rawDisplayName;
 
         CloudDatabaseService.UserRecord user = db.findUserByEmail(email)
                 .map(existing -> {
@@ -124,7 +153,18 @@ public class AuthController {
                 .orElseGet(() -> {
                     String uid = "u_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
                     String pwHash = jwtService.hashPassword("oauth_" + UUID.randomUUID());
-                    return db.createUser(uid, email, displayName, pwHash, "oauth-" + provider);
+                    try {
+                        return db.createUser(uid, email, displayName, pwHash, "oauth-" + provider);
+                    } catch (DuplicateKeyException ex) {
+                        CloudDatabaseService.UserRecord existing = db.findUserByEmail(email).orElseThrow(() -> ex);
+                        if (!isOauthRole(existing.role())) {
+                            throw new ResponseStatusException(
+                                    HttpStatus.FORBIDDEN,
+                                    "An account with this email already exists. Please sign in with your password instead."
+                            );
+                        }
+                        return existing;
+                    }
                 });
 
         UserPrincipal principal = new UserPrincipal(user.id(), user.email(), user.displayName(), user.role());
@@ -132,6 +172,20 @@ public class AuthController {
         Map<String, Object> out = buildAuthPayload(true, token, principal);
         out.put("oauth_provider", provider + "-local-sandbox");
         return out;
+    }
+
+    private static boolean isLoopbackRequest(HttpServletRequest request) {
+        if (request == null || !AuthInterceptor.isLoopbackAddress(request.getRemoteAddr())) {
+            return false;
+        }
+        String forwarded = request.getHeader("X-Forwarded-For");
+        if (forwarded != null && !forwarded.isBlank()) {
+            String firstHop = forwarded.split(",")[0].trim();
+            if (!AuthInterceptor.isLoopbackAddress(firstHop)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @GetMapping("/me")

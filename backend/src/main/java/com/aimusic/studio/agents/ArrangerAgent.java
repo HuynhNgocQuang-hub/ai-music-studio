@@ -884,12 +884,22 @@ public class ArrangerAgent {
         List<SongSection> motifSections = sections.stream().filter(s -> s != null && s.isHasUserMotif()).toList();
 
         if (!motifSections.isEmpty() && melodyNotes != null && !melodyNotes.isEmpty()) {
+            double minStart = Double.MAX_VALUE;
+            for (MidiNote n : melodyNotes) {
+                if (n != null) {
+                    minStart = Math.min(minStart, n.getStartBeat());
+                }
+            }
             for (SongSection motifSec : motifSections) {
                 double motifStartBeat = (motifSec.getStartBar() - 1) * (double) beatsPerBar;
                 double motifLenBeats = Math.max(1.0, motifSec.getBars() * (double) beatsPerBar);
+                double motifEndBeat = motifStartBeat + motifLenBeats;
+                boolean alreadyShifted = motifStartBeat > 0.0 && minStart >= motifStartBeat && minStart < motifEndBeat;
                 for (MidiNote n : melodyNotes) {
-                    if (n == null || n.getStartBeat() >= motifLenBeats) continue;
-                    double shiftedStart = motifStartBeat + n.getStartBeat();
+                    if (n == null) continue;
+                    double relBeat = alreadyShifted ? (n.getStartBeat() - motifStartBeat) : n.getStartBeat();
+                    if (relBeat < 0.0 || relBeat >= motifLenBeats) continue;
+                    double shiftedStart = motifStartBeat + relBeat;
                     if (shiftedStart < totalBeats) {
                         double maxDur = Math.min(n.getDuration(), totalBeats - shiftedStart);
                         if (maxDur >= 0.125) {

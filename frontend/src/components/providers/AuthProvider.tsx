@@ -94,9 +94,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(
     async (email: string, password: string) => {
-      authEpochRef.current += 1;
+      const epoch = ++authEpochRef.current;
       const res = await loginAccount({ email, password });
-      authEpochRef.current += 1;
+      if (epoch !== authEpochRef.current) return res;
       applySession(res);
       return res;
     },
@@ -105,9 +105,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const register = useCallback(
     async (email: string, password: string, displayName: string) => {
-      authEpochRef.current += 1;
+      const epoch = ++authEpochRef.current;
       const res = await registerAccount({ email, password, display_name: displayName });
-      authEpochRef.current += 1;
+      if (epoch !== authEpochRef.current) return res;
       applySession(res);
       return res;
     },
@@ -116,9 +116,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const oauthLogin = useCallback(
     async (provider: 'google' | 'github') => {
-      authEpochRef.current += 1;
+      const epoch = ++authEpochRef.current;
       const res = await oauthDevLogin(provider);
-      authEpochRef.current += 1;
+      if (epoch !== authEpochRef.current) return res;
       applySession(res);
       return res;
     },
@@ -126,12 +126,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const logout = useCallback(async () => {
-    authEpochRef.current += 1;
+    const epoch = ++authEpochRef.current;
     try {
       await logoutAccount();
     } catch {
+      if (epoch !== authEpochRef.current) return;
       clearAuthToken();
     }
+    if (epoch !== authEpochRef.current) return;
     setAuthenticated(false);
     setUser(GUEST_USER);
     setQuota(null);

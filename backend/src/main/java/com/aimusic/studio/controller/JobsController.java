@@ -73,6 +73,7 @@ public class JobsController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
         }
         ProjectState state = loadProjectState(req.getProjectId(), req.getProjectState());
+        projectAccess.validateBarBounds(state);
         consumeGenerateQuotaIfEnabled();
         LlmContextHolder.LlmOverrides overrides = LlmContextHolder.extractFromRequest(request);
         AgentOrchestrator.JobRuntime job = orchestrator.startGenerateJob(state, req.getConfig(), overrides);
@@ -91,6 +92,7 @@ public class JobsController {
                     "target_track must be one of [bass, drums, harmony, lead]");
         }
         ProjectState state = loadProjectState(req.getProjectId(), req.getProjectState());
+        projectAccess.validateBarBounds(state);
         consumeGenerateQuotaIfEnabled();
         LlmContextHolder.LlmOverrides overrides = LlmContextHolder.extractFromRequest(request);
         AgentOrchestrator.JobRuntime job = orchestrator.startRegenerateTrackJob(state, target, req.getInstrument(), overrides);
@@ -103,7 +105,10 @@ public class JobsController {
         if (req == null || req.getProjectId() == null || req.getProjectId().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "project_id is required");
         }
+        projectAccess.validateTotalBarsRange(req.getTotalBars(), "total_bars");
+        projectAccess.validateSectionsBounds(req.getSections());
         ProjectState state = loadProjectState(req.getProjectId(), req.getProjectState());
+        projectAccess.validateBarBounds(state);
         consumeGenerateQuotaIfEnabled();
         LlmContextHolder.LlmOverrides overrides = LlmContextHolder.extractFromRequest(request);
         AgentOrchestrator.JobRuntime job = orchestrator.startRearrangeJob(
@@ -168,6 +173,23 @@ public class JobsController {
                     && !resolvedOwner.equals(AuthContextHolder.getOwnerId())) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, deniedMessage);
             }
+            return;
+        }
+        String runtimeOwner = orchestrator.getJob(jobId)
+                .map(AgentOrchestrator.JobRuntime::getOwnerId)
+                .orElse(null);
+        if (runtimeOwner != null && runtimeOwner.startsWith("u_")
+                && !runtimeOwner.equals(AuthContextHolder.getOwnerId())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, deniedMessage);
+        }
+        Optional<Map<String, Object>> storedJob = store.getJob(jobId);
+        if (storedJob.isPresent()) {
+            Object storedOwnerObj = storedJob.get().get("owner_id");
+            String storedOwner = storedOwnerObj != null ? storedOwnerObj.toString() : null;
+            if (storedOwner != null && storedOwner.startsWith("u_")
+                    && !storedOwner.equals(AuthContextHolder.getOwnerId())) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, deniedMessage);
+            }
         }
     }
 
@@ -184,13 +206,16 @@ public class JobsController {
                 "You do not have permission to generate or modify another creator's project."));
         if (inlineState != null) {
             inlineState.setProjectId(projectId);
+            projectAccess.requireProjectAudioRefsAccess(inlineState, projectId);
             projectAccess.bindOwnerOnSave(inlineState, existing);
             return inlineState;
         }
-        return existing.orElseGet(() -> {
+        ProjectState resolved = existing.orElseGet(() -> {
             ProjectState created = ProjectState.createDefault(projectId, "Untitled Project");
             projectAccess.bindOwnerOnSave(created, Optional.empty());
             return created;
         });
+        projectAccess.requireProjectAudioRefsAccess(resolved, projectId);
+        return resolved;
     }
 }

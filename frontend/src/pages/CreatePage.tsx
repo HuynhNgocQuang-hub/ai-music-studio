@@ -158,7 +158,12 @@ export default function CreateWizardPage() {
   const sseCleanupRef = useRef<(() => void) | null>(null);
   const jobIdRef = useRef<string | null>(null);
   const isGeneratingRef = useRef(false);
+  const isStartingGenerateRef = useRef(false);
   const cancelRequestedRef = useRef(false);
+  const genSeqRef = useRef(0);
+  const analyzeSeqRef = useRef(0);
+  const autotuneSeqRef = useRef(0);
+  const previewSeqRef = useRef(0);
   jobIdRef.current = jobId;
   isGeneratingRef.current = isGenerating;
 
@@ -240,6 +245,11 @@ export default function CreateWizardPage() {
     return () => {
       unmountedRef.current = true;
       isStartingRecordRef.current = false;
+      isStartingGenerateRef.current = false;
+      genSeqRef.current += 1;
+      analyzeSeqRef.current += 1;
+      autotuneSeqRef.current += 1;
+      previewSeqRef.current += 1;
       if (recordTimerRef.current) clearInterval(recordTimerRef.current);
       if (analyserRafRef.current) cancelAnimationFrame(analyserRafRef.current);
       if (mediaRecorderRef.current) {
@@ -268,23 +278,23 @@ export default function CreateWizardPage() {
     if (!isGenerating) return;
     setCountdownSec(120);
     const id = window.setInterval(() => {
-      setCountdownSec((prev) => {
-        if (prev <= 1) {
-          clearInterval(id);
-          sseCleanupRef.current?.();
-          sseCleanupRef.current = null;
-          if (jobIdRef.current) {
-            void cancelJob(jobIdRef.current).catch(() => { });
-          }
-          setIsGenerating(false);
-          setStepError('Quá thời gian chờ (120s) khi tạo nhạc bằng AI. Vui lòng thử lại.');
-          return 0;
-        }
-        return prev - 1;
-      });
+      setCountdownSec((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => clearInterval(id);
   }, [isGenerating]);
+
+  useEffect(() => {
+    if (!isGenerating || countdownSec > 0) return;
+    sseCleanupRef.current?.();
+    sseCleanupRef.current = null;
+    if (jobIdRef.current) {
+      void cancelJob(jobIdRef.current).catch(() => { });
+    }
+    isGeneratingRef.current = false;
+    isStartingGenerateRef.current = false;
+    setIsGenerating(false);
+    setStepError('Quá thời gian chờ (120s) khi tạo nhạc bằng AI. Vui lòng thử lại.');
+  }, [countdownSec, isGenerating]);
 
   const measureBlobDuration = (blob: Blob): Promise<number> => {
     return new Promise((resolve) => {
@@ -670,6 +680,7 @@ export default function CreateWizardPage() {
   };
 
   const handleSelectCreationMode = (mode: 'vocal_hum' | 'beat_prompt', enableAiVocals = false) => {
+    if (isRecording || countInBeat !== null) return;
     setStepError(null);
     updateProject((prev) => {
       const muteVocal = mode === 'beat_prompt' && !enableAiVocals && !prev.audio_assets.raw_input_ref;
@@ -722,6 +733,7 @@ export default function CreateWizardPage() {
     ) {
       return;
     }
+    const seq = ++analyzeSeqRef.current;
     setAnalyzing(true);
     setStepError(null);
     try {
@@ -738,10 +750,11 @@ export default function CreateWizardPage() {
           }
           : {}),
       });
+      if (unmountedRef.current || seq !== analyzeSeqRef.current) return;
       const ENHARMONIC_FLATS: Record<string, string> = { 'D#': 'Eb', 'G#': 'Ab', 'A#': 'Bb' };
       const cleanKey = ENHARMONIC_FLATS[res.key] || res.key;
       const cleanDetectedBpm = Math.max(40, Math.min(220, Math.round(res.bpm || 100)));
-      updateProject((prev) => {
+      const updated = updateProject((prev) => {
         const resolvedBpm = prev.analysis.bpm_locked ? prev.analysis.bpm : cleanDetectedBpm;
         const resolvedKey = prev.analysis.key_locked ? prev.analysis.detected_key : cleanKey;
         const resolvedScale = prev.analysis.key_locked ? prev.analysis.detected_scale : res.scale;
@@ -763,11 +776,15 @@ export default function CreateWizardPage() {
             : prev.autotune_settings,
         };
       });
-      engine.setBpm(current.analysis.bpm_locked ? current.analysis.bpm : cleanDetectedBpm);
+      engine.setBpm(updated.analysis.bpm);
     } catch (err) {
-      setStepError(err instanceof ApiError ? err.detail : 'Không thể phân tích audio.');
+      if (!unmountedRef.current && seq === analyzeSeqRef.current) {
+        setStepError(err instanceof ApiError ? err.detail : 'Không thể phân tích audio.');
+      }
     } finally {
-      setAnalyzing(false);
+      if (!unmountedRef.current && seq === analyzeSeqRef.current) {
+        setAnalyzing(false);
+      }
     }
   };
 
@@ -800,6 +817,7 @@ export default function CreateWizardPage() {
   };
 
   const handleSelectAutotunePreset = async (preset: (typeof AUTOTUNE_PRESETS)[number]) => {
+    const seq = ++autotuneSeqRef.current;
     const current = latestProjectRef.current;
     const isOff = preset.id === 'off';
     const nextSettings: AutotuneSettings = {
@@ -835,6 +853,7 @@ export default function CreateWizardPage() {
         project_id: current.project_id,
         autotune_settings: nextSettings,
       });
+      if (unmountedRef.current || seq !== autotuneSeqRef.current) return;
       const nextTunedRef = isOff ? null : res.tuned_vocal_ref;
       const updated = updateProject((prev) => ({
         ...prev,
@@ -842,8 +861,10 @@ export default function CreateWizardPage() {
         audio_assets: { ...prev.audio_assets, tuned_vocal_ref: nextTunedRef },
       }));
       await engine.syncFromProject(updated, isOff ? undefined : { forceSlots: ['autotune'] });
+      if (unmountedRef.current || seq !== autotuneSeqRef.current) return;
       engine.setABMode(isOff ? 'dry' : 'autotune');
     } catch (err) {
+      if (unmountedRef.current || seq !== autotuneSeqRef.current) return;
       updateProject((prev) => ({
         ...prev,
         autotune_settings: current.autotune_settings,
@@ -852,25 +873,36 @@ export default function CreateWizardPage() {
       void engine.syncFromProject(current);
       setStepError(err instanceof ApiError ? err.detail : 'Lỗi áp dụng Auto-Tune.');
     } finally {
-      setTuning(false);
+      if (!unmountedRef.current && seq === autotuneSeqRef.current) {
+        setTuning(false);
+      }
     }
   };
 
   // Step 3: Multi-Agent Generate + SSE Stream
   const handleStartGenerate = async () => {
+    if (isStartingGenerateRef.current || isGeneratingRef.current) return;
+    isStartingGenerateRef.current = true;
+    isGeneratingRef.current = true;
+    const genSeq = ++genSeqRef.current;
+
     setStepError(null);
     setJobWarning(null);
     setAgentLogs([]);
     setJobProgress(5);
     setJobId(null);
+    setCountdownSec(120);
     cancelRequestedRef.current = false;
     setIsGenerating(true);
 
     try {
       const current = latestProjectRef.current;
       const saved = await saveNow(true, current);
-      if (cancelRequestedRef.current || unmountedRef.current) {
-        setIsGenerating(false);
+      if (cancelRequestedRef.current || unmountedRef.current || genSeq !== genSeqRef.current) {
+        if (!unmountedRef.current && genSeq === genSeqRef.current) {
+          isGeneratingRef.current = false;
+          setIsGenerating(false);
+        }
         return;
       }
       const { job_id } = await startGenerateJob({
@@ -878,18 +910,22 @@ export default function CreateWizardPage() {
         config: saved.config,
         project_state: saved,
       });
-      if (cancelRequestedRef.current || unmountedRef.current) {
+      if (cancelRequestedRef.current || unmountedRef.current || genSeq !== genSeqRef.current) {
         void cancelJob(job_id).catch(() => { });
-        setIsGenerating(false);
+        if (!unmountedRef.current && genSeq === genSeqRef.current) {
+          isGeneratingRef.current = false;
+          setIsGenerating(false);
+        }
         return;
       }
+      jobIdRef.current = job_id;
       setJobId(job_id);
 
       sseCleanupRef.current?.();
       sseCleanupRef.current = subscribeJobEvents(
         job_id,
         (evt) => {
-          if (unmountedRef.current) return;
+          if (unmountedRef.current || genSeq !== genSeqRef.current) return;
           setAgentLogs((prev) => [...prev, evt]);
           if (typeof evt.progress === 'number') {
             setJobProgress(evt.progress);
@@ -900,11 +936,13 @@ export default function CreateWizardPage() {
           }
           if (evt.type === 'error') {
             setStepError(evt.message || evt.error || 'Multi-Agent Job gặp lỗi.');
+            isGeneratingRef.current = false;
             setIsGenerating(false);
           }
           if (evt.type === 'completed') {
-            if (unmountedRef.current) return;
+            if (unmountedRef.current || genSeq !== genSeqRef.current) return;
             setJobProgress(100);
+            isGeneratingRef.current = false;
             setIsGenerating(false);
             const resolvedState = evt.project_state ?? latestProjectRef.current;
             void saveNow(true, resolvedState).catch(() => {
@@ -920,7 +958,7 @@ export default function CreateWizardPage() {
             void (async () => {
               try {
                 await engine.syncFromProject(resolvedState);
-                if (unmountedRef.current) return;
+                if (unmountedRef.current || genSeq !== genSeqRef.current) return;
                 const [presBuf, enhBuf] = await Promise.all([
                   engine.loadAudioFromUrl(
                     'preserve',
@@ -933,13 +971,13 @@ export default function CreateWizardPage() {
                     `preview:${resolvedState.project_id}:enhance:v${resolvedState.version}`
                   ),
                 ]);
-                if (unmountedRef.current) return;
+                if (unmountedRef.current || genSeq !== genSeqRef.current) return;
                 if (!presBuf && !enhBuf) {
                   setStepError('Không thể tải bản xem trước Audio từ máy chủ.');
                 }
                 engine.setABMode(nextLayer);
               } catch {
-                if (!unmountedRef.current) {
+                if (!unmountedRef.current && genSeq === genSeqRef.current) {
                   setStepError('Lỗi đồng bộ trình phát xem trước.');
                 }
               }
@@ -947,24 +985,40 @@ export default function CreateWizardPage() {
           }
         },
         () => {
-          if (unmountedRef.current) return;
+          if (unmountedRef.current || genSeq !== genSeqRef.current) return;
+          isGeneratingRef.current = false;
           setIsGenerating(false);
           setStepError('Mất kết nối SSE với Backend trong lúc phối khí.');
         }
       );
     } catch (err) {
-      if (!unmountedRef.current) {
+      if (!unmountedRef.current && genSeq === genSeqRef.current) {
+        isGeneratingRef.current = false;
         setIsGenerating(false);
         setStepError(err instanceof ApiError ? err.detail : 'Không thể khởi chạy Multi-Agent Job.');
+      }
+    } finally {
+      if (genSeq === genSeqRef.current) {
+        isStartingGenerateRef.current = false;
       }
     }
   };
 
   const handleCancelJob = async () => {
     cancelRequestedRef.current = true;
+    genSeqRef.current += 1;
+    isStartingGenerateRef.current = false;
+    isGeneratingRef.current = false;
     const activeJobId = jobIdRef.current;
+    jobIdRef.current = null;
     sseCleanupRef.current?.();
     sseCleanupRef.current = null;
+    setJobId(null);
+    setIsGenerating(false);
+    setAgentLogs((prev) => [
+      ...prev,
+      { type: 'error', agent: 'Orchestrator', message: 'Đã hủy tác vụ theo yêu cầu.' },
+    ]);
     if (activeJobId) {
       try {
         await cancelJob(activeJobId);
@@ -972,15 +1026,10 @@ export default function CreateWizardPage() {
         // ignore
       }
     }
-    setJobId(null);
-    setIsGenerating(false);
-    setAgentLogs((prev) => [
-      ...prev,
-      { type: 'error', agent: 'Orchestrator', message: 'Đã hủy tác vụ theo yêu cầu.' },
-    ]);
   };
 
   const handleSwitchPreviewLayer = (layer: 'dry' | 'autotune' | 'preserve' | 'enhance') => {
+    const seq = ++previewSeqRef.current;
     setPreviewLayer(layer);
     const modeMap: Record<typeof layer, VocalABMode> = {
       dry: 'dry',
@@ -998,12 +1047,14 @@ export default function CreateWizardPage() {
           `preview:${current.project_id}:${layer}:v${current.version}`
         )
         .then((buf) => {
+          if (unmountedRef.current || seq !== previewSeqRef.current) return;
           if (!buf) {
             setStepError('Không thể tải lớp xem trước này từ máy chủ.');
           }
           engine.setABMode(nextMode);
         })
         .catch(() => {
+          if (unmountedRef.current || seq !== previewSeqRef.current) return;
           setStepError('Lỗi tải lớp xem trước Audio.');
         });
       return;
@@ -1012,6 +1063,7 @@ export default function CreateWizardPage() {
   };
 
   const handleQuickExport = async (format: 'mp3' | 'wav') => {
+    if (exportingFormat !== null) return;
     setExportingFormat(format);
     setStepError(null);
     try {
@@ -1022,13 +1074,18 @@ export default function CreateWizardPage() {
             ? 'dry_beat'
             : 'autotune_beat';
       const blob = await exportAudio(project.project_id, format, true, exportMode, '320k');
+      if (unmountedRef.current) return;
       const safeName = (project.title || project.project_id).replace(/[^a-zA-Z0-9_-]/g, '_');
       triggerBlobDownload(blob, `${safeName}.${format}`);
       void refreshAuth();
     } catch (err) {
-      setStepError(err instanceof ApiError ? err.detail : `Lỗi xuất file ${format.toUpperCase()}.`);
+      if (!unmountedRef.current) {
+        setStepError(err instanceof ApiError ? err.detail : `Lỗi xuất file ${format.toUpperCase()}.`);
+      }
     } finally {
-      setExportingFormat(null);
+      if (!unmountedRef.current) {
+        setExportingFormat(null);
+      }
     }
   };
 
@@ -1059,6 +1116,8 @@ export default function CreateWizardPage() {
           const isDone = step > s.num;
           const clickable =
             !isGenerating &&
+            !isRecording &&
+            countInBeat === null &&
             (s.num <= step ||
               (s.num === 2 && (hasAudioInput || isBeatPrompt)) ||
               (isBeatPrompt && s.num <= 3) ||
@@ -1134,8 +1193,9 @@ export default function CreateWizardPage() {
               <div className="inline-flex rounded-full border border-white/10 bg-[#0b0d11] p-1">
                 <button
                   type="button"
+                  disabled={isRecording || countInBeat !== null || uploading || denoising || encoding}
                   onClick={() => handleSelectCreationMode('vocal_hum')}
-                  className={`flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold transition ${!isBeatPrompt
+                  className={`flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${!isBeatPrompt
                     ? 'bg-violet-600 text-white'
                     : 'text-slate-300 hover:text-white'
                     }`}
@@ -1145,8 +1205,9 @@ export default function CreateWizardPage() {
                 </button>
                 <button
                   type="button"
+                  disabled={isRecording || countInBeat !== null || uploading || denoising || encoding}
                   onClick={() => handleSelectCreationMode('beat_prompt')}
-                  className={`flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold transition ${isBeatPrompt
+                  className={`flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${isBeatPrompt
                     ? 'bg-amber-500 text-slate-950'
                     : 'text-slate-300 hover:text-white'
                     }`}
@@ -1160,8 +1221,9 @@ export default function CreateWizardPage() {
                   <div className="inline-flex rounded-full border border-white/10 bg-[#0b0d11] p-1">
                     <button
                       type="button"
+                      disabled={isRecording || countInBeat !== null || uploading || denoising || encoding}
                       onClick={() => setAudioUploadMode('hum')}
-                      className={`rounded-full px-3 py-1 text-xs font-semibold transition ${audioUploadMode === 'hum'
+                      className={`rounded-full px-3 py-1 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${audioUploadMode === 'hum'
                         ? 'bg-emerald-500 text-slate-950'
                         : 'text-slate-400 hover:text-white'
                         }`}
@@ -1170,8 +1232,9 @@ export default function CreateWizardPage() {
                     </button>
                     <button
                       type="button"
+                      disabled={isRecording || countInBeat !== null || uploading || denoising || encoding}
                       onClick={() => setAudioUploadMode('vocal')}
-                      className={`rounded-full px-3 py-1 text-xs font-semibold transition ${audioUploadMode === 'vocal'
+                      className={`rounded-full px-3 py-1 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${audioUploadMode === 'vocal'
                         ? 'bg-emerald-500 text-slate-950'
                         : 'text-slate-400 hover:text-white'
                         }`}
@@ -1182,8 +1245,9 @@ export default function CreateWizardPage() {
                   <div className="inline-flex rounded-full border border-white/10 bg-[#0b0d11] p-1">
                     <button
                       type="button"
+                      disabled={isRecording || countInBeat !== null || uploading || denoising || encoding}
                       onClick={() => setInputMode('mic')}
-                      className={`flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold transition ${inputMode === 'mic'
+                      className={`flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${inputMode === 'mic'
                         ? 'bg-violet-600 text-white'
                         : 'text-slate-400 hover:text-white'
                         }`}
@@ -1193,8 +1257,9 @@ export default function CreateWizardPage() {
                     </button>
                     <button
                       type="button"
+                      disabled={isRecording || countInBeat !== null || uploading || denoising || encoding}
                       onClick={() => setInputMode('upload')}
-                      className={`flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold transition ${inputMode === 'upload'
+                      className={`flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${inputMode === 'upload'
                         ? 'bg-violet-600 text-white'
                         : 'text-slate-400 hover:text-white'
                         }`}
@@ -1287,9 +1352,10 @@ export default function CreateWizardPage() {
                           id="create-countin-checkbox"
                           name="countInEnabled"
                           type="checkbox"
+                          disabled={isRecording || countInBeat !== null}
                           checked={countInEnabled}
                           onChange={(e) => setCountInEnabled(e.target.checked)}
-                          className="rounded border-slate-600 bg-slate-800 accent-amber-400"
+                          className="rounded border-slate-600 bg-slate-800 accent-amber-400 disabled:opacity-50"
                         />
                         <span>Đếm nhịp 1 ô nhịp trước khi thu (Count-in)</span>
                       </label>
@@ -1300,7 +1366,7 @@ export default function CreateWizardPage() {
                         id="create-mic-select"
                         name="selectedMicId"
                         aria-label="Chọn thiết bị Microphone"
-                        disabled={isRecording}
+                        disabled={isRecording || countInBeat !== null}
                         value={selectedMicId}
                         onChange={(e) => setSelectedMicId(e.target.value)}
                         className="max-w-[230px] rounded-xl border border-white/10 bg-[#0b0d11] px-3 py-1.5 text-xs text-slate-200 disabled:opacity-50"
@@ -2270,7 +2336,7 @@ export default function CreateWizardPage() {
               <label htmlFor="create-prompt-textarea" className="text-xs font-semibold text-slate-400">
                 Mô tả ý tưởng phối khí cho AI (tùy chọn)
               </label>
-              <span className="text-[11px] tabular-nums text-slate-500">
+              <span className="text-[11px] tabular-nums text-slate-400">
                 {project.config.user_prompt.length} / 500
               </span>
             </div>

@@ -34,7 +34,12 @@ final class CoachMusicAdvisor {
     private static final Pattern DB_PATTERN = Pattern.compile(
             "([+-]?\\s*\\d+(?:\\.\\d+)?)\\s*db\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern KEY_NORM_PATTERN = Pattern.compile(
-            "\\b(?:chuyen\\s+(?:tone|key|giong)\\s+(?:sang|ve|qua)|sang\\s+(?:tone|key|giong)|doi\\s+(?:tone|key|giong)\\s+(?:sang|thanh)|chuyen\\s+(?:sang|ve|qua)|key|tone|giong)\\s+(?<![A-Za-z])([a-g](?:#|b)?)(?:(m|min|minor|maj|major)|\\s+(min|minor|maj|major))?(?=\\s|$|[,.;!?])",
+            "\\b(chuyen\\s+(?:tone|key|giong)\\s+(?:sang|ve|qua)|sang\\s+(?:tone|key|giong)|doi\\s+(?:tone|key|giong)\\s+(?:sang|thanh)|chuyen\\s+(?:sang|ve|qua)|key|tone|giong)\\s+(?<![A-Za-z])([a-g](?:#|b)?)(?:(m|min|minor|maj|major)|\\s+(min|minor|maj|major))?(?![\\p{L}\\p{N}])",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern KEY_RAW_PATTERN = Pattern.compile(
+            "(?iu)(?<![\\p{L}\\p{N}])(chuy[eể]n\\s+(?:tone|key|gi[oọ]ng)\\s+(?:sang|v[eề]|qua)|sang\\s+(?:tone|key|gi[oọ]ng)|đ[oổ]i\\s+(?:tone|key|gi[oọ]ng)\\s+(?:sang|thành)|chuy[eể]n\\s+(?:sang|v[eề]|qua)|key|tone|gi[oọ]ng)\\s+([A-Ga-g](?:#|b)?)(?:(m|min|minor|maj|major)|\\s+(min|minor|maj|major))?(?![\\p{L}\\p{N}\\p{M}])");
+    private static final Pattern KEY_CONTEXT_CUE_PATTERN = Pattern.compile(
+            "\\b(?:key|tone|giong|hop\\s+am|chuyen|doi|sang)\\b",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern CHORD_SEQUENCE_PATTERN = Pattern.compile(
             "(?:^|[\\s:,])([A-G](?:#|b)?(?:maj7|m7|dim|sus[24]|m|7)?(?:\\s*[-–,]\\s*[A-G](?:#|b)?(?:maj7|m7|dim|sus[24]|m|7)?){2,7})");
@@ -324,6 +329,34 @@ final class CoachMusicAdvisor {
         return null;
     }
 
+    private static boolean matchesCanonicalVietnameseKey(String rawLower, String vietKey, boolean hasKeyCue) {
+        String[] parts = vietKey.split("\\s+");
+        if (parts.length != 2) return false;
+        String noteRegex = switch (parts[0]) {
+            case "do" -> "(?:đô|do)";
+            case "re" -> "(?:rê|re)";
+            case "mi" -> "mi";
+            case "fa" -> "(?:fa|pha)";
+            case "sol" -> "sol";
+            case "son" -> "son";
+            case "la" -> "la";
+            case "si" -> "si";
+            default -> Pattern.quote(parts[0]);
+        };
+        boolean isMinor = "thu".equals(parts[1]);
+        String accentedScaleRegex = isMinor ? "thứ" : "trưởng";
+        String plainScaleRegex = isMinor ? "thu" : "truong";
+        Pattern accentedPat = Pattern.compile("(?<![\\p{L}\\p{N}])" + noteRegex + "\\s+" + accentedScaleRegex + "(?![\\p{L}\\p{N}])");
+        if (accentedPat.matcher(rawLower).find()) {
+            return true;
+        }
+        if (!hasKeyCue) {
+            return false;
+        }
+        Pattern plainPat = Pattern.compile("(?<![\\p{L}\\p{N}])" + noteRegex + "\\s+" + plainScaleRegex + "(?![\\p{L}\\p{N}])");
+        return plainPat.matcher(rawLower).find();
+    }
+
     static void appendSmartEntityActions(
             List<CoachSuggestedAction> actions,
             String rawMessage,
@@ -348,26 +381,48 @@ final class CoachMusicAdvisor {
             }
         }
 
-        // 2. Exact Key & Scale extraction (Vietnamese + English notation, matched on normalized diacritic-free text)
+        // 2. Exact Key & Scale extraction (Vietnamese + English notation, avoiding Vietnamese diacritic false positives)
         String parsedKey = null;
         String parsedScale = null;
+        String rawLower = rawMessage != null ? rawMessage.toLowerCase(Locale.ROOT) : normMsg;
+        boolean hasKeyCue = KEY_CONTEXT_CUE_PATTERN.matcher(normMsg).find();
         for (Map.Entry<String, String[]> vk : VIET_KEY_NAMES.entrySet()) {
-            if (normMsg.contains(vk.getKey())) {
-                parsedKey = vk.getValue()[0];
-                parsedScale = vk.getValue()[1];
-                break;
+            String vietKey = vk.getKey();
+            Pattern boundaryPat = Pattern.compile("(?<![\\p{L}\\p{N}])" + Pattern.quote(vietKey) + "(?![\\p{L}\\p{N}])");
+            if (!boundaryPat.matcher(normMsg).find()) {
+                continue;
             }
+            if (!matchesCanonicalVietnameseKey(rawLower, vietKey, hasKeyCue)) {
+                continue;
+            }
+            parsedKey = vk.getValue()[0];
+            parsedScale = vk.getValue()[1];
+            break;
         }
         if (parsedKey == null) {
-            Matcher km = KEY_NORM_PATTERN.matcher(normMsg);
-            if (km.find()) {
-                String root = km.group(1);
-                String normRoot = root.substring(0, 1).toUpperCase(Locale.ROOT) + (root.length() > 1 ? root.substring(1) : "");
-                if (MusicTheory.NOTE_NAME_TO_PC.containsKey(normRoot.toUpperCase(Locale.ROOT))) {
-                    parsedKey = normRoot;
-                    String rawQual = km.group(2) != null ? km.group(2) : km.group(3);
-                    String qual = rawQual != null ? rawQual.toLowerCase(Locale.ROOT) : "";
-                    parsedScale = (qual.startsWith("m") && !qual.startsWith("maj")) ? "minor" : "major";
+            Matcher km = KEY_RAW_PATTERN.matcher(rawMessage != null ? rawMessage : normMsg);
+            if (!km.find()) {
+                km = KEY_NORM_PATTERN.matcher(normMsg);
+                if (!km.find()) {
+                    km = null;
+                }
+            }
+            if (km != null) {
+                String prefix = km.group(1) != null ? km.group(1).toLowerCase(Locale.ROOT) : "";
+                String root = km.group(2);
+                String rawQual = km.group(3) != null ? km.group(3) : km.group(4);
+                String combinedToken = root + (rawQual != null ? rawQual : "");
+                boolean bareToneOrGiong = "tone".equals(prefix) || "giong".equals(prefix) || "giọng".equals(prefix);
+                boolean ambiguousVietnameseWord = bareToneOrGiong
+                        && ("am".equals(combinedToken) || "em".equals(combinedToken));
+                if (!ambiguousVietnameseWord) {
+                    String normRoot = root.substring(0, 1).toUpperCase(Locale.ROOT)
+                            + (root.length() > 1 ? root.substring(1) : "");
+                    if (MusicTheory.NOTE_NAME_TO_PC.containsKey(normRoot.toUpperCase(Locale.ROOT))) {
+                        parsedKey = normRoot;
+                        String qual = rawQual != null ? rawQual.toLowerCase(Locale.ROOT) : "";
+                        parsedScale = (qual.startsWith("m") && !qual.startsWith("maj")) ? "minor" : "major";
+                    }
                 }
             }
         }

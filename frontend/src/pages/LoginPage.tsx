@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -35,9 +35,18 @@ export default function LoginPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const unmountedRef = useRef(false);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     setError(null);
     setNotice(null);
     setBusy(true);
@@ -47,35 +56,54 @@ export default function LoginPage() {
       } else {
         await register(email, password, displayName);
       }
+      if (unmountedRef.current) return;
       setPassword('');
       navigate(redirectTarget, { replace: true });
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : 'Không thể xác thực tài khoản Cloud.');
+      if (!unmountedRef.current) {
+        setError(err instanceof ApiError ? err.detail : 'Không thể xác thực tài khoản Cloud.');
+      }
     } finally {
-      setBusy(false);
+      if (!unmountedRef.current) {
+        setBusy(false);
+      }
     }
   };
 
   const handleOAuth = async (provider: 'google' | 'github') => {
+    if (busy) return;
     setError(null);
     setNotice(null);
     setBusy(true);
     try {
       await oauthLogin(provider);
+      if (unmountedRef.current) return;
       navigate(redirectTarget, { replace: true });
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : 'Lỗi đăng nhập OAuth Sandbox.');
+      if (!unmountedRef.current) {
+        setError(err instanceof ApiError ? err.detail : 'Lỗi đăng nhập OAuth Sandbox.');
+      }
     } finally {
-      setBusy(false);
+      if (!unmountedRef.current) {
+        setBusy(false);
+      }
     }
   };
 
   const handleLogout = async () => {
+    if (busy) return;
     setBusy(true);
     setError(null);
-    await logout();
-    setNotice('Đã đăng xuất và thu hồi JWT trên máy chủ. Bạn đang ở chế độ Guest.');
-    setBusy(false);
+    try {
+      await logout();
+      if (!unmountedRef.current) {
+        setNotice('Đã đăng xuất và thu hồi JWT trên máy chủ. Bạn đang ở chế độ Guest.');
+      }
+    } finally {
+      if (!unmountedRef.current) {
+        setBusy(false);
+      }
+    }
   };
 
   const storageMb = quota ? (quota.storage_used_bytes / (1024 * 1024)).toFixed(2) : '0.00';
@@ -85,12 +113,12 @@ export default function LoginPage() {
   return (
     <div className="mx-auto flex min-h-[calc(100vh-8rem)] max-w-md flex-col justify-center py-4">
       <div className="rounded-2xl border border-white/15 bg-[#16191f] p-6 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-white/10 pb-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 text-slate-950">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-4">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 text-slate-950">
               <Disc3 className="h-5 w-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h1 className="font-display text-base font-bold text-white">
                 {authenticated ? 'Tài khoản Cloud Studio' : 'Đăng nhập AI Music Studio'}
               </h1>
@@ -298,18 +326,18 @@ export default function LoginPage() {
                     },
                   ] as const
                 ).map((provider) => (
-                  <div key={provider.id} className="flex items-center justify-between gap-2">
+                  <div key={provider.id} className="flex flex-wrap items-center justify-between gap-2">
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleOAuth(provider.id)}
-                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#1d2129] px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-white/10 disabled:opacity-50"
+                      className="flex min-w-[140px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#1d2129] px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-white/10 disabled:opacity-50"
                     >
                       {provider.icon}
                       <span>{provider.label}</span>
                     </button>
                     <span
-                      className={`inline-flex shrink-0 items-center rounded-full border px-2.5 py-1 text-[10px] font-semibold ${
+                      className={`inline-flex max-w-full flex-wrap items-center rounded-full border px-2.5 py-1 text-[10px] font-semibold ${
                         provider.configured
                           ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
                           : 'border-white/10 bg-white/[0.04] text-slate-400'

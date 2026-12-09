@@ -1,6 +1,7 @@
 package com.aimusic.studio.cloud;
 
 import com.aimusic.studio.model.ProjectState;
+import com.aimusic.studio.model.SongSection;
 import com.aimusic.studio.store.ProjectStateStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -9,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -80,7 +82,7 @@ public class CloudProjectAccessService {
                 payload.setOwnerId(prevOwner);
             } else if (callerOwner.startsWith("u_")) {
                 payload.setOwnerId(callerOwner);
-            } else if (payload.getOwnerId() == null || payload.getOwnerId().isBlank()) {
+            } else {
                 payload.setOwnerId("guest");
             }
             // Always preserve publish metadata; only PublishShareController may mutate visibility/slug/publishedAt.
@@ -99,6 +101,103 @@ public class CloudProjectAccessService {
 
     public Optional<CloudDatabaseService.CloudProjectRecord> findCloudRecord(String projectId) {
         return cloudDb != null ? cloudDb.findProject(projectId) : Optional.empty();
+    }
+
+    public void requireAudioRefReadAccess(String ref, String deniedMessage) {
+        requireAudioRefReadAccess(ref, null, deniedMessage);
+    }
+
+    public void requireAudioRefReadAccess(String ref, String activeProjectId, String deniedMessage) {
+        if (ref == null || ref.isBlank() || !ref.startsWith("mem://")) {
+            return;
+        }
+        if (ref.length() > 256 || ref.contains("..") || !ref.matches("^mem://[A-Za-z0-9_./-]+$")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid audio asset reference.");
+        }
+        String assetPid = ProjectStateStore.extractProjectIdFromAudioRef(ref);
+        String msg = deniedMessage != null ? deniedMessage : "You do not have permission to access this audio asset.";
+        if (assetPid == null || assetPid.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, msg);
+        }
+        Optional<ProjectState> ownerProject = findOrRehydrate(assetPid);
+        if (ownerProject.isPresent()) {
+            requireReadAccess(ownerProject.get(), msg);
+            return;
+        }
+        Optional<CloudDatabaseService.CloudProjectRecord> cloudRec = findCloudRecord(assetPid);
+        if (cloudRec.isPresent()) {
+            if ("public".equalsIgnoreCase(cloudRec.get().visibility())) {
+                return;
+            }
+            String owner = cloudRec.get().ownerId();
+            String callerOwner = AuthContextHolder.getOwnerId();
+            if (owner != null && owner.startsWith("u_") && !owner.equals(callerOwner)) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, msg);
+            }
+            return;
+        }
+        if (activeProjectId == null || !activeProjectId.equals(assetPid)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, msg);
+        }
+    }
+
+    public void requireProjectAudioRefsAccess(ProjectState state, String selfProjectId) {
+        if (state == null) return;
+        for (String ref : store.collectAudioRefs(state)) {
+            if (ref.contains("..")) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid audio asset reference.");
+            }
+            String refPid = ProjectStateStore.extractProjectIdFromAudioRef(ref);
+            if (refPid == null || refPid.isBlank()) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Unmapped audio asset reference.");
+            }
+            if (!refPid.equals(selfProjectId)) {
+                requireAudioRefReadAccess(
+                        ref,
+                        selfProjectId,
+                        "Cannot reference audio assets from another creator's private project."
+                );
+            }
+        }
+    }
+
+    public void validateBarBounds(ProjectState state) {
+        if (state == null) return;
+        if (state.getSongStructure() != null) {
+            validateTotalBarsRange(state.getSongStructure().getTotalBars(), "song_structure.total_bars");
+            validateSectionsBounds(state.getSongStructure().getSections());
+        }
+        if (state.getAnalysis() != null) {
+            validateTotalBarsRange(state.getAnalysis().getBars(), "analysis.bars");
+        }
+    }
+
+    public void validateTotalBarsRange(Integer totalBars, String fieldName) {
+        if (totalBars == null) return;
+        if (totalBars < 1 || totalBars > 256) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, fieldName + " must be between 1 and 256.");
+        }
+    }
+
+    public void validateSectionsBounds(List<SongSection> sections) {
+        if (sections == null || sections.isEmpty()) return;
+        long totalSectionBars = 0;
+        for (SongSection sec : sections) {
+            if (sec == null) continue;
+            if (sec.getBars() < 1 || sec.getBars() > 256) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Section bars must be between 1 and 256.");
+            }
+            if (sec.getStartBar() < 1 || sec.getStartBar() > 256) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Section start_bar must be between 1 and 256.");
+            }
+            if ((long) sec.getStartBar() + sec.getBars() - 1L > 256L) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Section range must not exceed 256 bars.");
+            }
+            totalSectionBars += sec.getBars();
+            if (totalSectionBars > 256L) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Total section bars must not exceed 256.");
+            }
+        }
     }
 
     public void mirrorToCloud(ProjectState p, String storageKeyOverride) {

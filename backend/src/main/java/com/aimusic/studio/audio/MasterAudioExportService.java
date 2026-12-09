@@ -3,11 +3,13 @@ package com.aimusic.studio.audio;
 import com.aimusic.studio.config.AppProperties;
 import com.aimusic.studio.model.ProjectState;
 import com.aimusic.studio.store.ProjectStateStore;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Coordinates master audio rendering and encoding via Python Audio Worker with automatic
@@ -15,6 +17,8 @@ import java.util.Optional;
  */
 @Service
 public class MasterAudioExportService {
+
+    private static final Set<String> SUPPORTED_FORMATS = Set.of("wav", "mp3", "flac", "stems");
 
     public record ExportRequestParams(
             String format,
@@ -51,6 +55,12 @@ public class MasterAudioExportService {
         String normalizedFormat = (params.format() != null && !params.format().isBlank())
                 ? params.format().trim().toLowerCase(Locale.ROOT)
                 : "wav";
+        if (!SUPPORTED_FORMATS.contains(normalizedFormat)) {
+            throw new AudioValidationException(
+                    "Unsupported export format '" + normalizedFormat + "'. Supported formats: wav, mp3, flac, stems.",
+                    HttpStatus.BAD_REQUEST
+            );
+        }
         String normMode = audioFallback.normalizePreviewMode(params.mode());
         int sampleRate = properties.getSampleRate();
 
@@ -100,7 +110,7 @@ public class MasterAudioExportService {
                     try {
                         byte[] mp3 = audioFallback.exportMp3ViaFfmpeg(
                                 rendered.stereo(), rendered.sampleRate(), params.bitrate(),
-                                params.title(), params.artist(), params.genre());
+                                params.title(), params.artist(), params.album(), params.genre());
                         yield new ExportResult(mp3, "mp3");
                     } catch (Exception ex) {
                         yield new ExportResult(
@@ -112,7 +122,7 @@ public class MasterAudioExportService {
                 yield new ExportResult(
                         audioFallback.exportMp3ViaFfmpeg(
                                 rendered.stereo(), rendered.sampleRate(), params.bitrate(),
-                                params.title(), params.artist(), params.genre()),
+                                params.title(), params.artist(), params.album(), params.genre()),
                         "mp3"
                 );
             }
@@ -121,7 +131,7 @@ public class MasterAudioExportService {
                     try {
                         byte[] flac = audioFallback.exportFlacViaFfmpeg(
                                 rendered.stereo(), rendered.sampleRate(),
-                                params.title(), params.artist(), params.genre());
+                                params.title(), params.artist(), params.album(), params.genre());
                         yield new ExportResult(flac, "flac");
                     } catch (Exception ex) {
                         yield new ExportResult(
@@ -133,7 +143,7 @@ public class MasterAudioExportService {
                 yield new ExportResult(
                         audioFallback.exportFlacViaFfmpeg(
                                 rendered.stereo(), rendered.sampleRate(),
-                                params.title(), params.artist(), params.genre()),
+                                params.title(), params.artist(), params.album(), params.genre()),
                         "flac"
                 );
             }
@@ -141,9 +151,13 @@ public class MasterAudioExportService {
                     audioFallback.exportStemsZip(rendered.stems(), rendered.sampleRate()),
                     "stems"
             );
-            default -> new ExportResult(
+            case "wav" -> new ExportResult(
                     audioFallback.encodeWavStereo(rendered.stereo(), rendered.sampleRate()),
                     "wav"
+            );
+            default -> throw new AudioValidationException(
+                    "Unsupported export format '" + format + "'. Supported formats: wav, mp3, flac, stems.",
+                    HttpStatus.BAD_REQUEST
             );
         };
     }
